@@ -1,1 +1,4 @@
 @import "tailwindcss";
+/* No markup in these; scanned, words like "p-256" would ship as CSS. */
+@source not "./lib/sign";
+@source not "../test";

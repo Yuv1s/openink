@@ -66,6 +66,11 @@ jobs:
         with:
           path: dist
 
+      - name: Browser check
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          pnpm test:e2e
+
   deploy:
     # Runs only when every check passed, and ships exactly the build they scanned.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

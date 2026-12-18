@@ -24,6 +24,7 @@ dist-ssr
 *.sw?
 
 # Local test output
+test/out
 test-results
 playwright-report
 coverage
