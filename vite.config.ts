@@ -68,6 +68,7 @@ const harness = {
 
 export default defineConfig(({ mode }) => ({
   base: './',
+  resolve: { alias: { '@': here('src') } },
   ...(mode === 'harness' && { root: harness.root }),
   build: { sourcemap: false, ...(mode === 'harness' && harness.build) },
   plugins: [
@@ -87,8 +88,8 @@ export default defineConfig(({ mode }) => ({
         background_color: '#F7F7F5',
         theme_color: '#F7F7F5',
       },
-      // pdf.js's workers are .mjs, and its data files must work offline too.
-      workbox: { globPatterns: ['**/*.{js,mjs,css,html,bcmap,pfb,ttf,wasm}'] },
+      // pdf.js's workers are .mjs, and its data files and the UI font must work offline too.
+      workbox: { globPatterns: ['**/*.{js,mjs,css,html,bcmap,pfb,ttf,wasm,woff2}'] },
     }),
   ],
 }))

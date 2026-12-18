@@ -15,12 +15,18 @@
   },
   "dependencies": {
     "@cantoo/pdf-lib": "2.11.1",
+    "@fontsource-variable/geist": "^5.3.1",
     "asn1js": "4.1.0",
+    "class-variance-authority": "^0.7.1",
+    "cn": "0.5.2",
     "html-entities": "2.6.0",
+    "lucide-react": "^1.94.0",
     "pdfjs-dist": "6.5.438",
     "pkijs": "4.0.1",
+    "radix-ui": "^1.9.0",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "tw-animate-css": "^1.5.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.0",
@@ -30,6 +36,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "oxlint": "^1.98.0",
+    "shadcn": "^4.24.1",
     "tailwindcss": "^4.3.5",
     "typescript": "~7.0.2",
     "vite": "^8.4.4",
