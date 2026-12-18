@@ -67,6 +67,7 @@ jobs:
           path: dist
 
       - name: Browser check
+        timeout-minutes: 10 # a hang fails here, not at the job limit
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm test:e2e
