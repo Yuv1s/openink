@@ -9,6 +9,7 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 | D1 | 2026-12-17 | Host on **GitHub Pages**. | Owner's choice. Consequences in D13. |
 | D2 | 2026-12-17 | Install Poppler (`pdfsig`) and `qpdf` with winget for local checks, and Acrobat Reader for the Acrobat check. | The Phase 0 spike must validate in both. |
 | D3 | 2026-12-17 | **One-click signing with the free certificate, no passphrase.** Anyone using this browser profile can sign with it; About says so. A passphrase is asked only to back the certificate up. An imported certificate needs its passphrase once per session. | Matches "nothing is required up front". Codex #2, #18. |
+| D37 | 2026-12-17 | Repository **`openink`** on GitHub, **public from day one** (answers O2). | Owner's choice. |
 
 ## Made by Claude (technical; product behaviour unchanged unless noted)
 
@@ -58,4 +59,3 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 | ID | Codex | Question | When |
 |---|---|---|---|
 | O1 | #22 | §12's legal wording names statutes. Shipped help copy will use neutral wording ("whether an e-signature holds depends on the document, the place and the process") until a qualified person reviews it. | Before launch (Phase 5). |
-| O2 | | GitHub repository name and whether it's public from day one (needed for Pages). | End of Phase 0. |
