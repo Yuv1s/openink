@@ -5,7 +5,7 @@ import { checkSignedPdf, outDir } from '../helpers/pdftools'
 
 for (const keyType of ['p-256', 'rsa-3072'] as const) {
   test(`signs in Chromium with ${keyType}`, async ({ page }) => {
-    await page.goto('/test/e2e/sign.html')
+    await page.goto('/sign.html')
     await page.waitForFunction(() => 'signInPage' in window)
     const { pdf, signed } = await page.evaluate((type) => window.signInPage(type), keyType)
     expect(signed.length).toBeGreaterThan(pdf.length)

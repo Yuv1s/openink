@@ -1,0 +1,227 @@
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { expect, test, type Page } from '@playwright/test'
+import { outDir } from '../helpers/pdftools'
+
+// Spike 2: a 300-page PDF on a mid-range phone, played as a Pixel 7 with its CPU slowed fourfold.
+const PAGES = 300
+const CPU_SLOWDOWN = 4
+const SCROLL = { pixels: 30_000, pixelsPerSecond: 2_500 } // about 58 pages, three screens a second
+
+const percentile = (sorted: number[], share: number) => sorted[Math.max(0, Math.ceil(share * sorted.length) - 1)]
+
+async function openHarness(page: Page) {
+  await page.goto('/render.html')
+  await page.waitForFunction(() => 'harness' in window)
+}
+
+test('scrolls a 300-page PDF smoothly', async ({ page }) => {
+  const requests: string[] = []
+  page.on('request', (request) => requests.push(request.url()))
+  const problems: string[] = []
+  page.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text())
+  })
+  page.on('pageerror', (error) => problems.push(error.message))
+
+  await openHarness(page)
+  // The production build put the app's policy in, and it is in force (no violation is reported below).
+  const policy = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content')
+  expect(policy).toContain("script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self'")
+
+  const pdfBytes = await page.evaluate((pages) => window.harness.generate(pages), PAGES)
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: CPU_SLOWDOWN })
+
+  const firstPaintMs = await page.evaluate(() => window.harness.show())
+  await page.evaluate(() => window.harness.settle())
+  // The parser, the renderer and the presenter all run under the page's CSP: each started from a blob: URL (D30).
+  const workerUrls = page.workers().map((worker) => worker.url())
+  expect(workerUrls.length).toBeGreaterThanOrEqual(3)
+  expect(workerUrls.filter((url) => !url.startsWith('blob:'))).toEqual([])
+
+  const scrollTop = () => page.evaluate(() => document.getElementById('viewer')!.scrollTop)
+  const startTop = await scrollTop()
+  await page.evaluate(() => window.harness.record())
+  const viewport = page.viewportSize()!
+  const scrollStarted = Date.now()
+  // A touch gesture doesn't scroll in headless Chromium on a desktop; a wheel gesture scrolls the same way, steadily
+  // and off the main thread.
+  await cdp.send('Input.synthesizeScrollGesture', {
+    x: viewport.width / 2,
+    y: viewport.height / 2,
+    yDistance: -SCROLL.pixels,
+    speed: SCROLL.pixelsPerSecond,
+    gestureSourceType: 'mouse',
+  })
+  const scrollSeconds = (Date.now() - scrollStarted) / 1000
+  const recording = await page.evaluate(() => window.harness.stop())
+  const settleMs = await page.evaluate(() => window.harness.settle())
+  const scrolledPixels = (await scrollTop()) - startTop
+
+  await page.evaluate((last) => window.harness.jump(last), PAGES)
+  const jumpMs = await page.evaluate(() => window.harness.settle())
+  const lastPageDrawnBy = await page.locator(`canvas[data-page="${PAGES}"]`).getAttribute('data-drawn')
+  await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+
+  const frames = recording.frames.toSorted((a, b) => a - b)
+  const metrics = {
+    platform: `${process.platform} ${process.arch}`,
+    device: 'Pixel 7',
+    cpuSlowdown: CPU_SLOWDOWN,
+    pages: PAGES,
+    pdfBytes,
+    firstPaintMs: Math.round(firstPaintMs),
+    scroll: { pixels: scrolledPixels, seconds: scrollSeconds },
+    frameIntervalMs: {
+      frames: frames.length,
+      median: percentile(frames, 0.5),
+      p95: percentile(frames, 0.95),
+      max: frames.at(-1),
+    },
+    longTasksMs: { count: recording.longTasks.length, max: Math.max(0, ...recording.longTasks) },
+    mostCanvases: recording.mostCanvases,
+    settleAfterScrollMs: Math.round(settleMs),
+    jumpToLastPageMs: Math.round(jumpMs),
+    drawnBy: recording.drawnBy,
+  }
+  mkdirSync(outDir, { recursive: true })
+  writeFileSync(path.join(outDir, 'render-metrics.json'), `${JSON.stringify(metrics, null, 2)}\n`)
+  console.log(JSON.stringify(metrics, null, 2))
+
+  expect(scrolledPixels).toBeGreaterThan(SCROLL.pixels * 0.9)
+  expect(metrics.frameIntervalMs.median).toBeLessThanOrEqual(20)
+  expect(metrics.frameIntervalMs.p95).toBeLessThanOrEqual(50)
+  expect(metrics.longTasksMs.max).toBeLessThanOrEqual(200)
+  expect(settleMs).toBeLessThanOrEqual(1500)
+  expect(jumpMs).toBeLessThanOrEqual(1500)
+  expect(lastPageDrawnBy).toBe('worker')
+  // The bitmap the worker drew is what the page shows, once the presenter has put it on screen.
+  await expect.poll(() => page.evaluate((last) => window.harness.inked(last), PAGES)).toBeGreaterThan(0.01)
+  expect(recording.breaches).toEqual([])
+  expect(recording.drawnBy).toEqual(['worker'])
+  expect(problems).toEqual([])
+
+  // Nothing left the origin, and everything fetched is in the service worker's precache, so it works offline.
+  const origin = new URL(page.url()).origin
+  expect(requests.filter((url) => new URL(url).origin !== origin)).toEqual([])
+  const precache = await (await page.request.get('/sw.js')).text()
+  const fetched = requests.filter((url) => url.startsWith(`${origin}/`)).map((url) => new URL(url).pathname.slice(1))
+  expect(fetched.filter((file) => !precache.includes(`url:"${file}"`))).toEqual([])
+  expect(fetched.some((file) => file.startsWith('pdfjs/standard_fonts/'))).toBe(true)
+})
+
+test('pages scrolled away give their pixels back', async ({ browser, page }) => {
+  test.skip(process.platform !== 'linux', 'reads the GPU process memory from /proc')
+  await openHarness(page)
+  await page.evaluate((pages) => window.harness.generate(pages), PAGES)
+  await page.evaluate(() => window.harness.show())
+  await page.evaluate(() => window.harness.settle())
+  const { processInfo } = await (await browser.newBrowserCDPSession()).send('SystemInfo.getProcessInfo')
+  const gpu = processInfo.find(({ type }) => type === 'GPU')!
+  const megabytes = () => Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${gpu.id}/status`, 'utf8'))![1]) / 1024
+  const before = megabytes()
+  let most = before
+
+  // About 100 pages, each drawn as it goes by (the CPU isn't slowed here). Their frames, kept until the next garbage
+  // collection, which a long scroll puts off, would take over 500 MB at the peak.
+  const viewport = page.viewportSize()!
+  const sampler = setInterval(() => (most = Math.max(most, megabytes())), 100)
+  try {
+    await (await page.context().newCDPSession(page)).send('Input.synthesizeScrollGesture', {
+      x: viewport.width / 2,
+      y: viewport.height / 2,
+      yDistance: -52_000,
+      speed: 5_000,
+      gestureSourceType: 'mouse',
+    })
+    await page.evaluate(() => window.harness.settle())
+  } finally {
+    clearInterval(sampler)
+  }
+  expect(Math.max(most, megabytes()) - before).toBeLessThan(150)
+  await page.evaluate(() => window.harness.close())
+})
+
+test('the open watchdog ends stuck workers, and the next PDF opens on fresh ones', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  const workersBefore = page.workers().length
+
+  await page.evaluate(() => window.harness.breakWorkers('stall'))
+  const started = Date.now()
+  expect(await page.evaluate(() => window.harness.open(1000))).toBe('PdfError: timeout')
+  expect(Date.now() - started).toBeLessThan(5000)
+  expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(2) // the parser and the renderer
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+
+  await page.evaluate(() => window.harness.show())
+  expect(await page.locator('canvas[data-page="1"]').getAttribute('data-drawn')).toBe('worker')
+  await page.evaluate(() => window.harness.close())
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+})
+
+test('a worker that fails to start leaves no other worker running', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  const workersBefore = page.workers().length
+  await page.evaluate(() => window.harness.breakWorkers('refuse-renderer'))
+  expect(await page.evaluate(() => window.harness.open(20_000))).toBe('SecurityError: Refused')
+  expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(1) // the parser, started first
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+})
+
+test('a renderer worker that fails ends the document: no page is drawn on the main thread', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  const workersBefore = page.workers().length
+  await page.evaluate(() => window.harness.breakWorkers('stall-renderer'))
+  // pdf.js gives up on a renderer that hasn't answered in 5 s, and would then draw the pages on the main thread.
+  await page.evaluate(() => window.harness.show())
+  expect(await page.evaluate(() => window.harness.failure())).toBe('renderer-failed')
+  await expect(page.locator('canvas')).toHaveCount(0)
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+  await page.evaluate(() => window.harness.restoreWorkers())
+})
+
+test('workers that stop answering after the PDF opened end the document', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(20))
+  const workersBefore = page.workers().length
+  await page.evaluate(() => window.harness.show(1000))
+  await page.evaluate(() => window.harness.settle())
+  expect(await page.evaluate(() => window.harness.failure())).toBeUndefined()
+  await page.evaluate(() => window.harness.muteWorkers())
+  await page.evaluate(() => window.harness.jump(20)) // pages not drawn yet, so the view asks the workers for them
+  await expect.poll(() => page.evaluate(() => window.harness.failure())).toBe('timeout')
+  await expect(page.locator('canvas')).toHaveCount(0)
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+  await page.evaluate(() => window.harness.restoreWorkers())
+})
+
+test('a narrower window keeps the reader on the last page', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(30))
+  await page.evaluate(() => window.harness.show())
+  await page.evaluate(() => window.harness.jump(30))
+  await page.evaluate(() => window.harness.settle())
+  await expect(page.locator('canvas[data-page="30"]')).toBeInViewport()
+  // Narrower pages make a column half as tall; the view must carry the reader's place across.
+  const viewer = page.locator('#viewer')
+  const height = await viewer.evaluate((element) => element.scrollHeight)
+  await viewer.evaluate((element) => (element.style.width = '50%'))
+  await expect.poll(() => viewer.evaluate((element) => element.scrollHeight)).toBeLessThan(height * 0.75) // laid out again
+  await page.evaluate(() => window.harness.settle())
+  await expect(page.locator('canvas[data-page="30"]')).toBeInViewport()
+  await page.evaluate(() => window.harness.close())
+})
+
+test("a browser that can't give a canvas to a worker still shows the pages: pdf.js copies them in", async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  await page.evaluate(() => Reflect.deleteProperty(HTMLCanvasElement.prototype, 'transferControlToOffscreen'))
+  await page.evaluate(() => window.harness.show())
+  expect(await page.locator('canvas[data-page="1"]').getAttribute('data-drawn')).toBe('worker')
+  expect(await page.evaluate(() => window.harness.inked(1))).toBeGreaterThan(0.01)
+  await page.evaluate(() => window.harness.close())
+})

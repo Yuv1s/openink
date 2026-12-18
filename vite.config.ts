@@ -1,7 +1,11 @@
+import { readdirSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
+
+const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 
 // D13/D30. Build only: the dev server needs inline scripts for hot reload.
 const CSP = [
@@ -26,13 +30,51 @@ const csp: Plugin = {
   ],
 }
 
-export default defineConfig({
+// D30: pdf.js reads CMaps, standard fonts and its image decoders from our own origin, under pdfjs/. Its ICC
+// (qcms) and scripting (quickjs) wasm are never used, and the wasm is always allowed, so its fallbacks are left out.
+const PDFJS = here('node_modules/pdfjs-dist/')
+const pdfjsFiles = ['cmaps', 'standard_fonts', 'wasm'].flatMap((dir) =>
+  readdirSync(PDFJS + dir)
+    .filter((name) => !/qcms|quickjs|\.js$/i.test(name))
+    .map((name) => `${dir}/${name}`),
+)
+
+const pdfjsData: Plugin = {
+  name: 'openink-pdfjs-data',
+  configureServer(server) {
+    server.middlewares.use('/pdfjs/', (request, response, next) => {
+      const file = decodeURIComponent(new URL(request.url ?? '', 'http://dev').pathname.slice(1))
+      if (pdfjsFiles.includes(file)) response.end(readFileSync(PDFJS + file))
+      else next()
+    })
+  },
+  generateBundle() {
+    for (const file of pdfjsFiles) {
+      this.emitFile({ type: 'asset', fileName: `pdfjs/${file}`, source: readFileSync(PDFJS + file) })
+    }
+  },
+}
+
+// The browser checks build test/e2e's pages in this mode, with the policy and everything else above, and serve
+// them with vite preview. They sit at the top of test/out/harness, as index.html does in dist.
+const harness = {
+  root: here('test/e2e'),
+  build: {
+    outDir: here('test/out/harness'),
+    emptyOutDir: true,
+    rolldownOptions: { input: [here('test/e2e/render.html'), here('test/e2e/sign.html')] },
+  },
+}
+
+export default defineConfig(({ mode }) => ({
   base: './',
-  build: { sourcemap: false },
+  ...(mode === 'harness' && { root: harness.root }),
+  build: { sourcemap: false, ...(mode === 'harness' && harness.build) },
   plugins: [
     react(),
     tailwindcss(),
     csp,
+    pdfjsData,
     VitePWA({
       registerType: 'prompt',
       injectRegister: false,
@@ -45,6 +87,8 @@ export default defineConfig({
         background_color: '#F7F7F5',
         theme_color: '#F7F7F5',
       },
+      // pdf.js's workers are .mjs, and its data files must work offline too.
+      workbox: { globPatterns: ['**/*.{js,mjs,css,html,bcmap,pfb,ttf,wasm}'] },
     }),
   ],
-})
+}))

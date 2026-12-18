@@ -196,7 +196,7 @@ Three short cards: "Drop a PDF" → "Drag in your signature" → "Finish and dow
 |---|---|
 | App | Vite + React + TypeScript, installable PWA via `vite-plugin-pwa`, update on prompt (D14) |
 | State | Zustand, with an undo/redo history of document operations |
-| PDF render | `pdfjs-dist` in a Web Worker, `enableScripting: false`, `isEvalSupported: false`; canvas per page, virtualised so 300-page PDFs stay smooth |
+| PDF render | `pdfjs-dist` 6, parsing and drawing in its own workers, its scripting sandbox never loaded (D38-D42); canvas per page, virtualised so 300-page PDFs stay smooth |
 | Overlay editing | Absolutely positioned React layer over each page, with coordinates stored in PDF points (not screen pixels) so zoom never shifts anything |
 | Drag and drop | `@dnd-kit/core` (accessible, touch and keyboard support) |
 | PDF write | `@cantoo/pdf-lib` (maintained fork of `pdf-lib`, D4): stamp items, flatten, page operations, merge, fill forms, decrypt |
