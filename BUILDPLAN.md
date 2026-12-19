@@ -221,6 +221,7 @@ sources      id, documentId, bytes (blob, never modified), name, pageCount      
 documents    id, title, revision (integer, +1 per committed change), pages[] (see below), items[], formValues{},
              signed? {revision, sessionId, blob, certFingerprint, createdAt}, createdAt, updatedAt
 history      documentId, undo[], redo[] (commands, capped at 100), committed with the document in one transaction
+pictures     id, documentId, png (blob, never modified)      (the document's own copy of each signature placed in it, D51)
 ```
 A **page** is `{ pageId, sourceId, sourceIndex, rotation }`, in display order. An **item** is `{ id, type, pageId, x, y, w, h, rotation, props, locked }`, with the rectangle in PDF points in the page's unrotated CropBox space, origin top-left (D10). A document shows "Signed" when `signed.revision` equals `revision`. The sources are never changed: the signed file is built fresh from sources + pages + items + form values at Finish. That makes undo and re-export safe.
 
@@ -253,6 +254,7 @@ Each phase ends with its tests passing and a commit. Don't start the next phase 
 - Done when: drop a PDF, close the browser, go offline, reopen, and it's there (with persistent storage granted; when refused, the app says so and offers backup, D12).
 
 **Phase 2: Place and sign (the heart of v1)**
+- Slices, each usable on its own (D51). **2a:** draw a signature, click or tap to place it, move it by dragging or with the arrow keys, delete, undo/redo, autosave, one tab at a time. **2b:** S3 in full: type and upload, saved signatures and initials with a default, the name asked once. **2c:** resize, the properties panel (ink, ID line, delete), date and profile fields. **2d:** drag from the rail with a ghost, letter shortcuts, duplicate, multi-select, align, the context menu, lock. **2e:** smart guides, initials on every page, then the timed test and the phase's audit.
 - Tool rail, drag/click/tap/keyboard placement, move and resize, smart guides, multi-select, undo/redo, properties panel, S3 signature picker (draw/type/upload), initials on every page, date and profile fields, autosave.
 - Done when: a first-time user places a signature, initials and date on a 3-page PDF in under 30 seconds on desktop and under 60 on a phone. Test with 3 people and time it.
 

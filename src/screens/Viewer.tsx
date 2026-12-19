@@ -1,10 +1,17 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, GalleryHorizontalEnd, Info, Minus, Plus } from 'lucide-react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
+import { ArrowLeft, Check, GalleryHorizontalEnd, Info, Minus, Plus, Redo2, Signature, Undo2 } from 'lucide-react'
+import { createStore, useStore } from 'zustand'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
+import { SignatureDialog, type Drawn } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
+import { openEditor, type Editor } from '@/lib/edit/editor'
+import { dropAt, upright, type ShownPage } from '@/lib/edit/geometry'
 import { PdfView } from '@/lib/render'
 import { isPersisted, setThumbnail, type DocumentRecord } from '@/lib/store'
+import { cn } from '@/lib/utils'
 import { explain, hasFiles, openDocument } from '@/opening'
+import { PlacedItems } from '@/screens/PlacedItems'
 import { Thumbnails } from '@/screens/Thumbnails'
 
 const REAL_SIZE = 96 / 72 // CSS pixels per PDF point at 100%
@@ -16,6 +23,7 @@ interface Shown {
   record: DocumentRecord
   signed: boolean | undefined
   view: PdfView
+  editor: Editor
   count: number
 }
 
@@ -27,9 +35,14 @@ async function keepThumbnail(view: PdfView, id: string) {
   if (picture) await setThumbnail(id, picture)
 }
 
-/** S2, for now to read only: the document, its pages and the zoom. */
+/** S2: the document, its pages and the zoom, and the signatures placed on it. */
 export function Viewer({ id }: { id: string }) {
   const scroller = useRef<HTMLDivElement>(null)
+  const signatureTool = useRef<HTMLButtonElement>(null)
+  // A store, so what is laid over the pages moves in the same frame as they do, and nothing else is rendered again.
+  const [shownPages] = useState(() => createStore<{ pages: ShownPage[] }>(() => ({ pages: [] })))
+  const [drawing, setDrawing] = useState(false)
+  const [placing, setPlacing] = useState<Drawn>() // until the person says where
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<string>()
   const [opening, setOpening] = useState(false)
@@ -54,13 +67,16 @@ export function Viewer({ id }: { id: string }) {
         const view = new PdfView(scroller.current!, pdf, {
           maxFit: REAL_SIZE,
           onPageChange: setPage,
+          onPagesShown: (pages) => shownPages.setState({ pages }),
           onError: (error) => setError(explain(error)),
         })
+        const editor = openEditor(id)
         end = () => {
+          void editor.close()
           view.destroy()
           void pdf.close()
         }
-        setShown({ record, signed: pdf.signed, view, count: pdf.doc.numPages })
+        setShown({ record, signed: pdf.signed, view, editor, count: pdf.doc.numPages })
         // Said once, after the import (D12). From then on Home says it, beside the download.
         if (isNew) void isPersisted().then((persisted) => live && setAtRisk(persisted === false))
         // Recent shows an icon without one. The next open tries again, except for a PDF its password keeps private.
@@ -79,7 +95,7 @@ export function Viewer({ id }: { id: string }) {
       live = false
       end()
     }
-  }, [id, ask, close])
+  }, [id, ask, close, shownPages])
 
   // Only Home opens a dropped file. Here the browser would open it itself, in place of OpenInk.
   useEffect(() => {
@@ -116,9 +132,37 @@ export function Viewer({ id }: { id: string }) {
     setPercent(percentOf(view))
   }
 
+  /** Puts the signature just drawn with its middle at a point of the window. */
+  const place = ({ id, png, width, height }: Drawn, x: number, y: number) => {
+    const { pages } = shownPages.getState()
+    if (!shown || !pages.length) return
+    const { record, view, editor } = shown
+    const column = view.overlay.getBoundingClientRect()
+    const { page, rect } = dropAt(pages, { top: y - column.top, left: x - column.left }, { width, height })
+    flushSync(() => {
+      editor.place({ ...upright(rect, page), pageId: record.pages[page.index].pageId }, { id, png })
+      setPlacing(undefined)
+    })
+    view.overlay.querySelector<HTMLElement>('[data-selected]')?.focus({ preventScroll: true }) // so the arrow keys move it
+  }
+  const stopPlacing = () => {
+    setPlacing(undefined)
+    scroller.current?.focus({ preventScroll: true })
+  }
+
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
-    if (error || !(event.ctrlKey || event.metaKey) || event.altKey) return
-    const action = { '+': zoomIn, '=': zoomIn, '-': zoomOut, '0': fit }[event.key]
+    if (error) return
+    if (placing && !drawing && event.key === 'Escape') return stopPlacing()
+    if (placing && event.key === 'Enter' && event.target === scroller.current) {
+      const { top, left, width, height } = scroller.current!.getBoundingClientRect()
+      event.preventDefault()
+      return place(placing, left + width / 2, top + height / 2)
+    }
+    if (!(event.ctrlKey || event.metaKey) || event.altKey) return
+    const { undo, redo } = (!drawing && shown?.editor) || {} // the signature pad has its own undo
+    const action = { '+': zoomIn, '=': zoomIn, '-': zoomOut, '0': fit, z: event.shiftKey ? redo : undo, y: redo }[
+      event.key.toLowerCase()
+    ]
     if (!action) return
     event.preventDefault() // the browser would zoom the whole app
     action()
@@ -156,7 +200,7 @@ export function Viewer({ id }: { id: string }) {
         <Button asChild variant="ghost">
           <a href="#/">
             <ArrowLeft className="size-5" strokeWidth={1.5} aria-hidden />
-            Home
+            <span className="max-sm:sr-only">Home</span>
           </a>
         </Button>
         {title && (
@@ -164,6 +208,7 @@ export function Viewer({ id }: { id: string }) {
             {title}
           </h1>
         )}
+        {shown && !error && <Changes editor={shown.editor} />}
       </header>
 
       {/* Always here, like the status below, so a notice is read out as it arrives. */}
@@ -175,9 +220,11 @@ export function Viewer({ id }: { id: string }) {
               : "OpenInk couldn't check whether this PDF is already signed. If it is, changing it here will break those signatures."}
           </Notice>
         )}
+        {shown && !error && <EditNotice editor={shown.editor} onDone={() => scroller.current?.focus()} />}
         {atRisk && !error && (
           <Notice
-            onDismiss={() => {
+            action="OK"
+            onAction={() => {
               setAtRisk(false)
               scroller.current?.focus()
             }}
@@ -187,34 +234,64 @@ export function Viewer({ id }: { id: string }) {
         )}
       </div>
 
-      <main className="relative min-h-0 flex-1">
-        <div
-          ref={scroller}
-          tabIndex={0}
-          role="region"
-          aria-label="Document"
-          className="pdf-pages size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
-        />
-        {/* Always here, empty at first: a screen reader reads out a change, not what a page arrives with. */}
-        <p role="status" className="sr-only">
-          {opening && 'Opening…'}
-        </p>
-        {!shown && !error && (
-          <div className="absolute inset-0 overflow-hidden p-2">
-            <div className="mx-auto aspect-[1/1.414] w-full max-w-[794px] animate-pulse bg-foreground/5" />
+      <div className="flex min-h-0 flex-1 flex-col-reverse sm:flex-row">
+        {shown && !error && <Tools editor={shown.editor} signature={signatureTool} onSignature={() => setDrawing(true)} />}
+        <main className="relative min-h-0 min-w-0 flex-1">
+          <div
+            ref={scroller}
+            tabIndex={0}
+            role="region"
+            aria-label="Document"
+            onClick={(event) => (placing ? place(placing, event.clientX, event.clientY) : shown?.editor.select())}
+            className={cn(
+              'pdf-pages size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
+              placing && 'cursor-crosshair',
+            )}
+          />
+          {shown && (
+            <PlacedItems
+              view={shown.view}
+              editor={shown.editor}
+              shownPages={shownPages}
+              pages={shown.record.pages}
+              placing={placing !== undefined}
+              scroller={scroller}
+            />
+          )}
+          <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex justify-center">
+            {placing && !error && (
+              <div className="pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2">
+                <p className="text-pretty">
+                  <span className="pointer-coarse:hidden">Click where your signature goes, or press Enter to put it in the middle.</span>
+                  <span className="hidden pointer-coarse:inline">Tap where your signature goes.</span>
+                </p>
+                <Button variant="ghost" onClick={stopPlacing}>
+                  Cancel
+                </Button>
+              </div>
+            )}
           </div>
-        )}
-        {error && (
-          <div className="absolute inset-0 grid place-content-center justify-items-center gap-5 bg-background p-6 text-center">
-            <p role="alert" className="max-w-sm text-balance">
-              {error}
-            </p>
-            <Button asChild variant="outline">
-              <a href="#/">Back to Home</a>
-            </Button>
-          </div>
-        )}
-      </main>
+          {/* Always here, empty at first: a screen reader reads out a change, not what a page arrives with. */}
+          <p role="status" className="sr-only">
+            {opening && 'Opening…'}
+          </p>
+          {!shown && !error && (
+            <div className="absolute inset-0 overflow-hidden p-2">
+              <div className="mx-auto aspect-[1/1.414] w-full max-w-[794px] animate-pulse bg-foreground/5" />
+            </div>
+          )}
+          {error && (
+            <div className="absolute inset-0 grid place-content-center justify-items-center gap-5 bg-background p-6 text-center">
+              <p role="alert" className="max-w-sm text-balance">
+                {error}
+              </p>
+              <Button asChild variant="outline">
+                <a href="#/">Back to Home</a>
+              </Button>
+            </div>
+          )}
+        </main>
+      </div>
 
       {shown && !error && (
         // The strip is above the controls but after them in the tab order, so 300 pages don't stand before the zoom.
@@ -252,18 +329,115 @@ export function Viewer({ id }: { id: string }) {
         </footer>
       )}
       {dialog}
+      <SignatureDialog
+        open={drawing}
+        onCancel={() => setDrawing(false)}
+        onUse={(drawn) => {
+          setDrawing(false)
+          setPlacing(drawn)
+        }}
+        onClosed={() => (placing ? scroller : signatureTool).current?.focus({ preventScroll: true })}
+      />
     </div>
   )
 }
 
-function Notice({ children, onDismiss }: { children: ReactNode; onDismiss?: () => void }) {
+/** Whether the changes are on the device, and undo and redo. */
+function Changes({ editor }: { editor: Editor }) {
+  const { mode, saved, problem, undo, redo } = useStore(editor.state)
+  const [slow, setSlow] = useState(false)
+  // Most saves are over before anyone could read "Saving…".
+  useEffect(() => {
+    if (saved) return
+    const timer = setTimeout(() => setSlow(true), 300)
+    return () => {
+      clearTimeout(timer)
+      setSlow(false)
+    }
+  }, [saved])
+  if (mode !== 'edit') return null
+  const unsaved = !saved && (problem ? 'Not saved' : slow && 'Saving…')
+  return (
+    <div className="ml-auto flex shrink-0 items-center">
+      <p className="flex items-center gap-1.5 px-2 text-sm text-muted-foreground">
+        {unsaved || (
+          <>
+            <Check className="size-4" strokeWidth={1.5} aria-hidden />
+            <span className="max-sm:sr-only">Saved</span>
+          </>
+        )}
+      </p>
+      <Button variant="ghost" size="icon" aria-label="Undo" title="Undo" aria-disabled={!undo.length} onClick={editor.undo}>
+        <Undo2 className="size-5" strokeWidth={1.5} />
+      </Button>
+      <Button variant="ghost" size="icon" aria-label="Redo" title="Redo" aria-disabled={!redo.length} onClick={editor.redo}>
+        <Redo2 className="size-5" strokeWidth={1.5} />
+      </Button>
+    </div>
+  )
+}
+
+/** Why the document can't be changed here, or why a change isn't saved. */
+function EditNotice({ editor, onDone }: { editor: Editor; onDone: () => void }) {
+  const { mode, saved, problem } = useStore(editor.state)
+  if (mode === 'elsewhere') {
+    return <Notice>This document is open in another tab. You can read it here, and edit it once you close the other one.</Notice>
+  }
+  if (!problem) return null
+  if (mode === 'stopped') {
+    return (
+      <Notice action="Reload" onAction={() => window.location.reload()}>
+        {explain(problem)}
+      </Notice>
+    )
+  }
+  const [action, run] = saved ? (['OK', editor.dismiss] as const) : (['Try again', editor.retry] as const)
+  return (
+    <Notice
+      action={action}
+      onAction={() => {
+        void run()
+        onDone()
+      }}
+    >
+      {explain(problem)}
+    </Notice>
+  )
+}
+
+interface ToolsProps {
+  editor: Editor
+  signature: RefObject<HTMLButtonElement | null>
+  onSignature: () => void
+}
+
+/** What can be put on a page: down the left side, or along the bottom on a phone. */
+function Tools({ editor, signature, onSignature }: ToolsProps) {
+  const mode = useStore(editor.state, (state) => state.mode)
+  return (
+    <div role="group" aria-label="Tools" className="flex shrink-0 justify-center border-t p-1 sm:w-22 sm:flex-col sm:justify-start sm:border-t-0 sm:border-r sm:p-2">
+      <Button ref={signature} variant="ghost" disabled={mode !== 'edit'} onClick={onSignature} className="h-14 flex-col gap-1 px-2 text-xs">
+        <Signature className="size-5" strokeWidth={1.5} aria-hidden />
+        Signature
+      </Button>
+    </div>
+  )
+}
+
+interface NoticeProps {
+  children: ReactNode
+  action?: string
+  onAction?: () => void
+}
+
+function Notice({ children, action, onAction }: NoticeProps) {
   return (
     <div className="flex items-start gap-2 border-b bg-primary/5 px-4 py-2.5 text-sm dark:bg-primary/10">
       <Info className="size-5 shrink-0 text-primary" strokeWidth={1.5} aria-hidden />
       <p className="text-pretty">{children}</p>
-      {onDismiss && (
-        <Button variant="ghost" className="-my-2 ml-auto" onClick={onDismiss}>
-          OK
+      {action && (
+        <Button variant="ghost" className="-my-2 ml-auto" onClick={onAction}>
+          {action}
         </Button>
       )}
     </div>

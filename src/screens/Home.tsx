@@ -14,6 +14,7 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ago } from '@/lib/ago'
+import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getSources, isPersisted, listDocuments, type DocumentRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, forget, hasFiles, importFile, OpenError } from '@/opening'
@@ -97,6 +98,7 @@ export function Home() {
   const remove = (id: string) =>
     tryRecent(async () => {
       await deleteDocument(id)
+      void saveLeft()
       forget(id)
       setDocuments((documents) => documents.filter((document) => document.id !== id))
       // The button that had the focus is gone, and with the last document so is Recent.

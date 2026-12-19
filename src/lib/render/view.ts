@@ -1,4 +1,5 @@
 import { RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
+import { turn, type Paper, type ShownPage } from '../edit/geometry'
 import { PdfError, type OpenPdf } from './document'
 import {
   anchoredScroll,
@@ -27,6 +28,12 @@ export interface PdfViewOptions {
   maxFit?: number
   /** Called with the page (1-based) in the middle of the view, whenever that changes. */
   onPageChange?: (pageNumber: number) => void
+  /** Called with the pages in the window, for what is laid over them in `overlay`, whenever one comes, goes or moves. */
+  onPagesShown?: (pages: ShownPage[]) => void
+}
+
+interface KnownPage extends Paper {
+  read: boolean // or only taken to be like page 1
 }
 
 interface Picture {
@@ -47,9 +54,9 @@ interface CanvasFactory {
   getNoAlphaContext(canvas: HTMLCanvasElement): unknown
 }
 
-const pageSize = (page: PDFPageProxy): Size => {
+const pageSize = (page: PDFPageProxy): KnownPage => {
   const { width, height } = page.getViewport({ scale: 1 })
-  return { width, height }
+  return { width, height, rotation: turn(page.rotate), read: true }
 }
 
 const sameSize = (a: Size, b: Size) => a.width === b.width && a.height === b.height
@@ -64,16 +71,19 @@ const sameSize = (a: Size, b: Size) => a.width === b.width && a.height === b.hei
  */
 export class PdfView {
   layout: Layout
+  /** Over the pages, as big as the column, and lets the pointer through. Whoever made the view fills it. */
+  readonly overlay = document.createElement('div')
   readonly #pdf: OpenPdf
   readonly #container: HTMLElement
   readonly #column = document.createElement('div')
   readonly #slots = new Map<number, Slot>() // by 0-based page index
   readonly #resize = new ResizeObserver(() => this.#relayout())
   // Page sizes in points. Until a page is read it is taken to be the size of page 1, so the first paint waits for no other.
-  readonly #sizes: Size[]
+  readonly #sizes: KnownPage[]
   readonly #presenter?: Worker
   readonly #onError?: (error: PdfError) => void
   readonly #onPageChange?: (pageNumber: number) => void
+  readonly #onPagesShown?: (pages: ShownPage[]) => void
   readonly #timeoutMs: number
   readonly #maxFit: number
   readonly #thumbs = new Map<HTMLCanvasElement, RenderTask | undefined>()
@@ -90,6 +100,7 @@ export class PdfView {
     if (Object.hasOwn(pdf.doc.canvasFactory, 'getNoAlphaContext')) throw new Error('This document already has a view')
     this.#onError = options.onError
     this.#onPageChange = options.onPageChange
+    this.#onPagesShown = options.onPagesShown
     this.#timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
     this.#maxFit = options.maxFit ?? Infinity
     // pdf.js would copy each page the worker drew into its canvas on the main thread, most of what a page costs that
@@ -121,10 +132,12 @@ export class PdfView {
     this.#container = container
     this.#pdf = pdf
     const first = pageSize(pdf.first)
-    this.#sizes = Array.from({ length: pdf.doc.numPages }, () => first)
+    this.#sizes = Array.from({ length: pdf.doc.numPages }, (_, index) => (index ? { ...first, read: false } : first))
     this.layout = this.#layoutNow()
     this.#column.style.position = 'relative'
     this.#sizeColumn()
+    Object.assign(this.overlay.style, { position: 'absolute', inset: '0', zIndex: '1', pointerEvents: 'none' })
+    this.#column.append(this.overlay)
     container.append(this.#column)
     container.addEventListener('scroll', this.#update, { passive: true })
     this.#resize.observe(container)
@@ -241,14 +254,37 @@ export class PdfView {
     const { scrollTop, clientHeight } = this.#container
     this.#visible = visiblePages(this.layout, scrollTop, scrollTop + clientHeight)
     const [first, last] = windowAround(this.#visible, this.#sizes.length)
-    for (const [index, slot] of this.#slots) if (index < first || index > last) this.#release(index, slot)
-    for (let index = first; index <= last; index++) if (!this.#slots.has(index)) this.#slots.set(index, this.#place(index))
+    let moved = false
+    for (const [index, slot] of this.#slots) {
+      if (index >= first && index <= last) continue
+      this.#release(index, slot)
+      moved = true
+    }
+    for (let index = first; index <= last; index++) {
+      if (this.#slots.has(index)) continue
+      this.#slots.set(index, this.#place(index))
+      moved = true
+    }
+    if (moved) this.#tellShown()
     // The last page counts as reached at the end of the column, which its middle may never reach.
     const middle = scrollTop + clientHeight / 2
     const atEnd = scrollTop > 0 && scrollTop + clientHeight >= this.layout.height - 1
     const page = atEnd ? this.#sizes.length : visiblePages(this.layout, middle, middle)[0] + 1
     if (page !== this.#page) this.#onPageChange?.((this.#page = page))
     this.#pump()
+  }
+
+  // A page not read yet, or not laid out at its own shape yet, is left out until it is.
+  #tellShown() {
+    if (!this.#onPagesShown) return
+    const pages: ShownPage[] = []
+    const [first, last] = windowAround(this.#visible, this.#sizes.length)
+    for (let index = first; index <= last; index++) {
+      const { read, ...paper } = this.#sizes[index]
+      const box = this.layout.boxes[index]
+      if (read && Math.abs(box.height / box.width - paper.height / paper.width) < 1e-6) pages.push({ ...paper, index, box })
+    }
+    this.#onPagesShown(pages)
   }
 
   #place(index: number, stale?: Picture): Slot {
@@ -378,10 +414,17 @@ export class PdfView {
   }
 
   #learnSize(index: number, page: PDFPageProxy) {
+    if (this.#learn(index, page)) this.#relayout()
+  }
+
+  // True when the page isn't the size it was taken to be, so the pages must be laid out again.
+  #learn(index: number, page: PDFPageProxy) {
     const size = pageSize(page)
-    if (sameSize(size, this.#sizes[index])) return
+    const was = this.#sizes[index]
     this.#sizes[index] = size
-    this.#relayout()
+    if (!sameSize(size, was)) return true
+    if (!was.read && this.#slots.has(index)) this.#tellShown()
+    return false
   }
 
   // Reads every page's size alongside the drawing, a page at a time so drawing is never queued behind it.
@@ -389,11 +432,7 @@ export class PdfView {
     let moved = false
     for (let index = 1; index < this.#sizes.length && !this.#closed; index++) {
       const page = await this.#watched(this.#pdf.doc.getPage(index + 1)).catch(() => undefined)
-      const size = page && pageSize(page)
-      if (size && !sameSize(size, this.#sizes[index])) {
-        this.#sizes[index] = size
-        moved = true
-      }
+      if (page && !this.#closed && this.#learn(index, page)) moved = true
       if (moved && (index % 50 === 0 || index === this.#sizes.length - 1)) {
         moved = false
         this.#relayout()
@@ -418,5 +457,6 @@ export class PdfView {
       else this.#redraw(index, slot)
     }
     this.#update()
+    this.#tellShown()
   }
 }

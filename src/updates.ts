@@ -3,8 +3,8 @@ import { finishAndClose } from '@/lib/store'
 // Offline and updates (D14, D31, D48). sw.ts keeps a copy of the app. A newer one downloads in the background and
 // waits; when the person asks for it, every open tab finishes its writes first, then they all switch together.
 
-/** A newer OpenInk: none, one ready when the person is, or one being switched to. */
-export type Update = 'none' | 'ready' | 'updating'
+/** A newer OpenInk: none, one ready when the person is, one being switched to, or one a change here must be saved for. */
+export type Update = 'none' | 'ready' | 'updating' | 'unsaved'
 
 // Every tab shares this lock until it has finished its writes, so holding it alone means they all have. A tab that
 // closes or crashes lets go by itself.
@@ -15,9 +15,14 @@ let tabs: BroadcastChannel | undefined
 let letGo = () => {}
 const listeners = new Set<() => void>()
 
+// Whether this tab can go: false while a change can't be saved, which the person is told, to ask again once it can.
 // Storage that fails here is closed already, with nothing left to finish.
-const finish = () => finishAndClose().catch(() => {})
-const reload = () => void finish().then(() => window.location.reload())
+async function finish() {
+  const finished = await finishAndClose().catch(() => true)
+  if (!finished) setUpdate('unsaved')
+  return finished
+}
+const reload = () => void finish().then((finished) => finished && window.location.reload())
 
 const setUpdate = (next: Update) => {
   update = next
@@ -43,13 +48,15 @@ export function updateNow() {
 function switchOver() {
   if (update === 'updating') return
   setUpdate('updating')
-  void navigator.locks.request(LOCK, async () => {
+  const asking = new AbortController()
+  const alone = navigator.locks.request(LOCK, { signal: asking.signal }, async () => {
     const waiting = (await navigator.serviceWorker.getRegistration())?.waiting
     if (!waiting) return reload()
     waiting.postMessage('activate')
     await new Promise(() => {}) // held until this page reloads, when the new worker takes over
   })
-  void finish().then(letGo)
+  alone.catch(() => {}) // taken back, below
+  void finish().then((finished) => (finished ? letGo() : asking.abort()))
 }
 
 // The worker answers only for its own version's files, and the name of the page's script changes with every version.

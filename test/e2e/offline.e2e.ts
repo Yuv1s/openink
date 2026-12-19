@@ -297,6 +297,49 @@ test('a tab opened while the others are waited for finishes its writes before it
   await expect(late.getByRole('heading', { name: 'Written late' })).toBeVisible()
 })
 
+test('an update waits for a change that could not be saved', async ({ page, context }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...record) {
+      if ('full' in window) throw new DOMException('No room', 'QuotaExceededError')
+      return put.apply(this, record)
+    }
+  })
+  await visit(page)
+  await page.locator('input[type=file]').setInputFiles(await pdf('Full'))
+  await expect(pageOne(page)).toBeVisible()
+  const other = await context.newPage()
+  await visit(other)
+  deploy()
+  await check(page)
+
+  await page.getByRole('button', { name: 'Signature', exact: true }).click()
+  const pad = page.getByRole('img', { name: 'Signature pad' })
+  await pad.hover() // waits until the dialog has stopped moving
+  await page.mouse.down()
+  const { x, y } = (await pad.boundingBox())!
+  await page.mouse.move(x + 60, y + 60, { steps: 8 })
+  await page.mouse.up()
+  await page.getByRole('button', { name: 'Use signature' }).click()
+  await expect(page.getByRole('region', { name: 'Document' })).toBeFocused() // or Enter comes too soon
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await page.keyboard.press('Enter')
+  await expect(page.getByText('Not saved')).toBeVisible()
+
+  // Asked for in another tab: this one can't follow yet, says why, and nothing is lost.
+  await other.getByRole('button', { name: 'Reload' }).click()
+  await expect(page.getByText("OpenInk can't update yet")).toBeVisible()
+  await page.waitForTimeout(500) // long enough for it to have switched, if nothing held it
+  for (const tab of [page, other]) expect(await version(tab)).toBeNull()
+  const signature = page.getByRole('button', { name: 'Signature, page 1' })
+  await expect(signature).toBeVisible()
+
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  await page.getByRole('button', { name: 'Reload' }).click()
+  for (const tab of [page, other]) await expect(tab.locator('html')).toHaveAttribute('data-version', '2')
+  await expect(signature).toBeVisible()
+})
+
 test('a first visit caught by a deploy ends up whole, on the new version', async ({ page }) => {
   // The page is an older version's, with a PDF worker the new one doesn't have; by the time its service worker is
   // asked for, the new version is out.

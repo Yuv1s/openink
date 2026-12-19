@@ -117,6 +117,8 @@ export function explain(error: unknown): string {
       return 'This device is out of space. Delete a document or free up some room, then try again.'
     case 'unavailable':
       return "This browser won't let OpenInk keep files. Private windows often block it."
+    case 'changed':
+      return 'This document changed in another tab, so your last change here was left out.'
     case 'outdated':
       return 'OpenInk was updated in another tab. Reload this page to carry on.'
     default:

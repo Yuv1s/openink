@@ -10,6 +10,8 @@
 /* §3: short, physical motion. Every ease-out utility uses this curve: fast start, long soft landing. */
 @theme {
     --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+    /* The accent on a page, which stays white in the dark. */
+    --color-paper-accent: oklch(0.4 0.13 262);
 }
 
 @theme inline {

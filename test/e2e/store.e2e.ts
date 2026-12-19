@@ -65,14 +65,14 @@ test('says when there is no room, before writing and when the write is refused',
   // The estimate already shows there isn't room.
   await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1_000_000 })
   expect(await reason()).toBe('no-space')
-  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 0, documents: 0 })
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ sources: 0, documents: 0 })
 
   // The estimate is wrong, and the browser refuses the write.
   await page.evaluate(() => {
     navigator.storage.estimate = async () => ({ usage: 0, quota: 1e12 })
   })
   expect(await reason()).toBe('no-space')
-  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 0, documents: 0 }) // nothing half-written
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ sources: 0, documents: 0 }) // nothing half-written
 
   // An estimate that fails is no answer: the write decides, and here it succeeds.
   await cdp.send('Storage.overrideQuotaForOrigin', { origin })
@@ -80,7 +80,7 @@ test('says when there is no room, before writing and when the write is refused',
     navigator.storage.estimate = async () => Promise.reject(new Error('unavailable'))
   })
   expect(await reason()).toBe('none')
-  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1 })
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ sources: 1, documents: 1 })
 })
 
 test('orders changes made in the same millisecond', async ({ page }) => {
@@ -130,7 +130,7 @@ test('finishes what it was writing before it closes for an update', async ({ pag
     return { order, reason: await window.reasonOf(() => window.store.listDocuments()) }
   })
   expect(after).toEqual({ order: ['written', 'closed'], reason: 'outdated' })
-  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1 })
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ sources: 1, documents: 1 })
 })
 
 test('steps aside for a newer version in another tab', async ({ page, context }) => {
@@ -142,7 +142,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   await newer.evaluate(
     () =>
       new Promise<void>((resolve, reject) => {
-        const request = indexedDB.open('openink', 2)
+        const request = indexedDB.open('openink', 3)
         request.onblocked = () => reject(new Error('blocked'))
         request.onsuccess = () => {
           request.result.close()
@@ -154,4 +154,302 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   // And the first tab says it's out of date rather than reading or writing data it doesn't understand.
   expect(await page.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
+})
+
+test('brings a first-version database up to date with its documents', async ({ page }) => {
+  await open(page)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve, reject) => {
+        const request = indexedDB.open('openink', 1)
+        request.onerror = () => reject(request.error)
+        request.onupgradeneeded = () => {
+          const db = request.result
+          db.createObjectStore('sources', { keyPath: 'id' }).createIndex('documentId', 'documentId')
+          const documents = db.createObjectStore('documents', { keyPath: 'id' })
+          documents.createIndex('updatedAt', 'updatedAt')
+          documents.add({ id: 'old', title: 'Old', revision: 0, pages: [], items: [], formValues: {}, createdAt: 1, updatedAt: 1 })
+        }
+        request.onsuccess = () => {
+          request.result.close()
+          resolve()
+        }
+      }),
+  )
+  expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ items: [], revision: 0, undo: [], redo: [], pictures: [] })
+  expect(await page.evaluate(() => window.store.saveEdit('old', 0, { items: [], undo: [], redo: [], pictures: [] }))).toBe(1)
+})
+
+// The editor, in the page as window.editor.
+const PLACE = { pageId: 'p1', x: 10, y: 20, w: 100, h: 40, rotation: 0 as const }
+const edit = (page: Page, id: string) => page.evaluate((id) => void (window.editor = window.openEditor(id)), id)
+const editing = (page: Page) =>
+  page.evaluate(() => {
+    const { mode, items, undo, redo, saved, selected, problem, pictures } = window.editor.state.getState()
+    const reason = problem instanceof window.store.StoreError ? problem.reason : problem && 'other'
+    const at = items.map(({ x }) => x)
+    return { mode, at, undo: undo.length, redo: redo.length, saved, selected: !!selected, reason, pictures: pictures.size }
+  })
+const place = (page: Page, x = 10) =>
+  page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { id: 'ink', png: new Blob(['png']) }), [PLACE, x] as const)
+const move = (page: Page, x: number, held = false) =>
+  page.evaluate(
+    ([place, x, held]) => window.editor.move(window.editor.state.getState().items[0].id, { ...place, x }, held),
+    [PLACE, x, held] as const,
+  )
+const ready = (page: Page, mode = 'edit') => expect.poll(async () => (await editing(page)).mode).toBe(mode)
+const isSaved = (page: Page) => expect.poll(async () => (await editing(page)).saved).toBe(true)
+
+test('saves every change with its undo history, across a reload', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'edit.pdf')
+  const other = await add(page, 'other.pdf')
+  await edit(page, id)
+  await ready(page)
+  await place(page)
+  await place(page, 300) // the same picture, kept once
+  await move(page, 50)
+  await move(page, 51, true) // a held key
+  await move(page, 52, true)
+  await isSaved(page)
+  expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0, selected: true, pictures: 1 })
+  const record = await page.evaluate((id) => window.store.getDocument(id), id)
+  expect(record!.revision).toBeGreaterThan(0)
+  expect((await page.evaluate(() => window.store.listDocuments()))[0].id).toBe(id) // the latest changed
+
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  await edit(page, id)
+  await ready(page)
+  expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0, saved: true, pictures: 1 })
+  await page.evaluate(() => window.editor.undo())
+  expect(await editing(page)).toMatchObject({ at: [10, 300], undo: 2, redo: 1 })
+  await page.evaluate(() => window.editor.redo())
+  expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0 })
+  await page.evaluate(() => window.editor.remove(window.editor.state.getState().items[0].id))
+  expect(await editing(page)).toMatchObject({ at: [300], undo: 4 })
+  await page.evaluate(() => window.editor.undo())
+  expect(await editing(page)).toMatchObject({ at: [52, 300], redo: 1 })
+  await move(page, 60) // a new change leaves nothing to redo
+  expect(await editing(page)).toMatchObject({ at: [60, 300], undo: 4, redo: 0 })
+  for (let x = 0; x < 110; x++) await move(page, x)
+  expect((await editing(page)).undo).toBe(100)
+  await page.evaluate(() => window.editor.close())
+
+  // Deleting takes the pictures and the history along, and only this document's.
+  const left = () =>
+    page.evaluate(([id, other]) => Promise.all([window.store.getEdit(id), window.store.getEdit(other)]), [id, other] as const)
+  expect((await left())[0]!.pictures).toHaveLength(1)
+  await page.evaluate((other) => {
+    const pictures = [{ id: 'ink', documentId: other, png: new Blob() }]
+    return window.store.saveEdit(other, 0, { items: [], undo: [[]], redo: [], pictures })
+  }, other)
+  await page.evaluate((id) => window.store.deleteDocument(id), id)
+  const [gone, kept] = await left()
+  expect(gone).toBeUndefined()
+  expect(kept).toMatchObject({ undo: [[]], pictures: [{ id: 'ink' }] })
+  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1, history: 1, pictures: 1 })
+})
+
+test('one tab edits at a time, and the next takes over where it left off', async ({ page, context }) => {
+  await open(page)
+  const id = await add(page, 'shared.pdf')
+  await edit(page, id)
+  await ready(page)
+  const second = await context.newPage()
+  await open(second)
+  await edit(second, id)
+  await ready(second, 'elsewhere')
+  await place(second)
+  expect(await editing(second)).toMatchObject({ at: [], saved: true }) // it only reads
+
+  // At once: what is left is saved before the other tab begins.
+  await page.evaluate((place) => {
+    window.editor.place(place, { id: 'ink', png: new Blob(['png']) })
+    void window.editor.close()
+  }, PLACE)
+  await ready(second)
+  expect(await editing(second)).toMatchObject({ at: [10], undo: 1, pictures: 1 })
+})
+
+test('a document changed behind its back is read again, not overwritten', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'raced.pdf')
+  await edit(page, id)
+  await ready(page)
+  // As a tab without Web Locks would.
+  await page.evaluate(
+    ([id, place]) => {
+      const theirs = { ...place, id: 'theirs', type: 'signature' as const, x: 99, props: { pictureId: 'none' } }
+      return window.store.saveEdit(id, 0, { items: [theirs], undo: [], redo: [], pictures: [] })
+    },
+    [id, PLACE] as const,
+  )
+  await place(page)
+  await expect.poll(async () => (await editing(page)).reason).toBe('changed')
+  expect(await editing(page)).toMatchObject({ mode: 'edit', at: [99], saved: true })
+  await move(page, 98) // and editing goes on from there
+  await isSaved(page)
+  expect((await page.evaluate((id) => window.store.getEdit(id), id))!.items[0].x).toBe(98)
+
+  await page.evaluate((id) => window.store.deleteDocument(id), id)
+  await move(page, 97)
+  await expect.poll(async () => (await editing(page)).reason).toBe('gone')
+  expect(await editing(page)).toMatchObject({ mode: 'stopped', saved: false })
+})
+
+test('a change that could not be saved stays, and is saved on trying again', async ({ page }) => {
+  await open(page)
+  const cdp = await page.context().newCDPSession(page)
+  const origin = new URL(page.url()).origin
+  // Before the first write: set once the storage is in use, Chromium does not apply it.
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin, quotaSize: 1_000_000 })
+  const id = await add(page, 'full.pdf')
+  await edit(page, id)
+  await ready(page)
+  await page.evaluate((place) => window.editor.place(place, { id: 'ink', png: new Blob([new Uint8Array(2_000_000)]) }), PLACE)
+  await expect.poll(() => editing(page)).toMatchObject({ mode: 'edit', at: [10], saved: false, reason: 'no-space' })
+  expect(await page.evaluate((id) => window.store.getEdit(id), id)).toMatchObject({ revision: 0, items: [], pictures: [] })
+
+  await cdp.send('Storage.overrideQuotaForOrigin', { origin })
+  await expect(async () => {
+    await page.evaluate(() => window.editor.retry())
+    expect((await editing(page)).saved).toBe(true)
+  }).toPass()
+  const after = await editing(page)
+  expect(after.at).toEqual([10])
+  expect(after.reason).toBeUndefined()
+  expect(await page.evaluate((id) => window.store.getEdit(id), id)).toMatchObject({ revision: 1, pictures: [{ id: 'ink' }] })
+})
+
+test('an update waits for the last change and lets no other begin', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'update.pdf')
+  await edit(page, id)
+  await ready(page)
+  await page.evaluate(async (place) => {
+    const { editor, store } = window
+    const ink = { id: 'ink', png: new Blob(['png']) }
+    editor.place(place, ink)
+    const closing = store.finishAndClose()
+    editor.place({ ...place, x: 500 }, ink) // too late
+    await closing
+  }, PLACE)
+  expect(await editing(page)).toMatchObject({ mode: 'stopped', at: [10], saved: true })
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  expect((await page.evaluate((id) => window.store.getEdit(id), id))!.items.map(({ x }) => x)).toEqual([10])
+})
+
+test('a write that is refused halfway leaves nothing of the change behind', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'whole.pdf')
+  const refuse = (method: 'put' | 'add', name: string) =>
+    page.evaluate(
+      ([method, name]) => {
+        const write = IDBObjectStore.prototype[method]
+        IDBObjectStore.prototype[method] = function (...record) {
+          if (this.name !== name) return write.apply(this, record)
+          IDBObjectStore.prototype[method] = write // once
+          throw new DOMException('No room', 'QuotaExceededError')
+        }
+      },
+      [method, name] as const,
+    )
+  for (const name of ['history', 'pictures']) {
+    await refuse('put', name)
+    const reason = await page.evaluate(([id, place]) => {
+      const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink' } }]
+      const pictures = [{ id: 'ink', documentId: id, png: new Blob(['png']) }]
+      return window.reasonOf(() => window.store.saveEdit(id, 0, { items, undo: [[]], redo: [], pictures }))
+    }, [id, PLACE] as const)
+    expect(reason).toBe('no-space')
+    expect(await page.evaluate((id) => window.store.getEdit(id), id)).toEqual({ revision: 0, items: [], undo: [], redo: [], pictures: [] })
+  }
+  await refuse('add', 'documents')
+  expect(await page.evaluate((bytes) => window.reasonOf(() => window.store.addDocument('b.pdf', new Uint8Array(bytes), 1)), PDF)).toBe('no-space')
+  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1, history: 0, pictures: 0 })
+})
+
+test('an update does not go ahead while a change cannot be saved, even one left behind', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'unsaved.pdf')
+  await edit(page, id)
+  await ready(page)
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...record) {
+      if ('full' in window) throw new DOMException('No room', 'QuotaExceededError')
+      return put.apply(this, record)
+    }
+    Object.assign(window, { full: true })
+  })
+  await place(page)
+  await expect.poll(async () => (await editing(page)).reason).toBe('no-space')
+  expect(await page.evaluate(() => window.store.finishAndClose())).toBe(false)
+  await move(page, 20) // and editing carries on
+  expect(await editing(page)).toMatchObject({ mode: 'edit', at: [20], saved: false })
+
+  await page.evaluate(() => window.editor.close()) // as leaving the document does
+  expect(await page.evaluate(() => window.store.finishAndClose())).toBe(false)
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  expect(await page.evaluate(() => window.store.finishAndClose())).toBe(true)
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  expect((await page.evaluate((id) => window.store.getEdit(id), id))!.items.map(({ x }) => x)).toEqual([20])
+})
+
+test('a document still opening as an update begins cannot be changed', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'opening.pdf')
+  await edit(page, id)
+  await ready(page)
+  await place(page)
+  await isSaved(page)
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  await page.evaluate(
+    async ([id, place]) => {
+      const editor = (window.editor = window.openEditor(id))
+      let goOn = () => {}
+      const busy = new Promise<boolean>((resolve) => (goOn = () => resolve(true)))
+      window.store.beforeClosing(() => busy, () => {}) // the update waits for this, long enough for the document to open
+      const closing = window.store.finishAndClose()
+      await new Promise<void>((opened) => editor.state.subscribe(({ items }) => items.length && opened()))
+      await new Promise((resolve) => setTimeout(resolve)) // what comes after the reading is over too
+      editor.place({ ...place, x: 500 }, { id: 'ink', png: new Blob(['png']) })
+      goOn()
+      await closing
+    },
+    [id, PLACE] as const,
+  )
+  expect(await editing(page)).toMatchObject({ mode: 'stopped', at: [10], saved: true })
+})
+
+test('a tab let in to a document after an update began cannot change it', async ({ page, context }) => {
+  await open(page)
+  const id = await add(page, 'late.pdf')
+  await edit(page, id)
+  await ready(page)
+  const second = await context.newPage()
+  await open(second)
+  await edit(second, id)
+  await ready(second, 'elsewhere')
+  await second.evaluate(() => {
+    const busy = new Promise<boolean>((resolve) => Object.assign(window, { goOn: () => resolve(true) }))
+    window.store.beforeClosing(() => busy, () => {}) // the update waits for this, long enough for the other tab to let go
+    Object.assign(window, { closing: window.store.finishAndClose() })
+  })
+
+  await place(page)
+  await page.evaluate(() => window.editor.close())
+  await expect.poll(async () => (await editing(second)).at).toEqual([10]) // it has the lock, and has read what was saved
+  await place(second, 500)
+  expect(await editing(second)).toMatchObject({ mode: 'stopped', at: [10], saved: true })
+  const closed = await second.evaluate(() => {
+    const { goOn, closing } = window as unknown as { goOn: () => void; closing: Promise<boolean> }
+    goOn()
+    return closing
+  })
+  expect(closed).toBe(true)
 })

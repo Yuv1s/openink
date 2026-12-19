@@ -13,7 +13,11 @@ export function UpdateNotice() {
             <p className="pr-2 text-pretty">Updating… If this takes a while, close your other OpenInk tabs.</p>
           ) : (
             <>
-              <p className="mr-auto pr-2 text-pretty">A new version of OpenInk is ready.</p>
+              <p className="mr-auto pr-2 text-pretty">
+                {update === 'unsaved'
+                  ? "OpenInk can't update yet, because your last change isn't saved. This device may be out of space."
+                  : 'A new version of OpenInk is ready.'}
+              </p>
               <Button variant="ghost" onClick={later}>
                 Later
               </Button>
