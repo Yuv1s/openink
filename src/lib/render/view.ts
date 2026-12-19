@@ -77,6 +77,7 @@ export class PdfView {
   readonly #timeoutMs: number
   readonly #maxFit: number
   readonly #thumbs = new Map<HTMLCanvasElement, RenderTask | undefined>()
+  readonly #queue: (() => void)[] = [] // thumbnails waiting for their turn to be drawn
   #zoom = 1
   #page = 0
   #presented = 0
@@ -155,23 +156,24 @@ export class PdfView {
   }
 
   /**
-   * Draws page `pageNumber` (1-based) `cssWidth` CSS pixels wide into `canvas`, which stays readable: pdf.js copies
-   * in what the renderer worker drew, as for the pages, and a renderer that fails ends the view. Rejects with a
-   * PdfError when the page can't be drawn or the view closes first.
+   * Draws page `pageNumber` (1-based) into `canvas`, as big as fits in `box` CSS pixels, once no page in the window
+   * is waiting. The canvas stays readable: pdf.js copies in what the renderer worker drew, as for the pages, and a
+   * renderer that fails ends the view. Rejects with a PdfError when the page can't be drawn or the view closes first.
    */
-  async thumbnail(pageNumber: number, canvas: HTMLCanvasElement, cssWidth: number): Promise<void> {
+  async thumbnail(pageNumber: number, canvas: HTMLCanvasElement, box: Size): Promise<void> {
     // One drawing per canvas, so each stays known to the guard and to destroy() until it ends.
     if (this.#thumbs.has(canvas)) throw new Error('This canvas is already being drawn')
     this.#thumbs.set(canvas, undefined) // known before render(), which may ask for the context at once
+    await this.#turn()
     let page: PDFPageProxy | undefined
     try {
       page = await this.#watched(this.#pdf.doc.getPage(pageNumber))
       if (this.#closed) throw new Error('The view is closed') // and with it the guard on how pages are drawn
       const { width, height } = pageSize(page)
-      const fit = canvasScale({ width: cssWidth, height: (cssWidth * height) / width }, Math.min(window.devicePixelRatio, 2))
-      const viewport = page.getViewport({ scale: (cssWidth / width) * fit })
-      canvas.width = Math.floor(viewport.width)
-      canvas.height = Math.floor(viewport.height)
+      const fit = Math.min(box.width / width, box.height / height)
+      const viewport = page.getViewport({ scale: fit * Math.min(window.devicePixelRatio, 2) })
+      canvas.width = Math.max(Math.floor(viewport.width), 1) // a page far longer than wide is thinner than a pixel
+      canvas.height = Math.max(Math.floor(viewport.height), 1)
       const task = page.render({ canvas, viewport })
       this.#thumbs.set(canvas, task)
       await this.#watched(task.promise)
@@ -180,7 +182,18 @@ export class PdfView {
     } finally {
       this.#thumbs.delete(canvas)
       page?.cleanup()
+      this.#drawing--
+      this.#pump()
     }
+  }
+
+  // A thumbnail's place among the pages being drawn (D41). #pump counts it as it starts.
+  #turn() {
+    return new Promise<void>((start) => {
+      if (this.#closed) return start()
+      this.#queue.push(start)
+      this.#pump()
+    })
   }
 
   destroy() {
@@ -188,6 +201,7 @@ export class PdfView {
     this.#resize.disconnect()
     this.#container.removeEventListener('scroll', this.#update)
     for (const task of this.#thumbs.values()) task?.cancel()
+    for (const start of this.#queue.splice(0)) start() // each finds the view closed
     for (const [index, slot] of this.#slots) this.#release(index, slot)
     this.#presenter?.terminate()
     this.#column.remove()
@@ -295,7 +309,7 @@ export class PdfView {
     )
   }
 
-  // Starts drawing the waiting pages nearest the visible ones, the visible ones first.
+  // Starts drawing the waiting pages nearest the visible ones, the visible ones first, and then the thumbnails.
   #pump() {
     while (this.#drawing < DRAWING_AT_ONCE && !this.#closed) {
       const [first, last] = this.#visible
@@ -305,8 +319,14 @@ export class PdfView {
         const distance = index < first ? first - index : index > last ? index - last : 0
         if (slot.state === 'waiting' && distance < nearest) [next, nearest] = [index, distance]
       }
-      if (next === undefined) return
-      void this.#draw(next, this.#slots.get(next)!)
+      if (next !== undefined) {
+        void this.#draw(next, this.#slots.get(next)!)
+        continue
+      }
+      const start = this.#queue.shift()
+      if (!start) return
+      this.#drawing++
+      start()
     }
   }
 

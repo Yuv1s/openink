@@ -19,7 +19,8 @@ export type AskPassword = (wrong: boolean) => Promise<string | undefined>
 export interface Opened {
   record: DocumentRecord
   pdf: OpenPdf
-  signed: boolean
+  /** It was imported just now. */
+  isNew: boolean
   /** It took a password, so nothing readable from it may be stored (D32). */
   locked: boolean
 }
@@ -30,21 +31,11 @@ const passwords = new Map<string, string>()
 // A PDF opened from a dropped file, handed to the viewer so it isn't opened twice.
 const handed = new Map<string, Omit<Opened, 'record'>>()
 
+/** Whether a drag holds files, rather than text or a link. */
+export const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
+
 // Readers accept a header anywhere in the first 1024 bytes.
-const looksLikePdf = (head: Uint8Array) => indexOf(head, '%PDF-') >= 0
-
-// shortcut: finds a signature's /ByteRange in the raw bytes, which misses one inside a compressed object stream;
-// S5's verifier reads the structure.
-const isSigned = (bytes: Uint8Array) => indexOf(bytes, '/ByteRange') >= 0
-
-function indexOf(bytes: Uint8Array, text: string) {
-  const first = text.charCodeAt(0)
-  search: for (let at = bytes.indexOf(first); at >= 0; at = bytes.indexOf(first, at + 1)) {
-    for (let index = 1; index < text.length; index++) if (bytes[at + index] !== text.charCodeAt(index)) continue search
-    return at
-  }
-  return -1
-}
+const looksLikePdf = async (file: File) => (await file.slice(0, 1024).text()).includes('%PDF-')
 
 async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: string) {
   for (;;) {
@@ -66,14 +57,14 @@ async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: 
  */
 export async function importFile(file: File, ask: AskPassword): Promise<string | undefined> {
   if (file.size > MAX_BYTES) throw new PdfError('too-large')
-  if (!looksLikePdf(new Uint8Array(await file.slice(0, 1024).arrayBuffer()))) throw new OpenError('not-pdf')
+  if (!(await looksLikePdf(file))) throw new OpenError('not-pdf')
   const bytes = new Uint8Array(await file.arrayBuffer())
   const opened = await openWithPassword(bytes, ask)
   if (!opened) return undefined
   try {
     const id = await addDocument(file.name, bytes, opened.pdf.doc.numPages)
     if (opened.password !== undefined) passwords.set(id, opened.password)
-    handed.set(id, { pdf: opened.pdf, signed: isSigned(bytes), locked: opened.password !== undefined })
+    handed.set(id, { pdf: opened.pdf, isNew: true, locked: opened.password !== undefined })
     return id
   } catch (error) {
     await opened.pdf.close()
@@ -94,7 +85,7 @@ export async function openDocument(id: string, ask: AskPassword): Promise<Opened
   const opened = await openWithPassword(bytes, ask, passwords.get(id))
   if (!opened) return undefined
   if (opened.password !== undefined) passwords.set(id, opened.password)
-  return { record, pdf: opened.pdf, signed: isSigned(bytes), locked: opened.password !== undefined }
+  return { record, pdf: opened.pdf, isNew: false, locked: opened.password !== undefined }
 }
 
 /** Drops what this page holds for a document: its password, and the PDF an import opened that no viewer took. */

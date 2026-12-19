@@ -2,6 +2,8 @@ import { useEffect, useRef } from 'react'
 import type { PdfView } from '@/lib/render'
 import { cn } from '@/lib/utils'
 
+const PICTURE = { width: 64, height: 88 } // the w-16 and h-22 below
+
 interface ThumbnailsProps {
   view: PdfView
   count: number
@@ -9,7 +11,7 @@ interface ThumbnailsProps {
 }
 
 /** The strip of page pictures. Each is drawn when it first scrolls near, one at a time so the open page comes first. */
-// shortcut: a drawn picture is kept, at most about 100 MB for 1,000 pages at 2x; free the far ones if phones run short.
+// shortcut: a drawn picture is kept, at most about 90 MB for 1,000 pages at 2x; free the far ones if phones run short.
 export function Thumbnails({ view, count, current }: ThumbnailsProps) {
   const list = useRef<HTMLOListElement>(null)
 
@@ -23,7 +25,7 @@ export function Thumbnails({ view, count, current }: ThumbnailsProps) {
       for (const canvas of waiting) {
         waiting.delete(canvas)
         near.unobserve(canvas)
-        await view.thumbnail(Number(canvas.dataset.thumbnail), canvas, 64).catch(() => {}) // it stays blank
+        await view.thumbnail(Number(canvas.dataset.thumbnail), canvas, PICTURE).catch(() => {}) // it stays blank
       }
       drawing = false
     }

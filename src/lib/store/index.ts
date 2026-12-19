@@ -124,7 +124,7 @@ export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, 
   } catch (error) {
     throw isQuotaError(error) ? new StoreError('no-space', { cause: error }) : error
   }
-  void requestPersistence() // with the first document (D12), and again with each until the browser agrees
+  asking = requestPersistence() // with the first document (D12), and again with each until the browser agrees
   return id
 }
 
@@ -171,8 +171,11 @@ export async function requestPersistence(): Promise<boolean | undefined> {
   }
 }
 
+let asking: Promise<unknown> | undefined
+
 /** Whether the browser has agreed to keep the data, without asking. Undefined when it can't say. */
 export async function isPersisted(): Promise<boolean | undefined> {
+  await asking // an import may have asked just now, and a person may be answering
   return navigator.storage?.persisted?.().catch(() => undefined)
 }
 

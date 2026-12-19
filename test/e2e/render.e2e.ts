@@ -248,9 +248,27 @@ test('a thumbnail is drawn in the renderer worker and stays readable', async ({ 
   await page.evaluate(() => window.harness.close())
 })
 
+test('a thumbnail stays small whatever the shape of its page', async ({ page }) => {
+  await openHarness(page)
+  const { width, height } = await page.evaluate(() => window.harness.tallThumbnail())
+  // 64 by 88 CSS pixels, at 2x at most: 1,000 of them are about 90 MB.
+  expect(width).toBeGreaterThan(0)
+  expect(width).toBeLessThanOrEqual(128)
+  expect(height).toBeGreaterThan(0)
+  expect(height).toBeLessThanOrEqual(176)
+  await page.evaluate(() => window.harness.close())
+})
+
+test('pages and thumbnails together are drawn two at a time', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(8))
+  expect(await page.evaluate(() => window.harness.mostDrawnAtOnce())).toBe(2) // D41
+  await page.evaluate(() => window.harness.close())
+})
+
 test('a thumbnail is never drawn on the main thread: a renderer that fails ends the document', async ({ page }) => {
   await openHarness(page)
-  await page.evaluate(() => window.harness.generate(3))
+  await page.evaluate(() => window.harness.generate(1)) // the view's own pages never end, and must leave a place free
   const workersBefore = page.workers().length
   await page.evaluate(() => window.harness.breakWorkers('stall-renderer'))
   const ended = await page.evaluate(() => window.harness.thumbnailFirst())

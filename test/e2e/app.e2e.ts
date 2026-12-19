@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { PDFDocument, StandardFonts } from '@cantoo/pdf-lib'
+import { PDFDocument, PDFName, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Page } from '@playwright/test'
+import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
 
 // The app itself, as built for production: opening a PDF, reading it, and finding it again on Home.
 
@@ -32,14 +33,14 @@ const choose = (page: Page, name: string, buffer: Buffer) => page.locator('input
 const pageOne = (page: Page) => page.locator('canvas[data-page="1"][data-drawn="worker"]')
 const card = (page: Page, title: string) => page.getByRole('listitem').filter({ has: page.getByRole('link', { name: title }) })
 
-/** Gives the window a file the way a drop or a paste does. */
+/** Gives the window a file the way a drop or a paste does. False when the page took it from the browser. */
 const give = (page: Page, how: 'drop' | 'paste', name: string, buffer: Buffer) =>
   page.evaluate(
     ([how, name, bytes]) => {
       const data = new DataTransfer()
       data.items.add(new File([new Uint8Array(bytes)], name, { type: 'application/pdf' }))
       const options = { bubbles: true, cancelable: true }
-      document.body.dispatchEvent(
+      return document.body.dispatchEvent(
         how === 'drop'
           ? new DragEvent('drop', { ...options, dataTransfer: data })
           : new ClipboardEvent('paste', { ...options, clipboardData: data }),
@@ -200,14 +201,85 @@ test('deleting one of several moves the focus to Recent', async ({ page }) => {
   await expect(card(page, 'Two')).toBeVisible()
 })
 
-test('warns that a signed PDF is signed', async ({ page }) => {
-  const signed = Buffer.concat([await pdf(1), Buffer.from('\n% /ByteRange [0 1 2 3]\n')])
+test('warns that a signed PDF is signed, and not one that only mentions it', async ({ page }) => {
+  const { certificate, keyPair } = await createSelfSignedCertificate({ name: 'Zoe Ink', email: 'zoe@example.com', keyType: 'p-256' })
+  const signed = await signPdf(await normalizePdf(await pdf(1)), {
+    privateKey: keyPair.privateKey,
+    certificateChain: [certificate],
+    sessionId: createSessionId(),
+    signingTime: new Date(),
+  })
   await page.goto('/')
-  await choose(page, 'Signed.pdf', signed)
+  await choose(page, 'Signed.pdf', Buffer.from(signed))
   const warning = page.getByText('This PDF is already signed. Changing it here will break those signatures.')
   await expect(warning).toBeVisible()
   await page.reload()
   await expect(warning).toBeVisible()
+
+  await page.goto('/')
+  await choose(page, 'Mentions it.pdf', Buffer.concat([await pdf(1), Buffer.from('\n% /ByteRange [0 1 2 3]\n')]))
+  await expect(page.getByRole('heading', { name: 'Mentions it' })).toBeVisible()
+  await expect(pageOne(page)).toBeVisible()
+  await expect(warning).toHaveCount(0)
+})
+
+test("says so when it can't tell whether a PDF is signed", async ({ page }) => {
+  // Its one signature field is there, but the xref points at nothing where the signature should be.
+  const doc = await PDFDocument.load(await pdf(1))
+  const signature = doc.context.register(doc.context.obj({ Type: 'Sig' }))
+  const field = doc.context.register(doc.context.obj({ FT: 'Sig', Rect: [0, 0, 0, 0], V: signature }))
+  doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ SigFlags: 1, Fields: [field] }))
+  const bytes = Buffer.from(await doc.save({ useObjectStreams: false }))
+  const offset = (at: number) => String(at).padStart(10, '0')
+  const at = bytes.indexOf(`\n${signature.objectNumber} 0 obj`) + 1
+  const entry = bytes.indexOf(`${offset(at)} 00000 n`)
+  expect(Math.min(at, entry)).toBeGreaterThan(0)
+  bytes.write(offset(at + 3), entry)
+
+  await page.goto('/')
+  await choose(page, 'Unclear.pdf', bytes)
+  await expect(pageOne(page)).toBeVisible()
+  await expect(page.getByText("OpenInk couldn't check whether this PDF is already signed.")).toBeVisible()
+})
+
+test('says after an import that the browser may clear it, once, and only when it refused to keep it', async ({ page }) => {
+  const answer = (kept: boolean) =>
+    page.addInitScript((kept) => {
+      // Slow to answer, as when a person is asked.
+      const later = () => new Promise<boolean>((resolve) => setTimeout(() => resolve(kept), 300))
+      let asked = false
+      Object.defineProperty(navigator.storage, 'persist', { value: () => later().finally(() => (asked = true)), configurable: true })
+      Object.defineProperty(navigator.storage, 'persisted', { value: async () => asked && kept, configurable: true })
+    }, kept)
+  const notice = page.getByText('This browser may clear this document if your device runs low on space. Keep your own copy of the file.')
+
+  await answer(false)
+  await page.goto('/')
+  await choose(page, 'Refused.pdf', await pdf(1))
+  await expect(notice).toBeVisible()
+  await page.getByRole('button', { name: 'OK' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(page.getByRole('region', { name: 'Document' })).toBeFocused()
+  await page.reload()
+  await expect(pageOne(page)).toBeVisible()
+  await expect(notice).toHaveCount(0) // from here on Home says it, beside the download
+
+  await answer(true)
+  await page.goto('/')
+  await page.reload()
+  await choose(page, 'Kept.pdf', await pdf(1))
+  await expect(page.getByRole('heading', { name: 'Kept' })).toBeVisible()
+  await expect(pageOne(page)).toBeVisible()
+  await page.waitForTimeout(600) // past the browser's answer
+  await expect(notice).toHaveCount(0)
+})
+
+test('a file dropped on an open document does not take the person out of OpenInk', async ({ page }) => {
+  await page.goto('/')
+  await choose(page, 'Open.pdf', await pdf(1))
+  await expect(pageOne(page)).toBeVisible()
+  expect(await give(page, 'drop', 'Other.pdf', await pdf(1))).toBe(false) // or the browser would open it itself
+  await expect(page.getByRole('heading', { name: 'Open' })).toBeVisible()
 })
 
 test('zooms with the buttons, the keyboard and the wheel', async ({ page }) => {

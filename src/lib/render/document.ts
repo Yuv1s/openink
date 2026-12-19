@@ -39,6 +39,11 @@ export interface OpenPdf {
   readonly doc: PDFDocumentProxy
   /** Page 1, already read, so the first paint waits for no other page. */
   readonly first: PDFPageProxy
+  /**
+   * Whether it already carries a digital signature. Undefined when one couldn't be read, which isn't a no. A form
+   * whose fields can't be read at all counts as having none: pdf.js doesn't tell the two apart.
+   */
+  readonly signed: boolean | undefined
   /** Ends both workers and frees what the document held. */
   close(): Promise<void>
 }
@@ -133,11 +138,13 @@ export async function openPdf(
   try {
     const doc = await Promise.race([task.promise, watchdog])
     if (doc.numPages > MAX_PAGES) throw new PdfError('too-many-pages')
-    const first = await Promise.race([doc.getPage(1), watchdog])
+    const signatures = doc.getSignatures().then((found) => found !== null, () => undefined)
+    const [first, signed] = await Promise.race([Promise.all([doc.getPage(1), signatures]), watchdog])
     let closing: Promise<void> | undefined
     return {
       doc,
       first,
+      signed,
       // Once only: a view that fails closes the document, and its owner may close it again.
       close: () =>
         (closing ??= (async () => {

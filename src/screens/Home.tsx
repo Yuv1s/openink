@@ -16,9 +16,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { ago } from '@/lib/ago'
 import { deleteDocument, getSources, isPersisted, listDocuments, type DocumentRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, forget, importFile, OpenError } from '@/opening'
-
-const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
+import { explain, forget, hasFiles, importFile, OpenError } from '@/opening'
 
 // Until Finish exists (Phase 3), what there is to download is the file as it came.
 async function download({ id, title }: DocumentRecord) {

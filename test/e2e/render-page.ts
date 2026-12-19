@@ -29,6 +29,8 @@ declare global {
       inked(pageNumber: number): number
       thumbnail(pageNumber: number): Promise<number>
       thumbnailFirst(): Promise<string>
+      tallThumbnail(): Promise<{ width: number; height: number }>
+      mostDrawnAtOnce(): Promise<number>
       openFile(data: number[], password?: string): Promise<string>
       record(): void
       stop(): Recording
@@ -41,6 +43,7 @@ declare global {
   }
 }
 
+const STRIP = { width: 64, height: 88 } // as Thumbnails.tsx asks for them
 const container = document.getElementById('viewer')!
 let bytes: Uint8Array = new Uint8Array()
 let pdf: OpenPdf | undefined
@@ -174,9 +177,9 @@ window.harness = {
 
   async thumbnail(pageNumber) {
     const canvas = document.createElement('canvas')
-    const drawing = view!.thumbnail(pageNumber, canvas, 120)
+    const drawing = view!.thumbnail(pageNumber, canvas, STRIP)
     // A second drawing into the same canvas is refused, so the first stays tracked.
-    const second = await view!.thumbnail(pageNumber, canvas, 120).then(() => 'drawn', String)
+    const second = await view!.thumbnail(pageNumber, canvas, STRIP).then(() => 'drawn', String)
     if (!second.includes('already being drawn')) throw new Error(`A second drawing into one canvas: ${second}`)
     await drawing
     return ink(canvas)
@@ -192,11 +195,56 @@ window.harness = {
     view = new PdfView(container, pdf, { onError: (error) => (failure = error.reason) })
     pdf.doc.getPage = getPage
     const canvas = document.createElement('canvas')
-    const drawn = await view.thumbnail(1, canvas, 120).then(
+    const drawn = await view.thumbnail(1, canvas, STRIP).then(
       () => 'drawn',
       (error: unknown) => String(error),
     )
     return `${drawn}, ${failure}, ink ${ink(canvas)}`
+  },
+
+  // The canvas a page 700 times as tall as it is wide gets in the strip.
+  async tallThumbnail() {
+    const doc = await PDFDocument.create()
+    doc.addPage([20, 14_000]).drawRectangle({ x: 0, y: 0, width: 20, height: 14_000, color: rgb(0, 0, 0) })
+    pdf = await openPdf(await doc.save())
+    view = new PdfView(container, pdf)
+    const canvas = document.createElement('canvas')
+    await view.thumbnail(1, canvas, STRIP)
+    return { width: canvas.width, height: canvas.height }
+  },
+
+  // Asks for a thumbnail of every page as the view starts on its own, and says how many pages were being drawn at
+  // the busiest moment. Counts from asking for a page, as the view does, to the end of its drawing.
+  async mostDrawnAtOnce() {
+    pdf = await openPdf(bytes)
+    const { doc } = pdf
+    let now = 0
+    let most = 0
+    const seen = new WeakSet<object>()
+    const getPage = doc.getPage.bind(doc)
+    doc.getPage = async (pageNumber) => {
+      const page = await getPage(pageNumber)
+      if (seen.has(page)) return page
+      seen.add(page)
+      const render = page.render.bind(page)
+      page.render = (parameters) => {
+        most = Math.max(most, ++now)
+        const task = render(parameters)
+        const done = () => void now--
+        task.promise.then(done, done)
+        return task
+      }
+      return page
+    }
+    view = new PdfView(container, pdf)
+    const { thumbnail } = view
+    await Promise.all(
+      Array.from({ length: doc.numPages }, (_, index) =>
+        thumbnail.call(view, index + 1, document.createElement('canvas'), STRIP),
+      ),
+    )
+    await window.harness.settle()
+    return most
   },
 
   async openFile(data, password) {
