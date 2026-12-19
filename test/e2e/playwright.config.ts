@@ -14,7 +14,7 @@ export default defineConfig({
   reporter: 'list', // the CI default, dot, prints no newline, so a GitHub log shows nothing until the end
   use: { baseURL: 'http://localhost:5199' },
   projects: [
-    { name: 'chromium', testMatch: 'sign.e2e.ts', use: { ...devices['Desktop Chrome'] } },
+    { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
   ],
   webServer: {

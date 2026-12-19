@@ -62,7 +62,7 @@ const harness = {
   build: {
     outDir: here('test/out/harness'),
     emptyOutDir: true,
-    rolldownOptions: { input: [here('test/e2e/render.html'), here('test/e2e/sign.html')] },
+    rolldownOptions: { input: ['render', 'sign', 'store'].map((page) => here(`test/e2e/${page}.html`)) },
   },
 }
 
