@@ -347,23 +347,34 @@ test('downloads a document as it came, and deletes it once confirmed', async ({ 
   await expect(page.getByText('Drop a PDF here')).toBeVisible()
 })
 
-// Signing: drawing a signature, placing it and changing where it is.
+// Signing: making a signature, placing it and changing where it is.
 
 const region = (page: Page) => page.getByRole('region', { name: 'Document' })
 const tool = (page: Page) => page.getByRole('button', { name: 'Signature', exact: true })
-const pad = (page: Page) => page.getByRole('dialog', { name: 'Draw your signature' })
+const pad = (page: Page) => page.getByRole('dialog', { name: 'Add your signature' })
 const placed = (page: Page, number = 1) => page.getByRole('button', { name: `Signature, page ${number}` })
 const undo = (page: Page) => page.getByRole('button', { name: 'Undo', exact: true })
-const saved = (page: Page) => expect(page.getByText('Saved', { exact: true })).toBeAttached()
+async function saved(page: Page) {
+  await page.waitForTimeout(350) // the app goes on saying "Saved" for the first 300 ms of a save
+  await expect(page.getByText('Saved', { exact: true })).toBeAttached()
+}
 
 const STROKES = [
   [[0.2, 0.6], [0.3, 0.25], [0.35, 0.7], [0.45, 0.4], [0.55, 0.65]],
   [[0.5, 0.5], [0.65, 0.35], [0.8, 0.55]],
 ]
 
-/** Opens the pad and draws on it with the mouse. */
+/** Answers what is asked before the first signature. */
+async function answerName(page: Page, name?: string) {
+  const dialog = page.getByRole('dialog', { name: "What's your name?" })
+  if (name) await dialog.getByLabel('Full name').fill(name)
+  await dialog.getByRole('button', { name: name ? 'Continue' : 'Skip' }).click()
+}
+
+/** Opens the pad for the first time and draws on it with the mouse. */
 async function drawStrokes(page: Page) {
   await tool(page).click()
+  await answerName(page)
   const canvas = pad(page).getByRole('img', { name: 'Signature pad' })
   await canvas.hover() // waits until the dialog has stopped moving
   const box = (await canvas.boundingBox())!
@@ -397,6 +408,21 @@ async function open(page: Page, name: string, buffer: Buffer) {
   await expect(pageOne(page)).toBeVisible()
   await expect(tool(page)).toBeEnabled()
 }
+
+const savedSignatures = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<number>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const count = opening.result.transaction('signatures').objectStore('signatures').count()
+          count.onsuccess = () => {
+            opening.result.close()
+            resolve(count.result)
+          }
+        }
+      }),
+  )
 
 const storedItems = (page: Page) =>
   page.evaluate(
@@ -481,7 +507,8 @@ test('places a signature with the keyboard, and Escape stops', async ({ page }) 
   await page.mouse.click(600, 400)
   await expect(placed(page)).toHaveCount(0)
 
-  await drawSignature(page)
+  await tool(page).click() // it was saved, so there is nothing to draw
+  await expect(region(page)).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(placed(page)).toBeFocused()
   expect(await middle(placed(page))).toEqual(near(await middle(region(page))))
@@ -551,6 +578,12 @@ test('the pad takes back a stroke, clears, and keeps the whole drawing in a smal
 
   await drawStrokes(page)
   expect(await ink()).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
+  // Looking at another tab loses nothing, and its undo is its own.
+  await pad(page).getByRole('tab', { name: 'Type' }).click()
+  await pad(page).getByLabel('Your name').fill('Zoe')
+  await page.keyboard.press('Control+z')
+  await pad(page).getByRole('tab', { name: 'Draw' }).click()
+  await expect.poll(ink).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
   await page.setViewportSize({ width: 375, height: 600 })
   await expect.poll(async () => (await ink())[1]).toBeLessThan(1)
   await expect.poll(async () => (await ink())[1]).toBeGreaterThan(0.9) // it only just fits, and all of it is there
@@ -598,6 +631,24 @@ const canFillUp = (page: Page) =>
       return put.apply(this, record)
     }
   })
+
+test('a signature there is no room to save can be used all the same', async ({ page }) => {
+  await canFillUp(page)
+  await open(page, 'No room', await pdf(1))
+  await drawStrokes(page)
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  const use = pad(page).getByRole('button', { name: 'Use signature' })
+  await use.click()
+  await expect(pad(page).getByRole('alert')).toContainText('This device is out of space.')
+  await expect(pad(page).getByRole('alert')).toContainText('untick the box below')
+  await pad(page).getByRole('checkbox', { name: 'Save to my signatures' }).uncheck()
+  await use.click()
+  await expect(pad(page)).toBeHidden()
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  await page.mouse.click(600, 400)
+  await expect(placed(page)).toBeFocused()
+  await saved(page)
+})
 
 test('says when a change could not be saved, and saves it on trying again', async ({ page }) => {
   await canFillUp(page)
@@ -648,6 +699,309 @@ test('keeps a change that could not be saved while the person makes room on Home
   await saved(page)
 })
 
+test('asks for a name once, writes it and its initials, and places the default from then on', async ({ page }) => {
+  await open(page, 'Typed', await pdf(1))
+  await tool(page).click()
+  await answerName(page, 'Zoe Ink')
+  await pad(page).getByRole('tab', { name: 'Type' }).click()
+  const typed = pad(page).getByLabel('Your name')
+  const use = pad(page).getByRole('button', { name: 'Use signature' })
+  await expect(typed).toHaveValue('Zoe Ink')
+  await typed.fill(' ')
+  await expect(use).toHaveAttribute('aria-disabled', 'true')
+  // However wide the letters are, all of them show.
+  const widest = () =>
+    pad(page)
+      .getByRole('group', { name: 'Handwriting' })
+      .locator('label')
+      .evaluateAll((tiles) =>
+        Math.max(...tiles.map((tile) => tile.querySelector('span')!.getBoundingClientRect().width / tile.getBoundingClientRect().width)),
+      )
+  await typed.fill('WWWWWW MMMMMM')
+  await expect.poll(widest).toBeCloseTo(0.85, 1)
+  await typed.fill('Zoe Ink')
+  await pad(page).getByRole('radio', { name: 'Flowing' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(pad(page).getByRole('radio', { name: 'Smooth' })).toBeChecked()
+  await use.click()
+  await expect(pad(page)).toBeHidden()
+  await expect(region(page)).toBeFocused()
+  await page.mouse.click(600, 300)
+  await expect(placed(page)).toBeFocused()
+  const size = await placed(page)
+    .locator('img')
+    .evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])
+  expect(Math.max(...size)).toBe(1600)
+
+  // From here on the tool places it at once.
+  await tool(page).click()
+  await expect(region(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(placed(page)).toHaveCount(2)
+
+  await page.getByRole('button', { name: 'Initials', exact: true }).click()
+  const initials = page.getByRole('dialog', { name: 'Add your initials' })
+  await initials.getByRole('tab', { name: 'Type' }).click()
+  await expect(initials.getByLabel('Your initials')).toHaveValue('ZI')
+  await initials.getByRole('button', { name: 'Use initials' }).click()
+  await expect(initials).toBeHidden()
+  await page.mouse.click(600, 500)
+  await expect(page.getByRole('button', { name: 'Initials, page 1' })).toBeFocused()
+  await saved(page)
+})
+
+test('a signature that is not saved is used once, and a skipped name is not asked for again', async ({ page }) => {
+  await open(page, 'Once', await pdf(1))
+  await drawStrokes(page)
+  await pad(page).getByRole('checkbox', { name: 'Save to my signatures' }).uncheck()
+  await pad(page).getByRole('button', { name: 'Use signature' }).click()
+  await expect(pad(page)).toBeHidden()
+  await page.mouse.click(600, 400)
+  await expect(placed(page)).toBeFocused()
+  await saved(page)
+
+  await page.reload()
+  await tool(page).click()
+  await expect(pad(page)).toBeVisible()
+  await pad(page).getByRole('tab', { name: 'Type' }).click()
+  await expect(pad(page).getByLabel('Your name')).toHaveValue('')
+})
+
+test('takes the ink from a photo, and says when there is none', async ({ page }) => {
+  /** Paper in a shadow that deepens to the right, with or without a line of ink from 200 to 600. */
+  const photo = async (ink: boolean) => {
+    const bytes = await page.evaluate(async (ink) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = 800
+      canvas.height = 600
+      const context = canvas.getContext('2d')!
+      const shadow = context.createLinearGradient(0, 0, 800, 0)
+      shadow.addColorStop(0, '#f4f1ea')
+      shadow.addColorStop(1, '#8f8c86')
+      context.fillStyle = shadow
+      context.fillRect(0, 0, 800, 600)
+      context.strokeStyle = '#1b1b22'
+      context.lineWidth = 8
+      context.moveTo(200, 250)
+      context.lineTo(600, 350)
+      if (ink) context.stroke()
+      const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve))
+      return [...new Uint8Array(await blob!.arrayBuffer())]
+    }, ink)
+    return { name: 'photo.png', mimeType: 'image/png', buffer: Buffer.from(bytes) }
+  }
+
+  await open(page, 'Photo', await pdf(1))
+  await tool(page).click()
+  await answerName(page)
+  await pad(page).getByRole('tab', { name: 'Upload' }).click()
+  const input = pad(page).locator('input[type=file]')
+  const use = pad(page).getByRole('button', { name: 'Use signature' })
+  await input.setInputFiles({ name: 'notes.png', mimeType: 'image/png', buffer: Buffer.from('not a picture') })
+  await expect(pad(page).getByRole('alert')).toHaveText("OpenInk can't read that picture. Try a PNG or a JPEG.")
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><path d="M200 250 600 350" stroke="#000" stroke-width="8"/></svg>'
+  await input.setInputFiles(await photo(false))
+  await expect(pad(page).getByRole('alert')).toContainText("OpenInk couldn't find any ink in that picture.")
+  await input.setInputFiles({ name: 'signature.png', mimeType: 'image/svg+xml', buffer: Buffer.from(svg) })
+  await expect(pad(page).getByRole('alert')).toHaveText("OpenInk can't read that picture. Try a PNG or a JPEG.")
+  await input.setInputFiles(await photo(false))
+  await expect(pad(page).getByRole('alert')).toContainText("OpenInk couldn't find any ink in that picture.")
+  await expect(use).toHaveAttribute('aria-disabled', 'true')
+
+  await input.setInputFiles(await photo(true))
+  await expect(pad(page).getByRole('img', { name: 'Your photo' })).toBeVisible()
+  await expect(pad(page).getByRole('alert')).toHaveCount(0)
+  const after = () =>
+    pad(page)
+      .getByRole('img', { name: 'The ink found in it' })
+      .evaluate((canvas: HTMLCanvasElement) => {
+        const { width, height } = canvas
+        const copy = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!
+        copy.drawImage(canvas, 0, 0)
+        const { data } = copy.getImageData(0, 0, width, height)
+        const pixel = (x: number, y: number) => [...data.slice((y * width + x) * 4, (y * width + x) * 4 + 4)]
+        return { width, height, middle: pixel(Math.round(width / 2), Math.round(height / 2)), corner: pixel(width - 1, 0)[3] }
+      })
+  // The line alone, whole from the light into the shadow, and the paper gone.
+  expect(await after()).toEqual({
+    width: expect.closeTo(402, -1),
+    height: expect.closeTo(108, -1),
+    middle: [22, 24, 29, 255],
+    corner: 0,
+  })
+  await pad(page).getByRole('radio', { name: 'Black' }).and(page.locator(':visible')).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(async () => (await after()).middle).toEqual([31, 61, 153, 255])
+  await use.click()
+  await expect(pad(page)).toBeHidden()
+  await page.mouse.click(600, 400)
+  await expect(placed(page)).toBeFocused()
+})
+
+/** Starts a write to the saved signatures that every later one waits for, and notes when one is asked for. */
+const holdWrites = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('signatures', 'readwrite')
+          let held = true
+          const hold = () => {
+            if (held) tx.objectStore('signatures').count().onsuccess = hold
+          }
+          tx.oncomplete = () => opening.result.close()
+          Object.assign(window, { letGo: () => (held = false) })
+          hold()
+          const { transaction } = IDBDatabase.prototype
+          IDBDatabase.prototype.transaction = function (stores, mode, ...how) {
+            if (mode === 'readwrite' && [stores].flat().includes('signatures')) Object.assign(window, { writeAsked: true })
+            return transaction.call(this, stores, mode, ...how)
+          }
+          resolve()
+        }
+      }),
+  )
+const letWritesGo = (page: Page) => page.evaluate(() => (window as unknown as { letGo: () => void }).letGo())
+
+test('cancelled once it is being saved, a signature is kept and not placed', async ({ page }) => {
+  await open(page, 'Saving', await pdf(1))
+  await drawStrokes(page)
+  await holdWrites(page)
+  await pad(page).getByRole('button', { name: 'Use signature' }).click()
+  await page.waitForFunction(() => 'writeAsked' in window)
+  await pad(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(pad(page)).toBeHidden()
+  await letWritesGo(page)
+  expect(await savedSignatures(page)).toBe(1) // read after the write
+  await expect(tool(page)).toBeFocused()
+  await expect(page.getByText('Click where your signature goes')).toHaveCount(0)
+})
+
+test('cancelled while it is being made, a signature is neither kept nor placed', async ({ page }) => {
+  // Holds back every picture of a signature, which is 1600 pixels long, until it is let go.
+  await page.addInitScript(() => {
+    const held: (() => void)[] = []
+    Object.assign(window, { held })
+    const toBlob = HTMLCanvasElement.prototype.toBlob
+    HTMLCanvasElement.prototype.toBlob = function (done, ...how) {
+      const hold = Math.max(this.width, this.height) === 1600
+      toBlob.call(this, (blob) => (hold ? held.push(() => done(blob)) : done(blob)), ...how)
+    }
+  })
+  const held = () => page.evaluate(() => (window as unknown as { held: unknown[] }).held.length)
+  await open(page, 'Cancelled', await pdf(1))
+  await drawStrokes(page)
+  const use = pad(page).getByRole('button', { name: 'Use signature' })
+  await use.click()
+  await expect.poll(held).toBe(1)
+  await pad(page).getByRole('tab', { name: 'Type' }).click()
+  await pad(page).getByLabel('Your name').fill('Another')
+  await use.click() // one at a time, whichever tab it is from
+  await pad(page).getByRole('button', { name: 'Cancel' }).click()
+
+  await tool(page).click()
+  await expect(pad(page).getByText('Sign here')).toBeVisible()
+  expect(await held()).toBe(1)
+  await page.evaluate(() => (window as unknown as { held: (() => void)[] }).held.splice(0).forEach((letGo) => letGo()))
+  expect(await savedSignatures(page)).toBe(0)
+
+  // Finished in the same moment as Escape is pressed.
+  await pad(page).getByRole('tab', { name: 'Type' }).click()
+  await pad(page).getByLabel('Your name').fill('Another')
+  await use.click()
+  await expect.poll(held).toBe(1)
+  await page.evaluate(() => {
+    document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    ;(window as unknown as { held: (() => void)[] }).held.splice(0).forEach((letGo) => letGo())
+  })
+  expect(await savedSignatures(page)).toBe(0)
+  await expect(pad(page)).toBeHidden()
+  await expect(tool(page)).toBeFocused()
+  await expect(page.getByText('Click where your signature goes')).toHaveCount(0)
+})
+
+test('a saved signature cannot be chosen while it is being deleted', async ({ page }) => {
+  await open(page, 'Deleting', await pdf(1))
+  await drawSignature(page)
+
+  await tool(page).click()
+  await page.getByRole('button', { name: 'Change' }).click()
+  const list = page.getByRole('dialog', { name: 'Your signatures' })
+  await expect(list).toBeVisible()
+  await holdWrites(page)
+  await list.getByRole('button', { name: 'Delete signature 1' }).click()
+  const confirm = page.getByRole('alertdialog', { name: 'Delete this signature?' })
+  await confirm.getByRole('button', { name: 'Delete' }).click()
+  await expect(confirm).toBeHidden()
+  await list.getByRole('button', { name: 'Use signature 1' }).dispatchEvent('click')
+  await letWritesGo(page)
+  await expect(pad(page)).toBeVisible() // none is left, so one is made
+  expect(await savedSignatures(page)).toBe(0)
+  await expect(page.getByText('Click where your signature goes')).toHaveCount(0)
+})
+
+test('saved signatures: choosing another, the default, deleting, and no more than five', async ({ page }) => {
+  await open(page, 'Several', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(600, 200)
+  await expect(placed(page)).toBeFocused()
+
+  const list = page.getByRole('dialog', { name: 'Your signatures' })
+  const change = async () => {
+    await tool(page).click()
+    await page.getByRole('button', { name: 'Change' }).click()
+    await expect(list).toBeVisible()
+  }
+  const typeAnother = async (name: string) => {
+    await change()
+    await list.getByRole('button', { name: 'New signature' }).click()
+    await pad(page).getByRole('tab', { name: 'Type' }).click()
+    await pad(page).getByLabel('Your name').fill(name)
+    await pad(page).getByRole('button', { name: 'Use signature' }).click()
+    await expect(pad(page)).toBeHidden()
+  }
+  await typeAnother('Second')
+  await page.mouse.click(600, 300)
+  await expect(placed(page)).toHaveCount(2)
+
+  // The first stays the default until another is chosen.
+  await change()
+  const rows = list.getByRole('listitem')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.nth(0).getByText('Default', { exact: true })).toBeVisible()
+  await list.getByRole('button', { name: 'Make signature 2 the default' }).click()
+  await expect(rows.nth(1).getByText('Default', { exact: true })).toBeVisible()
+  await expect(list.getByRole('button', { name: 'Make signature 1 the default' })).toBeVisible()
+
+  // Deleted, it passes the default on, and what was placed stays. Cancel then places nothing.
+  await list.getByRole('button', { name: 'Delete signature 2' }).click()
+  const confirm = page.getByRole('alertdialog', { name: 'Delete this signature?' })
+  await confirm.getByRole('button', { name: 'Delete' }).click()
+  await expect(rows).toHaveCount(1)
+  await expect(rows.getByText('Default', { exact: true })).toBeVisible()
+  await expect.poll(() => list.evaluate((dialog) => dialog.contains(document.activeElement))).toBe(true)
+  await list.getByRole('button', { name: 'Cancel' }).click()
+  await expect(list).toBeHidden()
+  await expect(tool(page)).toBeFocused()
+  await page.mouse.click(600, 400)
+  await expect(placed(page)).toHaveCount(2)
+
+  for (const name of ['Second', 'Third', 'Fourth', 'Fifth']) {
+    await typeAnother(name)
+    await page.keyboard.press('Escape')
+  }
+  await change()
+  await expect(rows).toHaveCount(5)
+  await list.getByRole('button', { name: 'New signature' }).click()
+  await expect(pad(page).getByText('You have 5 saved signatures, the most OpenInk keeps.').first()).toBeVisible()
+  await expect(pad(page).getByRole('checkbox', { name: 'Save to my signatures' })).toHaveCount(0)
+  await pad(page).getByRole('button', { name: 'Cancel' }).click()
+  await saved(page)
+  await page.reload()
+  await expect(placed(page)).toHaveCount(2)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 
@@ -666,6 +1020,7 @@ test.describe('on a phone', () => {
 
     await open(page, 'Phone', await pdf())
     await tool(page).tap()
+    await page.getByRole('button', { name: 'Skip' }).tap()
     const canvas = pad(page).getByRole('img', { name: 'Signature pad' })
     await canvas.hover()
     const box = (await canvas.boundingBox())!

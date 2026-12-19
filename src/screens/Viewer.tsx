@@ -1,14 +1,15 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
-import { ArrowLeft, Check, GalleryHorizontalEnd, Info, Minus, Plus, Redo2, Signature, Undo2 } from 'lucide-react'
+import { ArrowLeft, CaseUpper, Check, GalleryHorizontalEnd, Info, Minus, Plus, Redo2, Signature, Undo2 } from 'lucide-react'
 import { createStore, useStore } from 'zustand'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
-import { SignatureDialog, type Drawn } from '@/components/SignatureDialog'
+import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor } from '@/lib/edit/editor'
 import { dropAt, upright, type ShownPage } from '@/lib/edit/geometry'
+import type { SignatureKind } from '@/lib/edit/items'
 import { PdfView } from '@/lib/render'
-import { isPersisted, setThumbnail, type DocumentRecord } from '@/lib/store'
+import { getProfile, isPersisted, listSignatures, setThumbnail, type DocumentRecord, type NewSignature } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, hasFiles, openDocument } from '@/opening'
 import { PlacedItems } from '@/screens/PlacedItems'
@@ -38,11 +39,12 @@ async function keepThumbnail(view: PdfView, id: string) {
 /** S2: the document, its pages and the zoom, and the signatures placed on it. */
 export function Viewer({ id }: { id: string }) {
   const scroller = useRef<HTMLDivElement>(null)
-  const signatureTool = useRef<HTMLButtonElement>(null)
+  const tool = useRef<HTMLElement>(null) // the one last used
   // A store, so what is laid over the pages moves in the same frame as they do, and nothing else is rendered again.
   const [shownPages] = useState(() => createStore<{ pages: ShownPage[] }>(() => ({ pages: [] })))
-  const [drawing, setDrawing] = useState(false)
-  const [placing, setPlacing] = useState<Drawn>() // until the person says where
+  const [picking, setPicking] = useState<Picking>()
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [placing, setPlacing] = useState<NewSignature>() // until the person says where
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<string>()
   const [opening, setOpening] = useState(false)
@@ -132,15 +134,33 @@ export function Viewer({ id }: { id: string }) {
     setPercent(percentOf(view))
   }
 
-  /** Puts the signature just drawn with its middle at a point of the window. */
-  const place = ({ id, png, width, height }: Drawn, x: number, y: number) => {
+  /** Goes on to place the default signature or initials. Without one, or to `change` it, opens the picker. */
+  const choose = async (kind: SignatureKind, change = false) => {
+    const id = crypto.randomUUID()
+    try {
+      const [saved, profile] = await Promise.all([listSignatures(kind), getProfile()])
+      const usual = saved.find(({ isDefault }) => isDefault)
+      if (usual && !change) {
+        setPlacing(usual)
+        return scroller.current?.focus({ preventScroll: true }) // so Enter places it
+      }
+      setPicking({ id, kind, saved, name: profile?.name ?? '', askName: !profile && !saved.length })
+    } catch {
+      setPicking({ id, kind, name: '', askName: false }) // one can still be made and placed
+    }
+    setPlacing(undefined) // the picker says what is placed now; what was may be deleted in it
+    setPickerOpen(true)
+  }
+
+  /** Puts a signature with its middle at a point of the window. */
+  const place = (signature: NewSignature, x: number, y: number) => {
     const { pages } = shownPages.getState()
     if (!shown || !pages.length) return
     const { record, view, editor } = shown
     const column = view.overlay.getBoundingClientRect()
-    const { page, rect } = dropAt(pages, { top: y - column.top, left: x - column.left }, { width, height })
+    const { page, rect } = dropAt(pages, { top: y - column.top, left: x - column.left }, signature)
     flushSync(() => {
-      editor.place({ ...upright(rect, page), pageId: record.pages[page.index].pageId }, { id, png })
+      editor.place({ ...upright(rect, page), pageId: record.pages[page.index].pageId }, signature)
       setPlacing(undefined)
     })
     view.overlay.querySelector<HTMLElement>('[data-selected]')?.focus({ preventScroll: true }) // so the arrow keys move it
@@ -152,14 +172,14 @@ export function Viewer({ id }: { id: string }) {
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (error) return
-    if (placing && !drawing && event.key === 'Escape') return stopPlacing()
+    if (placing && event.key === 'Escape') return stopPlacing()
     if (placing && event.key === 'Enter' && event.target === scroller.current) {
       const { top, left, width, height } = scroller.current!.getBoundingClientRect()
       event.preventDefault()
       return place(placing, left + width / 2, top + height / 2)
     }
     if (!(event.ctrlKey || event.metaKey) || event.altKey) return
-    const { undo, redo } = (!drawing && shown?.editor) || {} // the signature pad has its own undo
+    const { undo, redo } = (!pickerOpen && shown?.editor) || {} // the signature pad has its own undo
     const action = { '+': zoomIn, '=': zoomIn, '-': zoomOut, '0': fit, z: event.shiftKey ? redo : undo, y: redo }[
       event.key.toLowerCase()
     ]
@@ -235,7 +255,15 @@ export function Viewer({ id }: { id: string }) {
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col-reverse sm:flex-row">
-        {shown && !error && <Tools editor={shown.editor} signature={signatureTool} onSignature={() => setDrawing(true)} />}
+        {shown && !error && (
+          <Tools
+            editor={shown.editor}
+            onChoose={(kind, button) => {
+              tool.current = button
+              void choose(kind)
+            }}
+          />
+        )}
         <main className="relative min-h-0 min-w-0 flex-1">
           <div
             ref={scroller}
@@ -262,9 +290,18 @@ export function Viewer({ id }: { id: string }) {
             {placing && !error && (
               <div className="pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2">
                 <p className="text-pretty">
-                  <span className="pointer-coarse:hidden">Click where your signature goes, or press Enter to put it in the middle.</span>
-                  <span className="hidden pointer-coarse:inline">Tap where your signature goes.</span>
+                  <span className="pointer-coarse:hidden">
+                    {placing.kind === 'initials'
+                      ? 'Click where your initials go, or press Enter to put them in the middle.'
+                      : 'Click where your signature goes, or press Enter to put it in the middle.'}
+                  </span>
+                  <span className="hidden pointer-coarse:inline">
+                    {placing.kind === 'initials' ? 'Tap where your initials go.' : 'Tap where your signature goes.'}
+                  </span>
                 </p>
+                <Button variant="ghost" onClick={() => void choose(placing.kind, true)}>
+                  Change
+                </Button>
                 <Button variant="ghost" onClick={stopPlacing}>
                   Cancel
                 </Button>
@@ -330,13 +367,14 @@ export function Viewer({ id }: { id: string }) {
       )}
       {dialog}
       <SignatureDialog
-        open={drawing}
-        onCancel={() => setDrawing(false)}
-        onUse={(drawn) => {
-          setDrawing(false)
-          setPlacing(drawn)
+        open={pickerOpen}
+        picking={picking}
+        onCancel={() => setPickerOpen(false)}
+        onUse={(signature) => {
+          setPickerOpen(false)
+          setPlacing(signature)
         }}
-        onClosed={() => (placing ? scroller : signatureTool).current?.focus({ preventScroll: true })}
+        onClosed={() => (placing ? scroller : tool).current?.focus({ preventScroll: true })}
       />
     </div>
   )
@@ -405,21 +443,33 @@ function EditNotice({ editor, onDone }: { editor: Editor; onDone: () => void }) 
   )
 }
 
+const TOOLS = [
+  { kind: 'signature', name: 'Signature', Icon: Signature },
+  { kind: 'initials', name: 'Initials', Icon: CaseUpper },
+] as const
+
 interface ToolsProps {
   editor: Editor
-  signature: RefObject<HTMLButtonElement | null>
-  onSignature: () => void
+  onChoose: (kind: SignatureKind, button: HTMLElement) => void
 }
 
 /** What can be put on a page: down the left side, or along the bottom on a phone. */
-function Tools({ editor, signature, onSignature }: ToolsProps) {
+function Tools({ editor, onChoose }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   return (
     <div role="group" aria-label="Tools" className="flex shrink-0 justify-center border-t p-1 sm:w-22 sm:flex-col sm:justify-start sm:border-t-0 sm:border-r sm:p-2">
-      <Button ref={signature} variant="ghost" disabled={mode !== 'edit'} onClick={onSignature} className="h-14 flex-col gap-1 px-2 text-xs">
-        <Signature className="size-5" strokeWidth={1.5} aria-hidden />
-        Signature
-      </Button>
+      {TOOLS.map(({ kind, name, Icon }) => (
+        <Button
+          key={kind}
+          variant="ghost"
+          disabled={mode !== 'edit'}
+          onClick={(event) => onChoose(kind, event.currentTarget)}
+          className="h-14 flex-col gap-1 px-2 text-xs max-sm:w-20"
+        >
+          <Icon className="size-5" strokeWidth={1.5} aria-hidden />
+          {name}
+        </Button>
+      ))}
     </div>
   )
 }

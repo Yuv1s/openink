@@ -314,6 +314,7 @@ test('an update waits for a change that could not be saved', async ({ page, cont
   await check(page)
 
   await page.getByRole('button', { name: 'Signature', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip' }).click() // the question before the first signature
   const pad = page.getByRole('img', { name: 'Signature pad' })
   await pad.hover() // waits until the dialog has stopped moving
   await page.mouse.down()

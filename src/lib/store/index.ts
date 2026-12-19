@@ -1,5 +1,5 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
-import type { Item, Step } from '../edit/items'
+import type { Item, SignatureKind, Step } from '../edit/items'
 
 // The local data model (§8, D11): sources are the files as they came, never changed; a document is what the
 // person sees and edits, built from them. Phase 3 adds the signed copy.
@@ -54,16 +54,40 @@ export interface Edit extends Omit<HistoryRecord, 'documentId'> {
   pictures: PictureRecord[]
 }
 
+/** A signature or a set of initials kept to be used again (S3). What is placed in a document is the document's own copy. */
+export interface SignatureRecord {
+  id: string
+  kind: SignatureKind
+  source: 'draw' | 'type' | 'upload'
+  png: Blob
+  /** The size it goes on a page at, in points. */
+  width: number
+  height: number
+  /** What its tool places. One of each kind is, as long as there is any. */
+  isDefault: boolean
+  createdAt: number
+}
+
+/** One just made, which may or may not be kept. */
+export type NewSignature = Omit<SignatureRecord, 'isDefault' | 'createdAt'>
+
+/** What the person said about themselves. It is there once they were asked, even if they said nothing. */
+export interface Profile {
+  name: string
+}
+
 interface Schema extends DBSchema {
   sources: { key: string; value: SourceRecord; indexes: { documentId: string } }
   documents: { key: string; value: DocumentRecord; indexes: { updatedAt: number } }
   history: { key: string; value: HistoryRecord }
   pictures: { key: [documentId: string, id: string]; value: PictureRecord }
+  signatures: { key: string; value: SignatureRecord }
+  profile: { key: 'me'; value: Profile }
 }
 
 /** Why something couldn't be stored or read. The UI chooses the words. */
 export class StoreError extends Error {
-  readonly reason: 'no-space' | 'unavailable' | 'outdated' | 'changed' | 'gone'
+  readonly reason: 'no-space' | 'unavailable' | 'outdated' | 'changed' | 'gone' | 'too-many'
 
   constructor(reason: StoreError['reason'], options?: ErrorOptions) {
     super(`Local storage failed: ${reason}`, options)
@@ -73,7 +97,7 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-const VERSION = 2
+const VERSION = 3
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
@@ -96,6 +120,10 @@ function database(): Promise<IDBPDatabase<Schema>> {
       if (oldVersion < 2) {
         db.createObjectStore('history', { keyPath: 'documentId' })
         db.createObjectStore('pictures', { keyPath: ['documentId', 'id'] })
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore('signatures', { keyPath: 'id' })
+        db.createObjectStore('profile')
       }
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
@@ -241,6 +269,57 @@ export async function deleteDocument(id: string): Promise<void> {
     tx.objectStore('pictures').delete(picturesOf(id)),
     tx.done,
   ])
+}
+
+/** The most signatures, and the most sets of initials, that are kept (S3). */
+export const MOST_SAVED = 5
+
+const byAge = (signatures: SignatureRecord[], kind: SignatureKind) =>
+  signatures.filter((signature) => signature.kind === kind).sort((a, b) => a.createdAt - b.createdAt)
+
+/** The saved signatures or initials, the oldest first. */
+export async function listSignatures(kind: SignatureKind): Promise<SignatureRecord[]> {
+  return byAge(await (await database()).getAll('signatures'), kind)
+}
+
+// What is written follows from what is there, read in the same transaction, so two tabs can't leave two defaults or a sixth.
+async function changeSignatures(change: (all: SignatureRecord[]) => { put?: SignatureRecord[]; remove?: string }) {
+  const tx = (await database()).transaction('signatures', 'readwrite')
+  const { put = [], remove } = change(await tx.store.getAll())
+  await commit(tx, [...put.map((record) => () => tx.store.put(record)), ...(remove ? [() => tx.store.delete(remove)] : [])])
+}
+
+/** Keeps a signature. The first of its kind is the default. Throws StoreError('too-many') when there is no place for it. */
+export const addSignature = (signature: NewSignature) =>
+  changeSignatures((all) => {
+    const others = byAge(all, signature.kind)
+    if (others.length >= MOST_SAVED) throw new StoreError('too-many')
+    const createdAt = Math.max(Date.now(), (others.at(-1)?.createdAt ?? 0) + 1)
+    return { put: [{ ...signature, isDefault: !others.length, createdAt }] }
+  })
+
+/** Has its tool place this one from now on. Changes nothing when it was deleted meanwhile. */
+export const setDefaultSignature = (id: string) =>
+  changeSignatures((all) => {
+    const chosen = all.find((signature) => signature.id === id)
+    if (!chosen) return {}
+    return { put: byAge(all, chosen.kind).map((signature) => ({ ...signature, isDefault: signature === chosen })) }
+  })
+
+/** Deletes a saved signature. Documents keep their own copy. When it was the default, the oldest left takes its place. */
+export const deleteSignature = (id: string) =>
+  changeSignatures((all) => {
+    const gone = all.find((signature) => signature.id === id)
+    const next = gone?.isDefault && byAge(all, gone.kind).find((signature) => signature !== gone)
+    return { remove: id, put: next ? [{ ...next, isDefault: true }] : [] }
+  })
+
+export async function getProfile(): Promise<Profile | undefined> {
+  return (await database()).get('profile', 'me')
+}
+
+export async function setProfile(profile: Profile): Promise<void> {
+  await (await database()).put('profile', profile, 'me')
 }
 
 /**

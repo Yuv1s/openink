@@ -142,7 +142,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   await newer.evaluate(
     () =>
       new Promise<void>((resolve, reject) => {
-        const request = indexedDB.open('openink', 3)
+        const request = indexedDB.open('openink', 4)
         request.onblocked = () => reject(new Error('blocked'))
         request.onsuccess = () => {
           request.result.close()
@@ -156,12 +156,12 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
 })
 
-test('brings a first-version database up to date with its documents', async ({ page }) => {
+for (const version of [1, 2]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
   await open(page)
   await page.evaluate(
-    () =>
+    (version) =>
       new Promise<void>((resolve, reject) => {
-        const request = indexedDB.open('openink', 1)
+        const request = indexedDB.open('openink', version)
         request.onerror = () => reject(request.error)
         request.onupgradeneeded = () => {
           const db = request.result
@@ -169,15 +169,102 @@ test('brings a first-version database up to date with its documents', async ({ p
           const documents = db.createObjectStore('documents', { keyPath: 'id' })
           documents.createIndex('updatedAt', 'updatedAt')
           documents.add({ id: 'old', title: 'Old', revision: 0, pages: [], items: [], formValues: {}, createdAt: 1, updatedAt: 1 })
+          if (version < 2) return
+          db.createObjectStore('history', { keyPath: 'documentId' })
+          db.createObjectStore('pictures', { keyPath: ['documentId', 'id'] })
         }
         request.onsuccess = () => {
           request.result.close()
           resolve()
         }
       }),
+    version,
   )
   expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ items: [], revision: 0, undo: [], redo: [], pictures: [] })
   expect(await page.evaluate(() => window.store.saveEdit('old', 0, { items: [], undo: [], redo: [], pictures: [] }))).toBe(1)
+  expect(await keep(page, 'a')).toBe('none')
+  expect(await kept(page)).toEqual(['a, default'])
+  expect(await page.evaluate(() => window.store.getProfile())).toBeUndefined()
+})
+
+// Saved signatures and initials.
+const keep = (page: Page, id: string, kind: 'signature' | 'initials' = 'signature') =>
+  page.evaluate(
+    ([id, kind]) =>
+      window.reasonOf(() =>
+        window.store.addSignature({ id, kind, source: 'draw', png: new Blob([id], { type: 'image/png' }), width: 100, height: 40 }),
+      ),
+    [id, kind] as const,
+  )
+const kept = (page: Page, kind: 'signature' | 'initials' = 'signature') =>
+  page.evaluate(
+    async (kind) => (await window.store.listSignatures(kind)).map(({ id, isDefault }) => id + (isDefault ? ', default' : '')),
+    kind,
+  )
+
+test('keeps signatures and initials, each with one default, across a reload', async ({ page }) => {
+  await open(page)
+  for (const id of ['a', 'b', 'c']) expect(await keep(page, id)).toBe('none')
+  expect(await keep(page, 'i', 'initials')).toBe('none')
+  await page.evaluate(() => window.store.setProfile({ name: 'Zoe Ink' }))
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  expect(await kept(page)).toEqual(['a, default', 'b', 'c'])
+  expect(await kept(page, 'initials')).toEqual(['i, default'])
+  expect(await page.evaluate(() => window.store.getProfile())).toEqual({ name: 'Zoe Ink' })
+  expect(await page.evaluate(async () => window.bytesOf((await window.store.listSignatures('signature'))[1].png))).toEqual([98])
+
+  await page.evaluate(() => window.store.setDefaultSignature('c'))
+  expect(await kept(page)).toEqual(['a', 'b', 'c, default'])
+  await page.evaluate(() => window.store.deleteSignature('b'))
+  expect(await kept(page)).toEqual(['a', 'c, default'])
+  await page.evaluate(() => window.store.setDefaultSignature('b')) // gone meanwhile
+  expect(await kept(page)).toEqual(['a', 'c, default'])
+  await keep(page, 'd')
+  await page.evaluate(() => window.store.deleteSignature('c')) // the oldest left takes over
+  expect(await kept(page)).toEqual(['a, default', 'd'])
+  expect(await kept(page, 'initials')).toEqual(['i, default'])
+  await page.evaluate(async () => {
+    for (const id of ['a', 'd', 'd']) await window.store.deleteSignature(id)
+  })
+  expect(await kept(page)).toEqual([])
+})
+
+test('keeps no more than five, even when two tabs save at once', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  // The first of all too: whichever tab is later, there is one default.
+  expect(await Promise.all([keep(page, 'a'), keep(other, 'b')])).toEqual(['none', 'none'])
+  expect((await kept(page)).filter((name) => name.endsWith('default'))).toHaveLength(1)
+  for (const id of ['c', 'd']) await keep(page, id)
+  expect((await Promise.all([keep(page, 'e'), keep(other, 'f')])).sort()).toEqual(['none', 'too-many'])
+  expect(await kept(page)).toHaveLength(5)
+  expect(await keep(page, 'i', 'initials')).toBe('none') // counted apart
+})
+
+test('a change to the saved signatures that is refused halfway changes nothing', async ({ page }) => {
+  await open(page)
+  for (const id of ['a', 'b']) await keep(page, id)
+  const refused = (id: string, change: 'setDefaultSignature' | 'deleteSignature', after: number) =>
+    page.evaluate(
+      async ([id, change, after]) => {
+        const put = IDBObjectStore.prototype.put
+        let count = 0
+        IDBObjectStore.prototype.put = function (...record) {
+          if (count++ === after) throw new DOMException('No room', 'QuotaExceededError')
+          return put.apply(this, record)
+        }
+        const reason = await window.reasonOf(() => window.store[change](id))
+        IDBObjectStore.prototype.put = put
+        return reason
+      },
+      [id, change, after] as const,
+    )
+  expect(await refused('b', 'setDefaultSignature', 1)).toBe('no-space')
+  expect(await kept(page)).toEqual(['a, default', 'b'])
+  expect(await refused('a', 'deleteSignature', 0)).toBe('no-space')
+  expect(await kept(page)).toEqual(['a, default', 'b'])
 })
 
 // The editor, in the page as window.editor.
@@ -191,7 +278,7 @@ const editing = (page: Page) =>
     return { mode, at, undo: undo.length, redo: redo.length, saved, selected: !!selected, reason, pictures: pictures.size }
   })
 const place = (page: Page, x = 10) =>
-  page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { id: 'ink', png: new Blob(['png']) }), [PLACE, x] as const)
+  page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { kind: 'signature', id: 'ink', png: new Blob(['png']) }), [PLACE, x] as const)
 const move = (page: Page, x: number, held = false) =>
   page.evaluate(
     ([place, x, held]) => window.editor.move(window.editor.state.getState().items[0].id, { ...place, x }, held),
@@ -265,7 +352,7 @@ test('one tab edits at a time, and the next takes over where it left off', async
 
   // At once: what is left is saved before the other tab begins.
   await page.evaluate((place) => {
-    window.editor.place(place, { id: 'ink', png: new Blob(['png']) })
+    window.editor.place(place, { kind: 'signature', id: 'ink', png: new Blob(['png']) })
     void window.editor.close()
   }, PLACE)
   await ready(second)
@@ -307,7 +394,7 @@ test('a change that could not be saved stays, and is saved on trying again', asy
   const id = await add(page, 'full.pdf')
   await edit(page, id)
   await ready(page)
-  await page.evaluate((place) => window.editor.place(place, { id: 'ink', png: new Blob([new Uint8Array(2_000_000)]) }), PLACE)
+  await page.evaluate((place) => window.editor.place(place, { kind: 'signature', id: 'ink', png: new Blob([new Uint8Array(2_000_000)]) }), PLACE)
   await expect.poll(() => editing(page)).toMatchObject({ mode: 'edit', at: [10], saved: false, reason: 'no-space' })
   expect(await page.evaluate((id) => window.store.getEdit(id), id)).toMatchObject({ revision: 0, items: [], pictures: [] })
 
@@ -329,7 +416,7 @@ test('an update waits for the last change and lets no other begin', async ({ pag
   await ready(page)
   await page.evaluate(async (place) => {
     const { editor, store } = window
-    const ink = { id: 'ink', png: new Blob(['png']) }
+    const ink = { kind: 'signature' as const, id: 'ink', png: new Blob(['png']) }
     editor.place(place, ink)
     const closing = store.finishAndClose()
     editor.place({ ...place, x: 500 }, ink) // too late
@@ -417,7 +504,7 @@ test('a document still opening as an update begins cannot be changed', async ({ 
       const closing = window.store.finishAndClose()
       await new Promise<void>((opened) => editor.state.subscribe(({ items }) => items.length && opened()))
       await new Promise((resolve) => setTimeout(resolve)) // what comes after the reading is over too
-      editor.place({ ...place, x: 500 }, { id: 'ink', png: new Blob(['png']) })
+      editor.place({ ...place, x: 500 }, { kind: 'signature', id: 'ink', png: new Blob(['png']) })
       goOn()
       await closing
     },

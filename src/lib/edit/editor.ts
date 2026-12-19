@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla'
-import { beforeClosing, getEdit, saveEdit, StoreError, type PictureRecord } from '../store'
+import { beforeClosing, getEdit, saveEdit, StoreError, type NewSignature, type PictureRecord } from '../store'
 import type { Rect } from './geometry'
 import { applyStep, invertStep, MOST_STEPS, type Item, type Step } from './items'
 
@@ -182,15 +182,15 @@ function startEditor(documentId: string) {
 
     select: (selected?: string) => setState({ selected }),
 
-    /** Adds a picture to a page and selects it. */
-    place(place: Place, picture: { id: string; png: Blob }) {
+    /** Adds a signature or initials to a page, and selects it. */
+    place(place: Place, { id, png, kind }: Pick<NewSignature, 'id' | 'png' | 'kind'>) {
       const { mode, items, pictures } = getState()
       if (mode !== 'edit') return
-      if (!pictures.has(picture.id)) {
-        newPictures.push({ ...picture, documentId })
-        setState({ pictures: new Map(pictures).set(picture.id, URL.createObjectURL(picture.png)) })
+      if (!pictures.has(id)) {
+        newPictures.push({ id, png, documentId })
+        setState({ pictures: new Map(pictures).set(id, URL.createObjectURL(png)) })
       }
-      const after: Item = { ...place, id: crypto.randomUUID(), type: 'signature', props: { pictureId: picture.id } }
+      const after: Item = { ...place, id: crypto.randomUUID(), type: kind, props: { pictureId: id } }
       commit([{ at: items.length, after }], after.id)
     },
 

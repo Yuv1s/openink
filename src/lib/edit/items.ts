@@ -1,9 +1,12 @@
 import type { Rect, Rotation } from './geometry'
 
+/** What the signature picker makes (S3). */
+export type SignatureKind = 'signature' | 'initials'
+
 /** Something placed on a page. Its rectangle is in the unrotated page's points, whatever way the page is shown (D10). */
 export interface Item extends Rect {
   id: string
-  type: 'signature'
+  type: SignatureKind
   pageId: string
   /** How far what it shows is turned, clockwise, on the unrotated page. */
   rotation: Rotation

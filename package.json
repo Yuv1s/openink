@@ -16,6 +16,9 @@
   "dependencies": {
     "@cantoo/pdf-lib": "2.11.1",
     "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource/caveat": "^5.3.1",
+    "@fontsource/herr-von-muellerhoff": "^5.3.1",
+    "@fontsource/sacramento": "^5.3.1",
     "asn1js": "4.1.0",
     "class-variance-authority": "^0.7.1",
     "cn": "0.5.2",

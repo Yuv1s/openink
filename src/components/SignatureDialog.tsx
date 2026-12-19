@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Eraser, Undo2 } from 'lucide-react'
-import SignaturePad from 'signature_pad'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { DrawSignature } from '@/components/DrawSignature'
+import { SavedSignatures } from '@/components/SavedSignatures'
+import { TypeSignature } from '@/components/TypeSignature'
+import { UploadSignature } from '@/components/UploadSignature'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -10,185 +12,272 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import type { SignatureKind } from '@/lib/edit/items'
+import { INKS } from '@/lib/ink'
+import { addSignature, MOST_SAVED, setProfile, StoreError, type NewSignature, type SignatureRecord } from '@/lib/store'
+import { explain } from '@/opening'
 
-const INK = '#16181d'
-const LARGEST = { width: 160, height: 56 } // points: about the room a paper form leaves for a signature
-const LONG_SIDE = 1600 // pixels, ten for each of those points, so it prints sharp
-
-/** A signature cropped to its ink, and the size it goes on a page at, in points. */
-export interface Drawn {
+/** What the picker opens with. */
+export interface Picking {
+  /** One for each time it opens, so nothing of the last time is left. */
   id: string
-  png: Blob
-  width: number
-  height: number
+  kind: SignatureKind
+  /** Undefined when they couldn't be read. */
+  saved?: SignatureRecord[]
+  name: string
+  /** The person was never asked for their name. */
+  askName: boolean
 }
 
-interface SignatureDialogProps {
-  open: boolean
+interface PickerProps {
+  picking: Picking
+  /** It was closed, so what is still being made is neither kept nor placed. */
+  isOver: () => boolean
   onCancel: () => void
-  onUse: (drawn: Drawn) => void
+  onUse: (signature: NewSignature) => void
+}
+
+interface SignatureDialogProps extends Omit<PickerProps, 'picking' | 'isOver'> {
+  open: boolean
+  picking?: Picking
   /** Once it has gone: puts the focus where the person carries on. */
   onClosed: () => void
 }
 
-/** Where a signature is drawn (S3): a sheet from the bottom on a phone. */
-export function SignatureDialog({ open, onCancel, onUse, onClosed }: SignatureDialogProps) {
+/** Where a signature or initials are made and chosen (S3): a sheet from the bottom on a phone. */
+export function SignatureDialog({ open, picking, onCancel, onUse, onClosed }: SignatureDialogProps) {
+  const over = useRef(new Set<string>()) // noted at once, not when React next renders: something may be finished in between
+  const cancel = () => {
+    if (picking) over.current.add(picking.id)
+    onCancel()
+  }
+  const use = (signature: NewSignature) => {
+    if (picking) over.current.add(picking.id)
+    onUse(signature)
+  }
   return (
-    <Dialog open={open} onOpenChange={onCancel}>
+    <Dialog open={open} onOpenChange={cancel}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-dvh overflow-y-auto max-sm:top-auto max-sm:bottom-0 max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none sm:max-w-xl max-sm:data-closed:zoom-out-100 max-sm:data-closed:slide-out-to-bottom max-sm:data-open:zoom-in-100 max-sm:data-open:slide-in-from-bottom"
+        className="max-h-dvh overflow-y-auto max-sm:top-auto max-sm:bottom-0 max-sm:max-w-full max-sm:translate-y-0 max-sm:rounded-b-none sm:max-w-xl short:max-w-full short:gap-2 short:p-3 max-sm:data-closed:zoom-out-100 max-sm:data-closed:slide-out-to-bottom max-sm:data-open:zoom-in-100 max-sm:data-open:slide-in-from-bottom"
         onInteractOutside={(event) => event.preventDefault()} // a stroke that slips off the pad must not lose the drawing
         onCloseAutoFocus={(event) => {
           event.preventDefault()
           onClosed()
         }}
       >
-        <Draw onCancel={onCancel} onUse={onUse} />
+        {picking && (
+          <Picker key={picking.id} picking={picking} isOver={() => over.current.has(picking.id)} onCancel={cancel} onUse={use} />
+        )}
       </DialogContent>
     </Dialog>
   )
 }
 
-function Draw({ onCancel, onUse }: Pick<SignatureDialogProps, 'onCancel' | 'onUse'>) {
-  const canvas = useRef<HTMLCanvasElement>(null)
-  const pad = useRef<SignaturePad>(undefined)
-  const [strokes, setStrokes] = useState(0)
-  const [failed, setFailed] = useState(false)
+function Picker({ picking, isOver, onCancel, onUse }: PickerProps) {
+  const { kind } = picking
+  const [saved, setSaved] = useState(picking.saved)
+  const [name, setName] = useState(picking.name)
+  const [step, setStep] = useState<'name' | 'saved' | 'new'>(picking.askName ? 'name' : 'saved')
+  const [ink, setInk] = useState(INKS[0].color)
+  const [wanted, setWanted] = useState(true)
+  const busy = useRef(false) // one at a time, whichever tab it is from: a second click would save it twice
 
-  useEffect(() => {
-    const element = canvas.current!
-    const drawing = new SignaturePad(element, {
-      penColor: INK,
-      minWidth: 1,
-      maxWidth: 3.5,
-      canvasContextOptions: { willReadFrequently: true }, // by inkBox
-    })
-    pad.current = drawing
-    drawing.addEventListener('beginStroke', () => setStrokes(drawing.toData().length + 1)) // it isn't in the data yet
-    const size = new ResizeObserver(() => fitPad(element, drawing))
-    size.observe(element)
-    return () => {
-      size.disconnect()
-      drawing.off()
-    }
-  }, [])
-
-  const keep = (count: number) => {
-    const drawing = pad.current!
-    drawing.fromData(drawing.toData().slice(0, count))
-    setStrokes(drawing.toData().length)
+  if (step === 'name') {
+    return (
+      <AskName
+        onDone={(name) => {
+          setName(name)
+          setStep('new')
+          // Not kept, it is asked for again another time. It is of use now all the same.
+          setProfile({ name }).catch(() => {})
+        }}
+      />
+    )
   }
-  const undo = () => keep(Math.max(strokes - 1, 0))
+  if (step === 'saved' && saved?.length) {
+    return <SavedSignatures {...{ kind, saved, onUse, onCancel }} onChanged={setSaved} onNew={() => setStep('new')} />
+  }
 
-  const use = async () => {
-    if (!strokes) return
+  const noun = kind === 'initials' ? 'sets of initials' : 'signatures'
+  const unable = !saved
+    ? `OpenInk couldn't read your saved ${noun}, so this can't be added to them. You can still use it here.`
+    : saved.length >= MOST_SAVED && `You have ${MOST_SAVED} saved ${noun}, the most OpenInk keeps. You can still use this one here.`
+  const finish = async (make: () => Promise<NewSignature>) => {
+    if (busy.current || isOver()) return
+    busy.current = true
     try {
-      onUse(await cropToInk(canvas.current!, pad.current!))
-    } catch {
-      setFailed(true)
+      const signature = await make()
+      if (isOver()) return
+      if (wanted && !unable) await addSignature(signature)
+      if (!isOver()) onUse(signature)
+    } finally {
+      busy.current = false
     }
   }
+  const maker = { kind, ink, onInk: setInk, finish: { kind, unable, wanted, onWanted: setWanted, onCancel, onFinish: finish } }
+  return (
+    <Tabs defaultValue="draw" className="min-w-0 short:gap-2">
+      <div className="grid gap-4 short:grid-cols-[1fr_auto] short:items-center">
+        <DialogHeader>
+          <DialogTitle>{kind === 'initials' ? 'Add your initials' : 'Add your signature'}</DialogTitle>
+          <DialogDescription className="text-pretty short:sr-only">
+            Draw it, type it, or use a photo of it. It stays on this device.
+          </DialogDescription>
+        </DialogHeader>
+        <TabsList>
+          <TabsTrigger value="draw">Draw</TabsTrigger>
+          <TabsTrigger value="type">Type</TabsTrigger>
+          <TabsTrigger value="upload">Upload</TabsTrigger>
+        </TabsList>
+      </div>
+      {/* Every tab stays, so looking at another doesn't lose a drawing. */}
+      <TabsContent value="draw" forceMount tabIndex={-1}>
+        <DrawSignature {...maker} />
+      </TabsContent>
+      <TabsContent value="type" forceMount tabIndex={-1}>
+        <TypeSignature {...maker} name={name} />
+      </TabsContent>
+      <TabsContent value="upload" forceMount tabIndex={-1}>
+        <UploadSignature {...maker} />
+      </TabsContent>
+    </Tabs>
+  )
+}
 
-  const onKeyDown = (event: KeyboardEvent) => {
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'z') return
+/** Asked once, the first time a signature or initials are wanted. */
+function AskName({ onDone }: { onDone: (name: string) => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  const id = useId()
+  const submit = (event: FormEvent) => {
     event.preventDefault()
-    undo()
+    onDone(input.current!.value.trim())
+  }
+  return (
+    <form onSubmit={submit} className="grid gap-5 short:gap-3">
+      <DialogHeader>
+        <DialogTitle>What's your name?</DialogTitle>
+        <DialogDescription className="text-pretty">
+          OpenInk uses it to write your signature and initials for you. It stays on this device.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="grid gap-2">
+        <label htmlFor={id} className="font-medium">
+          Full name
+        </label>
+        <Input ref={input} id={id} autoComplete="name" maxLength={80} />
+      </div>
+      <PickerFooter>
+        <Button type="button" variant="outline" onClick={() => onDone('')}>
+          Skip
+        </Button>
+        <Button type="submit">Continue</Button>
+      </PickerFooter>
+    </form>
+  )
+}
+
+/** The dialog's last row. On a phone the buttons share it, as a sheet has little height to spare. */
+export function PickerFooter({ children }: { children: ReactNode }) {
+  return (
+    <DialogFooter className="flex-row flex-wrap items-center justify-end max-sm:rounded-b-none max-sm:*:data-[slot=button]:flex-1 short:-mx-3 short:-mb-3 short:px-3 short:py-2">
+      {children}
+    </DialogFooter>
+  )
+}
+
+interface FinishProps {
+  kind: SignatureKind
+  /** Why it can't be saved. */
+  unable: string | false
+  wanted: boolean
+  onWanted: (wanted: boolean) => void
+  onCancel: () => void
+  /** Keeps what is made, if that is wanted, and goes on to place it. */
+  onFinish: (make: () => Promise<NewSignature>) => Promise<void>
+}
+
+/** What drawing, typing and uploading are each given. */
+export interface MakerProps {
+  kind: SignatureKind
+  ink: string
+  onInk: (color: string) => void
+  finish: FinishProps
+}
+
+/** Whether to keep what was made, and using it. `make` is there once there is something to use. */
+export function Finish({ make, kind, unable, wanted, onWanted, onCancel, onFinish }: FinishProps & { make?: () => Promise<NewSignature> }) {
+  const [problem, setProblem] = useState<string>()
+
+  const finish = async () => {
+    if (!make) return
+    try {
+      await onFinish(make)
+    } catch (error) {
+      const unsaved = error instanceof StoreError ? ' Or untick the box below to use it here without saving it.' : ''
+      setProblem(explain(error) + unsaved)
+    }
   }
 
   return (
-    <div className="grid gap-4" onKeyDown={onKeyDown}>
-      <DialogHeader>
-        <DialogTitle>Draw your signature</DialogTitle>
-        <DialogDescription className="text-pretty">Use your finger, a pen or the mouse. Your signature stays on this device.</DialogDescription>
-      </DialogHeader>
-      <div className="grid gap-1">
-        {/* Paper, so white in the dark too. */}
-        <div className="relative h-[min(14rem,36dvh)] overflow-hidden rounded-md bg-white ring-1 ring-foreground/15">
-          <div aria-hidden className="pointer-events-none absolute inset-x-6 bottom-[26%] border-b border-black/20 sm:inset-x-10">
-            {strokes === 0 && <p className="pb-2 text-center text-black/60">Sign here</p>}
-          </div>
-          <canvas ref={canvas} role="img" aria-label="Signature pad" className="absolute inset-0 size-full cursor-crosshair" />
-        </div>
-        <div className="flex justify-end gap-1">
-          <Button variant="ghost" aria-disabled={!strokes} onClick={undo}>
-            <Undo2 className="size-5" strokeWidth={1.5} aria-hidden />
-            Undo stroke
-          </Button>
-          <Button variant="ghost" aria-disabled={!strokes} onClick={() => keep(0)}>
-            <Eraser className="size-5" strokeWidth={1.5} aria-hidden />
-            Clear
-          </Button>
-        </div>
-      </div>
-      {failed && (
-        <p role="alert" className="text-destructive">
-          That didn't work. Try again.
+    <div className="grid gap-4 short:gap-2">
+      {unable && <p className="text-pretty text-muted-foreground">{unable}</p>}
+      {problem && (
+        <p role="alert" className="text-pretty text-destructive">
+          {problem}
         </p>
       )}
-      <DialogFooter>
+      <PickerFooter>
+        {!unable && (
+          <label className="mr-auto flex items-center gap-2.5 max-sm:w-full pointer-coarse:min-h-11 short:w-auto">
+            <input
+              type="checkbox"
+              checked={wanted}
+              onChange={(event) => onWanted(event.target.checked)}
+              className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+            />
+            Save to my {kind === 'initials' ? 'initials' : 'signatures'}
+          </label>
+        )}
         <Button variant="outline" onClick={onCancel}>
           Cancel
         </Button>
-        <Button aria-disabled={!strokes} onClick={use}>
-          Use signature
+        <Button aria-disabled={!make} onClick={finish}>
+          Use {kind}
         </Button>
-      </DialogFooter>
+      </PickerFooter>
     </div>
   )
 }
 
-// Gives the canvas the pixels its size on screen needs, which clears it, and draws the strokes again. Turning a phone
-// makes the pad lower or narrower: what no longer fits is made smaller, so no part of a signature is cut off.
-function fitPad(canvas: HTMLCanvasElement, pad: SignaturePad) {
-  const { offsetWidth, offsetHeight } = canvas
-  if (!offsetWidth || !offsetHeight) return
-  const context = canvas.getContext('2d')!
-  const ink = pad.isEmpty() ? undefined : inkBox(canvas, context)
-  const ratio = Math.max(window.devicePixelRatio, 1)
-  canvas.width = offsetWidth * ratio
-  canvas.height = offsetHeight * ratio
-  context.scale(ratio, ratio)
-  const fit = ink ? Math.min(1, offsetWidth / (ink.x + ink.width), offsetHeight / (ink.y + ink.height)) : 1
-  pad.fromData(
-    pad.toData().map((group) => ({
-      ...group,
-      minWidth: group.minWidth * fit,
-      maxWidth: group.maxWidth * fit,
-      points: group.points.map((point) => ({ ...point, x: point.x * fit, y: point.y * fit })),
-    })),
+/** Black or blue, in the row below what is being made. */
+export function InkRow({ ink, onInk, children }: Pick<MakerProps, 'ink' | 'onInk'> & { children?: ReactNode }) {
+  const group = useId()
+  return (
+    <div className="flex items-center justify-between gap-1">
+      <fieldset className="flex">
+        <legend className="sr-only">Ink</legend>
+        {INKS.map(({ name, color }) => (
+          <label key={color} title={name} className="relative grid size-9 cursor-pointer place-items-center pointer-coarse:size-11">
+            <input
+              type="radio"
+              name={group}
+              aria-label={name}
+              checked={ink === color}
+              onChange={() => onInk(color)}
+              className="peer sr-only"
+            />
+            <span
+              aria-hidden
+              style={{ background: color }}
+              className="size-5 rounded-full ring-1 ring-foreground/25 ring-offset-2 ring-offset-popover transition-shadow dark:ring-offset-white duration-150 ease-out peer-checked:ring-2 peer-checked:ring-primary peer-focus-visible:ring-4 peer-focus-visible:ring-ring/60"
+            />
+          </label>
+        ))}
+      </fieldset>
+      <div className="flex gap-1">{children}</div>
+    </div>
   )
-}
-
-// Where the ink is, in CSS pixels. Read from the pixels, as a curve can pass outside the points it was drawn through.
-function inkBox({ width, height }: HTMLCanvasElement, context: CanvasRenderingContext2D) {
-  const { data } = context.getImageData(0, 0, width, height)
-  let [left, top, right, bottom] = [width, height, 0, 0]
-  for (let pixel = 0; pixel < width * height; pixel++) {
-    if (!data[pixel * 4 + 3]) continue
-    const [x, y] = [pixel % width, Math.floor(pixel / width)]
-    left = Math.min(left, x)
-    top = Math.min(top, y)
-    right = Math.max(right, x + 1)
-    bottom = Math.max(bottom, y + 1)
-  }
-  const ratio = context.getTransform().a
-  return { x: left / ratio, y: top / ratio, width: (right - left) / ratio, height: (bottom - top) / ratio }
-}
-
-// The strokes drawn again at print size, with nothing around them.
-async function cropToInk(canvas: HTMLCanvasElement, pad: SignaturePad): Promise<Drawn> {
-  const ink = inkBox(canvas, canvas.getContext('2d')!)
-  const scale = LONG_SIDE / Math.max(ink.width, ink.height)
-  const picture = document.createElement('canvas')
-  picture.width = Math.ceil(ink.width * scale)
-  picture.height = Math.ceil(ink.height * scale)
-  picture.getContext('2d')!.setTransform(scale, 0, 0, scale, -ink.x * scale, -ink.y * scale)
-  const pen = new SignaturePad(picture)
-  pen.off()
-  pen.fromData(pad.toData())
-  const png = await new Promise<Blob | null>((resolve) => picture.toBlob(resolve))
-  if (!png) throw new Error('The browser made no picture')
-  const fit = Math.min(72 / 96, LARGEST.width / ink.width, LARGEST.height / ink.height) // never larger than drawn
-  return { id: crypto.randomUUID(), png, width: ink.width * fit, height: ink.height * fit }
 }

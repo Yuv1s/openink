@@ -115,6 +115,8 @@ export function explain(error: unknown): string {
       return 'This PDF stopped responding, so OpenInk closed it.'
     case 'no-space':
       return 'This device is out of space. Delete a document or free up some room, then try again.'
+    case 'too-many':
+      return 'There are already five saved, the most OpenInk keeps. Delete one to save another.'
     case 'unavailable':
       return "This browser won't let OpenInk keep files. Private windows often block it."
     case 'changed':

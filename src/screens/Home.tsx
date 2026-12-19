@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Download, FileText, FileUp, Trash2 } from 'lucide-react'
+import { BlobImage } from '@/components/BlobImage'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import {
   AlertDialog,
@@ -204,7 +205,7 @@ function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
     <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
       <div className="h-16 w-14 shrink-0 overflow-hidden rounded-md bg-muted px-1.5 pt-1.5 sm:h-40 sm:w-full sm:rounded-none sm:px-8 sm:pt-6">
         {thumbnail ? (
-          <Thumbnail picture={thumbnail} />
+          <BlobImage blob={thumbnail} alt="" className="w-full rounded-t-xs bg-white shadow-[0_2px_12px_rgb(0_0_0/0.12)]" />
         ) : (
           <FileText className="mx-auto mt-3 size-6 text-muted-foreground sm:mt-8" strokeWidth={1.5} aria-hidden />
         )}
@@ -241,16 +242,4 @@ function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
       </div>
     </li>
   )
-}
-
-function Thumbnail({ picture }: { picture: Blob }) {
-  const show = useCallback(
-    (image: HTMLImageElement) => {
-      const url = URL.createObjectURL(picture)
-      image.src = url
-      return () => URL.revokeObjectURL(url)
-    },
-    [picture],
-  )
-  return <img ref={show} alt="" className="w-full rounded-t-xs bg-white shadow-[0_2px_12px_rgb(0_0_0/0.12)]" />
 }

@@ -43,7 +43,7 @@ export function PlacedItems({ view, editor, shownPages, pages, placing, scroller
         items
           .filter(({ pageId }) => pageId === pages[page.index].pageId)
           .map((item) => {
-            const label = `Signature, page ${page.index + 1}`
+            const label = `${item.type === 'initials' ? 'Initials' : 'Signature'}, page ${page.index + 1}`
             const picture = pictures.get(item.props.pictureId)
             if (mode !== 'edit') {
               const box = toColumn(toShown(item, page), page)
@@ -184,14 +184,14 @@ function PlacedItem(props: PlacedItemProps) {
         <img src={picture} alt="" draggable={false} className="size-full" />
       </button>
       {selected && !by && !placing && (
-        <ItemTools scroller={scroller} onDelete={() => editor.remove(item.id)} />
+        <ItemTools kind={item.type} scroller={scroller} onDelete={() => editor.remove(item.id)} />
       )}
     </div>
   )
 }
 
 /** Below the chosen item, or above it where the view ends too soon. */
-function ItemTools({ scroller, onDelete }: Pick<PlacedItemsProps, 'scroller'> & { onDelete: () => void }) {
+function ItemTools({ kind, scroller, onDelete }: Pick<PlacedItemsProps, 'scroller'> & { kind: Item['type']; onDelete: () => void }) {
   const bar = useRef<HTMLDivElement>(null)
   const [above, setAbove] = useState(false)
   useLayoutEffect(() => {
@@ -206,7 +206,7 @@ function ItemTools({ scroller, onDelete }: Pick<PlacedItemsProps, 'scroller'> & 
         above ? 'bottom-full mb-3' : 'top-full mt-3',
       )}
     >
-      <Button variant="ghost" size="icon" aria-label="Delete signature" title="Delete" onClick={onDelete}>
+      <Button variant="ghost" size="icon" aria-label={`Delete ${kind}`} title="Delete" onClick={onDelete}>
         <Trash2 className="size-5" strokeWidth={1.5} />
       </Button>
     </div>

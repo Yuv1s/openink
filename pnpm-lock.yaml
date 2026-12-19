@@ -14,6 +14,15 @@ importers:
       '@fontsource-variable/geist':
         specifier: ^5.3.1
         version: 5.3.1
+      '@fontsource/caveat':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/herr-von-muellerhoff':
+        specifier: ^5.3.1
+        version: 5.3.1
+      '@fontsource/sacramento':
+        specifier: ^5.3.1
+        version: 5.3.1
       asn1js:
         specifier: 4.1.0
         version: 4.1.0
@@ -659,6 +668,15 @@ packages:
 
   '@fontsource-variable/geist@5.3.1':
     resolution: {integrity: sha512-s87HOQJ5W0CjbcUleorSPFCZHs/P8i/a3Pl/OWU6U0LAKJAY01HuwVe2JRshu0agZCQnuf8SYDZDp0RuBWN38w==}
+
+  '@fontsource/caveat@5.3.1':
+    resolution: {integrity: sha512-iLWolDy4/kxYfQBOOfiTDNqTCKuGon5sU29GDXPyYJbR3FZABOpjQf+FTnEFhv7yCIY6klQZ1ex6oBi3umnSsQ==}
+
+  '@fontsource/herr-von-muellerhoff@5.3.1':
+    resolution: {integrity: sha512-/0DgVyReZTroRYBe5D3HAGsH1t4ubQMrn6WjpebIyIlZvw1vRDFWqVvXlm366HxN1l3I2AR8qpkUrp1xUpP75g==}
+
+  '@fontsource/sacramento@5.3.1':
+    resolution: {integrity: sha512-qlwbeO2Dd+AaC+o8MDK8Fr1vi+x8Vdlqv1MDr9MsJHO1buSYb2Oo5aRfi+Vvdw4Z2P9zldiBwCah0dZyGjcA4A==}
 
   '@isaacs/cliui@9.0.0':
     resolution: {integrity: sha512-AokJm4tuBHillT+FpMtxQ60n8ObyXBatq7jD2/JA9dxbDDokKQm8KMht5ibGzLVU9IJDIKK4TPKgMHEYMn3lMg==}
@@ -4787,6 +4805,12 @@ snapshots:
   '@floating-ui/utils@0.2.12': {}
 
   '@fontsource-variable/geist@5.3.1': {}
+
+  '@fontsource/caveat@5.3.1': {}
+
+  '@fontsource/herr-von-muellerhoff@5.3.1': {}
+
+  '@fontsource/sacramento@5.3.1': {}
 
   '@isaacs/cliui@9.0.0': {}
 

@@ -213,8 +213,8 @@ Three short cards: "Drop a PDF" → "Drag in your signature" → "Finish and dow
 ## 8. Local data model (IndexedDB)
 
 ```
-profile      name, initials, email, company, title, defaults{dateFormat, ink, idLine, flatten, snap}
-signatures   id, kind [signature|initials], source [draw|type|upload], pngBlob, svgPath?, font?, isDefault
+profile      name, then email, company, title, defaults{dateFormat, ink, idLine, flatten, snap} as slices need them (D52)
+signatures   id, kind [signature|initials], source [draw|type|upload], png (blob), width, height (points), isDefault, createdAt      (D52)
 certificate  kind [self|imported], certDer, chainDer[], signingKey (non-extractable CryptoKey, self only), deviceKey (non-extractable AES-GCM CryptoKey),
              encryptedPkcs8 {salt?, nonce, ciphertext} (device-key or passphrase, D6), fingerprint
 sources      id, documentId, bytes (blob, never modified), name, pageCount      (the original and each merged file)

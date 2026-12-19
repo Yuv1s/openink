@@ -81,6 +81,7 @@ export default defineConfig(({ mode }) => ({
   ...(mode === 'harness' && { root: harness.root }),
   build: {
     sourcemap: false,
+    assetsInlineLimit: 0, // a small font would go into the CSS as a data: URL, which the policy refuses
     ...(mode === 'harness' && harness.build),
     rolldownOptions: { ...(mode === 'harness' && harness.build.rolldownOptions), output: { minify } },
   },
