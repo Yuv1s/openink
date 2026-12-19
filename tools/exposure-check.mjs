@@ -21,6 +21,7 @@ const SECRETS = [
 const PRIVATE = [
   ['a Windows user path', /[A-Za-z]:\\\\?Users\\\\?[A-Za-z0-9._-]+/],
   ['a home directory', /\/(?:home|Users)\/[a-z0-9._-]+\/[A-Za-z.]/],
+  ['a path on the build machine', /\bnode_modules[\\/]|\b[A-Za-z]:[\\/]+(?:[\w.@+-]+[\\/]+)+[\w.@+-]+/],
   ['an email address', /[A-Za-z0-9._%+-]+@(?:gmail|outlook|hotmail|yahoo|proton)\.[a-z]+/],
   ['an internal doc name', /\b(?:BUILDPLAN|DECISIONS)\.md\b/],
 ]

@@ -1,11 +1,15 @@
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
 import { defineConfig, type Plugin } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
+// As the disk spells it: from a shell in c:\, not C:\, Vite takes node_modules to be outside the project, leaves the
+// fonts out of the build and writes their paths on this machine into the CSS.
+const ROOT = realpathSync.native(fileURLToPath(new URL('.', import.meta.url)))
+const here = (path: string) => join(ROOT, path)
 
 // D13/D30. Build only: the dev server needs inline scripts for hot reload.
 const CSP = [
@@ -70,6 +74,7 @@ const harness = {
 const minify = { compress: { dropConsole: true, dropDebugger: true }, mangle: true }
 
 export default defineConfig(({ mode }) => ({
+  root: ROOT,
   base: './',
   resolve: { alias: { '@': here('src') } },
   ...(mode === 'harness' && { root: harness.root }),

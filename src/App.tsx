@@ -1,8 +1,14 @@
-// Phase 1 replaces this with the home screen (S1).
+import { useSyncExternalStore } from 'react'
+import { Home } from '@/screens/Home'
+import { Viewer } from '@/screens/Viewer'
+
+const onHashChange = (changed: () => void) => {
+  window.addEventListener('hashchange', changed)
+  return () => window.removeEventListener('hashchange', changed)
+}
+
 export default function App() {
-  return (
-    <main className="grid min-h-dvh place-items-center">
-      <h1 className="text-2xl font-semibold text-balance">OpenInk</h1>
-    </main>
-  )
+  const hash = useSyncExternalStore(onHashChange, () => window.location.hash)
+  const id = /^#\/doc\/([\w-]+)$/.exec(hash)?.[1]
+  return id ? <Viewer key={id} id={id} /> : <Home />
 }

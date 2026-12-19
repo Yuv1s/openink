@@ -7,6 +7,11 @@
 @source not "./lib/sign";
 @source not "../test";
 
+/* §3: short, physical motion. Every ease-out utility uses this curve: fast start, long soft landing. */
+@theme {
+    --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+
 @theme inline {
     --font-heading: var(--font-sans);
     --font-sans: 'Geist Variable', sans-serif;
@@ -66,7 +71,7 @@
     --muted-foreground: oklch(0.5 0 0);
     --accent: oklch(0.94 0 0);
     --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
+    --destructive: oklch(0.54 0.22 27.325);
     --border: oklch(0.922 0 0);
     --input: oklch(0.922 0 0);
     --ring: oklch(0.28 0.12 262);
@@ -132,6 +137,13 @@
   html {
     @apply font-sans;
     }
+}
+
+/* Pages are paper: white in both schemes, lifted off the canvas by a soft shadow (§3). A page still being drawn
+   again over its old picture is clear (the view sets that inline), so the old one shows through. */
+.pdf-pages canvas {
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.06), 0 8px 24px -8px rgb(0 0 0 / 0.12);
 }
 
 @media (prefers-reduced-motion: reduce) {

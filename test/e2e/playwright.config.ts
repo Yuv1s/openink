@@ -4,8 +4,15 @@ import { defineConfig, devices } from '@playwright/test'
 // Not pnpm exec: it puts vite in its own process group, which outlives Playwright's kill on Linux and hangs the run.
 const vite = 'node node_modules/vite/bin/vite.js'
 
-// The browser checks: test/e2e's pages built for production with the app's config, CSP included (harness mode
-// in vite.config.ts), into test/out/harness, and served by vite preview. The app's own build never sees them.
+const server = {
+  cwd: fileURLToPath(new URL('../..', import.meta.url)),
+  timeout: 180_000, // the build runs first
+  reuseExistingServer: !process.env.CI,
+}
+
+// The browser checks, each against a production build under vite preview. app.e2e.ts uses the app itself, built into
+// test/out/app so dist stays what was scanned. The rest use test/e2e's pages, built with the app's config, CSP
+// included (harness mode in vite.config.ts), into test/out/harness. The app's own build never sees them.
 export default defineConfig({
   testDir: '.',
   testMatch: '*.e2e.ts',
@@ -15,13 +22,19 @@ export default defineConfig({
   use: { baseURL: 'http://localhost:5199' },
   projects: [
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
+    { name: 'app', testMatch: 'app.e2e.ts', use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5198' } },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
   ],
-  webServer: {
-    command: `${vite} build --mode harness && ${vite} preview --mode harness --port 5199 --strictPort`,
-    cwd: fileURLToPath(new URL('../..', import.meta.url)),
-    url: 'http://localhost:5199/render.html',
-    timeout: 180_000, // the build runs first
-    reuseExistingServer: !process.env.CI,
-  },
+  webServer: [
+    {
+      ...server,
+      command: `${vite} build --mode harness && ${vite} preview --mode harness --port 5199 --strictPort`,
+      url: 'http://localhost:5199/render.html',
+    },
+    {
+      ...server,
+      command: `${vite} build --outDir test/out/app && ${vite} preview --outDir test/out/app --port 5198 --strictPort`,
+      url: 'http://localhost:5198/',
+    },
+  ],
 })

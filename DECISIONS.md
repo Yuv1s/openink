@@ -39,6 +39,7 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 | D24 | #27 | Capability checks with fallbacks for file handling, share target, install and Web Share. Tested browsers: Chrome and Edge (Windows, Android), Safari (iOS, macOS), Firefox (desktop). |
 | D25 | #28 | Limits: pdf.js `maxImageSize` and `canvasMaxAreaInBytes`, render only visible pages ±2, a 20 s parse watchdog that terminates and restarts the worker, and a clear error after it. |
 | D26 | #29 | No OCR in v1; detection works on text PDFs only. The fixture set is documented, with scans counted as expected misses. |
+| D47 | Review 1b | **No picture of a password-protected PDF is stored** (extends D32). Recent shows an icon instead of its first page, as the file stays encrypted on the device and a picture of page 1 would show what the password protects. |
 
 ### Round 2 (Codex, 2026-12-17)
 
