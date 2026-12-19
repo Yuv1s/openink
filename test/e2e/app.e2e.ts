@@ -147,19 +147,22 @@ test('an import that finishes late leaves the person where they went', async ({ 
   await page.goto('/')
   await choose(page, 'First.pdf', await pdf(1))
   await expect(pageOne(page)).toBeVisible()
+  // The PDF worker is fetched once per page load; this one waits. Held in the page, as the service worker answers it.
+  await page.addInitScript(() => {
+    const real = window.fetch
+    const held = new Promise<void>((resolve) => Object.assign(window, { release: resolve }))
+    window.fetch = async (...request) => {
+      if (String(request[0]).includes('pdf.worker')) await held
+      return real(...request)
+    }
+  })
   await page.goto('/') // the same page, so load it again to fetch the PDF worker afresh
   await page.reload()
 
-  let release = () => {}
-  const held = new Promise<void>((resolve) => (release = resolve))
-  await page.route(/pdf\.worker/, async (route) => {
-    await held
-    await route.continue()
-  })
   await choose(page, 'Second.pdf', await pdf(1))
-  await expect(page.getByRole('status')).toHaveText('Opening…')
+  await expect(page.getByRole('status').filter({ hasText: 'Opening…' })).toBeAttached()
   await card(page, 'First').getByRole('link').click()
-  release()
+  await page.evaluate(() => (window as unknown as { release: () => void }).release())
   await expect(pageOne(page)).toBeVisible()
   const stored = () =>
     page.evaluate(
@@ -181,6 +184,20 @@ test('an import that finishes late leaves the person where they went', async ({ 
   await card(page, 'Second').getByRole('link').click()
   await expect(page.getByRole('heading', { name: 'Second' })).toBeVisible()
   await expect(pageOne(page)).toBeVisible()
+})
+
+test('deleting one of several moves the focus to Recent', async ({ page }) => {
+  for (const name of ['One', 'Two']) {
+    await page.goto('/')
+    await choose(page, `${name}.pdf`, await pdf(1))
+    await expect(pageOne(page)).toBeVisible()
+  }
+  await page.getByRole('link', { name: 'Home' }).click()
+  await page.getByRole('button', { name: 'Delete One' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(card(page, 'One')).toHaveCount(0)
+  await expect(page.getByRole('heading', { name: 'Recent' })).toBeFocused()
+  await expect(card(page, 'Two')).toBeVisible()
 })
 
 test('warns that a signed PDF is signed', async ({ page }) => {

@@ -10,8 +10,8 @@ const server = {
   reuseExistingServer: !process.env.CI,
 }
 
-// The browser checks, each against a production build under vite preview. app.e2e.ts uses the app itself, built into
-// test/out/app so dist stays what was scanned. The rest use test/e2e's pages, built with the app's config, CSP
+// The browser checks, each against a production build under vite preview. app.e2e.ts and offline.e2e.ts use the app itself, built
+// into test/out/app so dist stays what was scanned. The rest use test/e2e's pages, built with the app's config, CSP
 // included (harness mode in vite.config.ts), into test/out/harness. The app's own build never sees them.
 export default defineConfig({
   testDir: '.',
@@ -22,7 +22,7 @@ export default defineConfig({
   use: { baseURL: 'http://localhost:5199' },
   projects: [
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
-    { name: 'app', testMatch: 'app.e2e.ts', use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5198' } },
+    { name: 'app', testMatch: ['app.e2e.ts', 'offline.e2e.ts'], use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5198' } },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
   ],
   webServer: [

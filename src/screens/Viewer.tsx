@@ -32,6 +32,7 @@ export function Viewer({ id }: { id: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<string>()
+  const [opening, setOpening] = useState(false)
   const [page, setPage] = useState(1)
   const [percent, setPercent] = useState(100)
   const [stripOpen, setStripOpen] = useState(() => window.matchMedia('(min-width: 48rem)').matches)
@@ -42,6 +43,7 @@ export function Viewer({ id }: { id: string }) {
     let live = true
     let end = () => {}
     const open = async () => {
+      setOpening(true)
       try {
         const opened = await openDocument(id, ask)
         if (!live) return void opened?.pdf.close()
@@ -63,7 +65,10 @@ export function Viewer({ id }: { id: string }) {
       } catch (error) {
         if (live) setError(explain(error))
       } finally {
-        if (live) close()
+        if (live) {
+          close()
+          setOpening(false)
+        }
       }
     }
     void open()
@@ -160,9 +165,12 @@ export function Viewer({ id }: { id: string }) {
           aria-label="Document"
           className="pdf-pages size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
         />
+        {/* Always here, empty at first: a screen reader reads out a change, not what a page arrives with. */}
+        <p role="status" className="sr-only">
+          {opening && 'Opening…'}
+        </p>
         {!shown && !error && (
-          <div role="status" className="absolute inset-0 overflow-hidden p-2">
-            <span className="sr-only">Opening…</span>
+          <div className="absolute inset-0 overflow-hidden p-2">
             <div className="mx-auto aspect-[1/1.414] w-full max-w-[794px] animate-pulse bg-foreground/5" />
           </div>
         )}

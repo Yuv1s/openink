@@ -2,6 +2,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
 import App from './App.tsx'
+import { startOffline } from './updates.ts'
 
 // A meta CSP can't set frame-ancestors (D13), so refuse to run inside a frame.
 if (window.top === window.self) {
@@ -10,4 +11,5 @@ if (window.top === window.self) {
       <App />
     </StrictMode>,
   )
+  void startOffline()
 }

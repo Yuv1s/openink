@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -90,6 +91,9 @@ export default defineConfig(({ mode }) => ({
     csp,
     pdfjsData,
     VitePWA({
+      strategies: 'injectManifest',
+      srcDir: here('src'), // the harness has another root
+      filename: 'sw.ts',
       registerType: 'prompt',
       injectRegister: false,
       manifest: {
@@ -101,8 +105,22 @@ export default defineConfig(({ mode }) => ({
         background_color: '#F7F7F5',
         theme_color: '#F7F7F5',
       },
-      // pdf.js's workers are .mjs, and its data files and the UI font must work offline too.
-      workbox: { globPatterns: ['**/*.{js,mjs,css,html,bcmap,pfb,ttf,wasm,woff2}'] },
+      // Everything the build wrote works offline, so nothing has to be remembered here.
+      injectManifest: { globPatterns: ['**/*'] },
+      integration: {
+        // D48: each file goes to the worker with its SHA-256, so it keeps exactly this build or nothing.
+        beforeBuildServiceWorker({ injectManifest }) {
+          injectManifest.additionalManifestEntries = [] // the web manifest, which the pattern finds as well
+          injectManifest.manifestTransforms = [
+            (entries) => ({
+              manifest: entries.map(({ url, size }) => {
+                const contents = readFileSync(join(injectManifest.globDirectory, url))
+                return { url, size, revision: `sha256-${createHash('sha256').update(contents).digest('base64')}` }
+              }),
+            }),
+          ]
+        },
+      },
     }),
   ],
 }))

@@ -119,6 +119,20 @@ test('says the browser refused to keep the data only when it did', async ({ page
   expect(await ask('no', 'missing')).toEqual(['undefined', 'false'])
 })
 
+test('finishes what it was writing before it closes for an update', async ({ page }) => {
+  await open(page)
+  const after = await page.evaluate(async () => {
+    const order: string[] = []
+    const adding = window.store.addDocument('last.pdf', new Uint8Array(5_000_000), 1).then(() => order.push('written'))
+    await window.store.listDocuments() // so the write has begun
+    await window.store.finishAndClose().then(() => order.push('closed'))
+    await adding
+    return { order, reason: await window.reasonOf(() => window.store.listDocuments()) }
+  })
+  expect(after).toEqual({ order: ['written', 'closed'], reason: 'outdated' })
+  expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1 })
+})
+
 test('steps aside for a newer version in another tab', async ({ page, context }) => {
   await open(page)
   await add(page, 'old.pdf')

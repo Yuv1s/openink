@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { UpdateNotice } from '@/components/UpdateNotice'
 import { Home } from '@/screens/Home'
 import { Viewer } from '@/screens/Viewer'
 
@@ -10,5 +11,10 @@ const onHashChange = (changed: () => void) => {
 export default function App() {
   const hash = useSyncExternalStore(onHashChange, () => window.location.hash)
   const id = /^#\/doc\/([\w-]+)$/.exec(hash)?.[1]
-  return id ? <Viewer key={id} id={id} /> : <Home />
+  return (
+    <>
+      {id ? <Viewer key={id} id={id} /> : <Home />}
+      <UpdateNotice />
+    </>
+  )
 }

@@ -54,6 +54,12 @@ const VERSION = 1
 
 let opening: Promise<IDBPDatabase<Schema>> | undefined
 
+// From here on every call fails with 'outdated', until the page loads again.
+function retire() {
+  opening = Promise.reject(new StoreError('outdated'))
+  opening.catch(() => {})
+}
+
 function database(): Promise<IDBPDatabase<Schema>> {
   opening ??= openDB<Schema>(NAME, VERSION, {
     // Each step runs once, in order, from whatever version this device has (D14).
@@ -63,11 +69,10 @@ function database(): Promise<IDBPDatabase<Schema>> {
         db.createObjectStore('documents', { keyPath: 'id' }).createIndex('updatedAt', 'updatedAt')
       }
     },
-    // A newer OpenInk in another tab is upgrading the data: let it, and fail from here on with 'outdated'.
+    // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, _blocked, event) {
       ;(event.target as IDBDatabase).close()
-      opening = Promise.reject(new StoreError('outdated'))
-      opening.catch(() => {})
+      retire()
     },
     // The browser closed it (storage cleared, or the disk went away): open again next time.
     terminated() {
@@ -169,4 +174,18 @@ export async function requestPersistence(): Promise<boolean | undefined> {
 /** Whether the browser has agreed to keep the data, without asking. Undefined when it can't say. */
 export async function isPersisted(): Promise<boolean | undefined> {
   return navigator.storage?.persisted?.().catch(() => undefined)
+}
+
+let closing: Promise<void> | undefined
+
+/** Before switching to a new version (D31): waits for every write already begun, then closes the storage for good. */
+export const finishAndClose = () => (closing ??= finishWrites())
+
+async function finishWrites() {
+  const current = await opening?.catch(() => undefined)
+  retire()
+  if (!current) return
+  // It needs every store to itself, so it runs only once the writes before it are done.
+  await current.transaction(current.objectStoreNames, 'readwrite').objectStore('documents').count()
+  current.close()
 }

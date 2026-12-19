@@ -107,7 +107,7 @@ test('scrolls a 300-page PDF smoothly', async ({ page }) => {
   expect(requests.filter((url) => new URL(url).origin !== origin)).toEqual([])
   const precache = await (await page.request.get('/sw.js')).text()
   const fetched = requests.filter((url) => url.startsWith(`${origin}/`)).map((url) => new URL(url).pathname.slice(1))
-  expect(fetched.filter((file) => !precache.includes(`url:"${file}"`))).toEqual([])
+  expect(fetched.filter((file) => !precache.includes(`"url":"${file}"`))).toEqual([])
   expect(fetched.some((file) => file.startsWith('pdfjs/standard_fonts/'))).toBe(true)
 })
 
