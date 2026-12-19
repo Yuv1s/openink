@@ -12,8 +12,15 @@ export interface Box extends Size {
 
 export interface Layout {
   boxes: Box[]
-  /** The height of the whole column, gaps included. */
+  /** The size of the whole column, gaps included: wider than the view when zoomed in. */
+  width: number
   height: number
+}
+
+/** A point in CSS pixels, from the top left of the column or of the view. */
+export interface Point {
+  top: number
+  left: number
 }
 
 /** The most pixels one page canvas may hold, and the longest side (D25): a hostile page size can't exhaust memory. */
@@ -21,20 +28,23 @@ export const MAX_CANVAS_PIXELS = 2 ** 24
 export const MAX_CANVAS_SIDE = 2 ** 14
 
 /**
- * Lays the pages out in one column `width` CSS pixels wide, `gap` apart and around. The first page fits the
- * width and the rest share its zoom; a page wider than the first is shrunk to fit.
+ * Lays the pages out in one column, `gap` apart and around, in a view `width` CSS pixels wide. Fitting the width
+ * gives the first page at most `maxFit` CSS pixels per point; the rest share its scale, a page wider than the first
+ * shrinking to fit. `zoom` multiplies all of that, and a column wider than the view centres its pages.
  */
-export function layoutPages(pages: readonly Size[], width: number, gap: number): Layout {
+export function layoutPages(pages: readonly Size[], width: number, gap: number, zoom = 1, maxFit = Infinity): Layout {
   const room = Math.max(width - 2 * gap, 1)
-  const zoom = room / pages[0].width
+  const fit = Math.min(room / pages[0].width, maxFit)
+  const widths = pages.map((page) => Math.min(page.width * fit, room) * zoom)
+  const columnWidth = Math.max(width, Math.max(...widths) + 2 * gap)
   let top = gap
-  const boxes = pages.map((page) => {
-    const boxWidth = Math.min(page.width * zoom, room)
-    const box = { top, left: (width - boxWidth) / 2, width: boxWidth, height: (boxWidth * page.height) / page.width }
+  const boxes = pages.map((page, index) => {
+    const boxWidth = widths[index]
+    const box = { top, left: (columnWidth - boxWidth) / 2, width: boxWidth, height: (boxWidth * page.height) / page.width }
     top += box.height + gap
     return box
   })
-  return { boxes, height: top }
+  return { boxes, width: columnWidth, height: top }
 }
 
 /** The first and last page (0-based) that show between `top` and `bottom`. */
@@ -57,12 +67,20 @@ export function windowAround([first, last]: [number, number], pageCount: number,
   return [Math.max(0, first - margin), Math.min(pageCount - 1, last + margin)]
 }
 
-/** The scroll position that keeps the same point of the top visible page in view after the pages move. */
-export function anchoredScrollTop(before: Layout, after: Layout, scrollTop: number): number {
-  const [page] = visiblePages(before, scrollTop, scrollTop)
+/**
+ * The scroll position that keeps the same point of the document under the point `at` of the view after the pages
+ * move: the reader's place on a resize, the point being zoomed at on a zoom.
+ */
+export function anchoredScroll(before: Layout, after: Layout, scroll: Point, at: Point = { top: 0, left: 0 }): Point {
+  const top = scroll.top + at.top
+  const left = scroll.left + at.left
+  const [page] = visiblePages(before, top, top)
   const was = before.boxes[page]
   const now = after.boxes[page]
-  return now.top + ((scrollTop - was.top) * now.height) / was.height
+  return {
+    top: now.top + ((top - was.top) * now.height) / was.height - at.top,
+    left: now.left + ((left - was.left) * now.width) / was.width - at.left,
+  }
 }
 
 /** Canvas pixels per CSS pixel for a page box: the device pixel ratio, lowered when the canvas would be too big. */

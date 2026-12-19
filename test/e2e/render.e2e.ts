@@ -216,6 +216,60 @@ test('a narrower window keeps the reader on the last page', async ({ page }) => 
   await page.evaluate(() => window.harness.close())
 })
 
+test('zooms at the middle of the view, the old pictures standing in until the pages are drawn again', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(10))
+  await page.evaluate(() => window.harness.show())
+  await page.evaluate(() => window.harness.settle())
+  const before = await page.evaluate(() => window.harness.scale())
+  const width = () => page.locator('canvas[data-page="1"]').evaluate((canvas) => canvas.getBoundingClientRect().width)
+  const widthBefore = await width()
+
+  expect(await page.evaluate(() => window.harness.zoom(2))).toBeGreaterThan(0)
+  expect(await page.evaluate(() => window.harness.scale())).toBeCloseTo(before * 2)
+  expect(await width()).toBeCloseTo(widthBefore * 2)
+  await page.evaluate(() => window.harness.settle())
+  await expect.poll(() => page.evaluate(() => window.harness.stale())).toBe(0)
+  expect(await page.locator('canvas[data-page="1"]').getAttribute('data-drawn')).toBe('worker')
+  expect(await page.evaluate(() => window.harness.inked(1))).toBeGreaterThan(0.01)
+  // Wider than the view now, so it scrolls sideways too.
+  expect(await page.locator('#viewer').evaluate((viewer) => viewer.scrollWidth > viewer.clientWidth)).toBe(true)
+
+  await page.evaluate(() => window.harness.jump(7))
+  expect(await page.evaluate(() => window.harness.page())).toBe(7)
+  await page.evaluate(() => window.harness.close())
+})
+
+test('a thumbnail is drawn in the renderer worker and stays readable', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  await page.evaluate(() => window.harness.show())
+  expect(await page.evaluate(() => window.harness.thumbnail(2))).toBeGreaterThan(0.01)
+  await page.evaluate(() => window.harness.close())
+})
+
+test('a thumbnail is never drawn on the main thread: a renderer that fails ends the document', async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(3))
+  const workersBefore = page.workers().length
+  await page.evaluate(() => window.harness.breakWorkers('stall-renderer'))
+  const ended = await page.evaluate(() => window.harness.thumbnailFirst())
+  expect(ended).toMatch(/^\w+: .*, renderer-failed, ink 0$/) // the thumbnail was cancelled as the view ended
+  await expect.poll(() => page.workers().length).toBe(workersBefore)
+  await page.evaluate(() => window.harness.restoreWorkers())
+})
+
+test('a password-protected PDF asks for its password, and a broken one says so', async ({ page }) => {
+  await openHarness(page)
+  const file = [...readFileSync(path.join(import.meta.dirname, '../fixtures/encrypted/aes-128.pdf'))]
+  const open = (data: number[], password?: string) =>
+    page.evaluate(([data, password]) => window.harness.openFile(data, password), [data, password] as const)
+  expect(await open(file)).toBe('PdfError: needs-password')
+  expect(await open(file, 'not the password')).toBe('PdfError: wrong-password')
+  expect(await open(file, 'openink-user')).toBe('opened')
+  expect(await open([...Buffer.from('%PDF-1.7\nnot really a PDF')])).toBe('PdfError: broken')
+})
+
 test("a browser that can't give a canvas to a worker still shows the pages: pdf.js copies them in", async ({ page }) => {
   await openHarness(page)
   await page.evaluate(() => window.harness.generate(3))

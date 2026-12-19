@@ -66,11 +66,19 @@ const harness = {
   },
 }
 
+// D43: vendor code, pdf.js's workers included, logs what it reads from a PDF; no chunk keeps a console call.
+const minify = { compress: { dropConsole: true, dropDebugger: true }, mangle: true }
+
 export default defineConfig(({ mode }) => ({
   base: './',
   resolve: { alias: { '@': here('src') } },
   ...(mode === 'harness' && { root: harness.root }),
-  build: { sourcemap: false, ...(mode === 'harness' && harness.build) },
+  build: {
+    sourcemap: false,
+    ...(mode === 'harness' && harness.build),
+    rolldownOptions: { ...(mode === 'harness' && harness.build.rolldownOptions), output: { minify } },
+  },
+  worker: { format: 'es' as const, rolldownOptions: { output: { minify } } },
   plugins: [
     react(),
     tailwindcss(),

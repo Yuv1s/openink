@@ -1,6 +1,15 @@
 import { RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
 import { PdfError, type OpenPdf } from './document'
-import { anchoredScrollTop, canvasScale, layoutPages, visiblePages, windowAround, type Layout, type Size } from './layout'
+import {
+  anchoredScroll,
+  canvasScale,
+  layoutPages,
+  visiblePages,
+  windowAround,
+  type Layout,
+  type Point,
+  type Size,
+} from './layout'
 import type { PresentMessage } from './present'
 // Built into the bundle and started from a blob: URL, so it runs under the page's CSP like the pdf.js workers (D30).
 import Presenter from './present.ts?worker&inline'
@@ -14,14 +23,22 @@ export interface PdfViewOptions {
   onError?: (error: PdfError) => void
   /** How long the workers may take over any one page request before the document is ended (D25). */
   timeoutMs?: number
+  /** The most CSS pixels per PDF point that fitting the width gives at zoom 1: 96/72 stops at a page's real size. */
+  maxFit?: number
+  /** Called with the page (1-based) in the middle of the view, whenever that changes. */
+  onPageChange?: (pageNumber: number) => void
 }
 
-interface Slot {
+interface Picture {
   canvas: HTMLCanvasElement
+  presented?: number // the id the presenter knows the canvas by, once the canvas is there
+}
+
+interface Slot extends Picture {
   state: 'waiting' | 'drawing' | 'done'
   page?: PDFPageProxy
   task?: RenderTask
-  presented?: number // the id the presenter knows the canvas by, once the canvas is there
+  stale?: Picture // the page's last picture, stretched to its new size until this one is drawn
 }
 
 // What #show relies on: pdf.js 6.5 shows a page its renderer worker drew with
@@ -56,17 +73,24 @@ export class PdfView {
   readonly #sizes: Size[]
   readonly #presenter?: Worker
   readonly #onError?: (error: PdfError) => void
+  readonly #onPageChange?: (pageNumber: number) => void
   readonly #timeoutMs: number
+  readonly #maxFit: number
+  readonly #thumbs = new Map<HTMLCanvasElement, RenderTask | undefined>()
+  #zoom = 1
+  #page = 0
   #presented = 0
   #visible: [number, number] = [0, 0]
   #drawing = 0
   #closed = false
 
-  constructor(container: HTMLElement, pdf: OpenPdf, { onError, timeoutMs = REQUEST_TIMEOUT_MS }: PdfViewOptions = {}) {
+  constructor(container: HTMLElement, pdf: OpenPdf, options: PdfViewOptions = {}) {
     // A view changes how the document's pages reach their canvases (below), and destroy() changes it back.
     if (Object.hasOwn(pdf.doc.canvasFactory, 'getNoAlphaContext')) throw new Error('This document already has a view')
-    this.#onError = onError
-    this.#timeoutMs = timeoutMs
+    this.#onError = options.onError
+    this.#onPageChange = options.onPageChange
+    this.#timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
+    this.#maxFit = options.maxFit ?? Infinity
     // pdf.js would copy each page the worker drew into its canvas on the main thread, most of what a page costs that
     // thread; #show hands the worker's bitmap to the presenter instead. A browser that can't give a canvas to a worker
     // or show a bitmap there gets pdf.js's copy (D24).
@@ -81,12 +105,15 @@ export class PdfView {
     const factory = pdf.doc.canvasFactory as CanvasFactory
     const getNoAlphaContext = factory.getNoAlphaContext.bind(factory)
     factory.getNoAlphaContext = (canvas) => {
-      const slot = [...this.#slots.values()].find((slot) => slot.canvas === canvas)
-      if (!slot?.task?.isWorkerRendering) {
-        if (slot) this.#fail('renderer-failed') // otherwise a page already scrolled away
+      const thumbnail = this.#thumbs.has(canvas)
+      const slot = thumbnail ? undefined : [...this.#slots.values()].find((slot) => slot.canvas === canvas)
+      const task = thumbnail ? this.#thumbs.get(canvas) : slot?.task
+      if (!task?.isWorkerRendering) {
+        if (thumbnail || slot) this.#fail('renderer-failed') // otherwise a page already scrolled away
         throw new Error('Pages are drawn only in the renderer worker')
       }
-      return this.#presenter
+      // A thumbnail takes pdf.js's copy, so its pixels stay readable.
+      return this.#presenter && slot
         ? { drawImage: (bitmap: ImageBitmap, x: number, y: number) => this.#show(slot, bitmap, x, y) }
         : getNoAlphaContext(canvas)
     }
@@ -96,7 +123,7 @@ export class PdfView {
     this.#sizes = Array.from({ length: pdf.doc.numPages }, () => first)
     this.layout = this.#layoutNow()
     this.#column.style.position = 'relative'
-    this.#column.style.height = `${this.layout.height}px`
+    this.#sizeColumn()
     container.append(this.#column)
     container.addEventListener('scroll', this.#update, { passive: true })
     this.#resize.observe(container)
@@ -110,10 +137,57 @@ export class PdfView {
     this.#update()
   }
 
+  /** How far the pages are zoomed from fitting the width, which is 1. */
+  get zoom() {
+    return this.#zoom
+  }
+
+  /** The CSS pixels per PDF point page 1 is shown at. */
+  get scale() {
+    return this.layout.boxes[0].width / this.#sizes[0].width
+  }
+
+  /** Zooms to `zoom`, keeping the point of the document at `at` in the view (its middle by default) where it is. */
+  setZoom(zoom: number, at?: Point) {
+    if (this.#closed || zoom === this.#zoom) return
+    this.#zoom = zoom
+    this.#relayout(at ?? { top: this.#container.clientHeight / 2, left: this.#container.clientWidth / 2 })
+  }
+
+  /**
+   * Draws page `pageNumber` (1-based) `cssWidth` CSS pixels wide into `canvas`, which stays readable: pdf.js copies
+   * in what the renderer worker drew, as for the pages, and a renderer that fails ends the view. Rejects with a
+   * PdfError when the page can't be drawn or the view closes first.
+   */
+  async thumbnail(pageNumber: number, canvas: HTMLCanvasElement, cssWidth: number): Promise<void> {
+    // One drawing per canvas, so each stays known to the guard and to destroy() until it ends.
+    if (this.#thumbs.has(canvas)) throw new Error('This canvas is already being drawn')
+    this.#thumbs.set(canvas, undefined) // known before render(), which may ask for the context at once
+    let page: PDFPageProxy | undefined
+    try {
+      page = await this.#watched(this.#pdf.doc.getPage(pageNumber))
+      if (this.#closed) throw new Error('The view is closed') // and with it the guard on how pages are drawn
+      const { width, height } = pageSize(page)
+      const fit = canvasScale({ width: cssWidth, height: (cssWidth * height) / width }, Math.min(window.devicePixelRatio, 2))
+      const viewport = page.getViewport({ scale: (cssWidth / width) * fit })
+      canvas.width = Math.floor(viewport.width)
+      canvas.height = Math.floor(viewport.height)
+      const task = page.render({ canvas, viewport })
+      this.#thumbs.set(canvas, task)
+      await this.#watched(task.promise)
+    } catch (error) {
+      throw error instanceof PdfError ? error : new PdfError('broken') // pdf.js's errors can quote the file
+    } finally {
+      this.#thumbs.delete(canvas)
+      page?.cleanup()
+    }
+  }
+
   destroy() {
     this.#closed = true
     this.#resize.disconnect()
     this.#container.removeEventListener('scroll', this.#update)
+    for (const task of this.#thumbs.values()) task?.cancel()
     for (const [index, slot] of this.#slots) this.#release(index, slot)
     this.#presenter?.terminate()
     this.#column.remove()
@@ -141,7 +215,11 @@ export class PdfView {
     return Promise.race([request, timeout]).finally(() => clearTimeout(timer))
   }
 
-  #layoutNow = () => layoutPages(this.#sizes, this.#container.clientWidth, GAP)
+  #layoutNow = () => layoutPages(this.#sizes, this.#container.clientWidth, GAP, this.#zoom, this.#maxFit)
+
+  #sizeColumn() {
+    Object.assign(this.#column.style, { width: `${this.layout.width}px`, height: `${this.layout.height}px` })
+  }
 
   // Runs on every scroll event, before the frame's animation callbacks, so canvases never lag the scroll.
   #update = () => {
@@ -151,31 +229,70 @@ export class PdfView {
     const [first, last] = windowAround(this.#visible, this.#sizes.length)
     for (const [index, slot] of this.#slots) if (index < first || index > last) this.#release(index, slot)
     for (let index = first; index <= last; index++) if (!this.#slots.has(index)) this.#slots.set(index, this.#place(index))
+    // The last page counts as reached at the end of the column, which its middle may never reach.
+    const middle = scrollTop + clientHeight / 2
+    const atEnd = scrollTop > 0 && scrollTop + clientHeight >= this.layout.height - 1
+    const page = atEnd ? this.#sizes.length : visiblePages(this.layout, middle, middle)[0] + 1
+    if (page !== this.#page) this.#onPageChange?.((this.#page = page))
     this.#pump()
   }
 
-  #place(index: number): Slot {
+  #place(index: number, stale?: Picture): Slot {
     const canvas = document.createElement('canvas')
     canvas.dataset.page = String(index + 1)
     canvas.style.position = 'absolute'
-    this.#position(canvas, index)
+    // Clear until drawn, so the stale picture shows through a page background the stylesheet may give.
+    if (stale) canvas.style.background = 'none'
+    const slot: Slot = { canvas, state: 'waiting', stale }
+    this.#position(slot, index)
     this.#column.append(canvas)
-    return { canvas, state: 'waiting' }
+    return slot
   }
 
-  #position(canvas: HTMLCanvasElement, index: number) {
+  #position({ canvas, stale }: Slot, index: number) {
     const { top, left, width, height } = this.layout.boxes[index]
-    Object.assign(canvas.style, { top: `${top}px`, left: `${left}px`, width: `${width}px`, height: `${height}px` })
+    const style = { top: `${top}px`, left: `${left}px`, width: `${width}px`, height: `${height}px` }
+    Object.assign(canvas.style, style)
+    if (stale) Object.assign(stale.canvas.style, style)
+  }
+
+  // Frees a canvas's pixels now rather than at garbage collection.
+  #free({ canvas, presented }: Picture) {
+    if (presented === undefined) canvas.width = canvas.height = 0
+    else this.#post({ id: presented })
+    canvas.remove()
   }
 
   #release(index: number, slot: Slot) {
     slot.task?.cancel()
-    // Frees the pixels now rather than at garbage collection.
-    if (slot.presented === undefined) slot.canvas.width = slot.canvas.height = 0
-    else this.#post({ id: slot.presented })
-    slot.canvas.remove()
+    this.#free(slot)
+    if (slot.stale) this.#free(slot.stale)
+    slot.stale = undefined
     slot.page?.cleanup() // and what the workers hold for the page
     this.#slots.delete(index)
+  }
+
+  // A page whose box changed size is drawn again, and its last picture, stretched, stands in until then.
+  #redraw(index: number, slot: Slot) {
+    slot.task?.cancel()
+    const keep = slot.state === 'done' ? slot : slot.stale
+    for (const picture of [slot, slot.stale]) if (picture && picture !== keep) this.#free(picture)
+    slot.stale = undefined
+    if (keep) delete keep.canvas.dataset.page // the page is the new canvas now
+    this.#slots.set(index, this.#place(index, keep && { canvas: keep.canvas, presented: keep.presented }))
+  }
+
+  // The presenter puts the new picture on screen a frame or so after it is drawn, so the stale one goes after that.
+  #dropStale(slot: Slot) {
+    const { stale } = slot
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (!stale || slot.stale !== stale) return // released or drawn again meanwhile, which dealt with it
+        slot.stale = undefined
+        this.#free(stale)
+        slot.canvas.style.background = ''
+      }),
+    )
   }
 
   // Starts drawing the waiting pages nearest the visible ones, the visible ones first.
@@ -218,6 +335,7 @@ export class PdfView {
       slot.state = 'done'
       slot.canvas.dataset.drawn = 'error'
     } finally {
+      if (slot.stale && slot.state === 'done') this.#dropStale(slot)
       this.#drawing--
       this.#pump()
     }
@@ -263,17 +381,21 @@ export class PdfView {
     }
   }
 
-  // Lays the pages out again when a page's size is learnt or the container is resized, keeping the reader's place.
-  #relayout() {
+  // Lays the pages out again when a page's size is learnt, the container is resized or the zoom changes, keeping
+  // the point of the document at `at` in the view (its top left by default) where it is.
+  #relayout(at?: Point) {
     if (this.#closed) return
     const before = this.layout
-    const scrollTop = this.#container.scrollTop // read first: a shorter column makes the browser clamp it
+    // Read first: a smaller column makes the browser clamp them.
+    const scroll = { top: this.#container.scrollTop, left: this.#container.scrollLeft }
     this.layout = this.#layoutNow()
-    this.#column.style.height = `${this.layout.height}px`
-    this.#container.scrollTop = anchoredScrollTop(before, this.layout, scrollTop)
+    this.#sizeColumn()
+    const { top, left } = anchoredScroll(before, this.layout, scroll, at)
+    this.#container.scrollTop = top
+    this.#container.scrollLeft = left
     for (const [index, slot] of this.#slots) {
-      if (sameSize(before.boxes[index], this.layout.boxes[index])) this.#position(slot.canvas, index)
-      else this.#release(index, slot)
+      if (sameSize(before.boxes[index], this.layout.boxes[index])) this.#position(slot, index)
+      else this.#redraw(index, slot)
     }
     this.#update()
   }

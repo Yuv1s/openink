@@ -22,7 +22,14 @@ declare global {
       failure(): string | undefined
       settle(): Promise<number>
       jump(pageNumber: number): void
+      page(): number
+      zoom(zoom: number): number
+      scale(): number
+      stale(): number
       inked(pageNumber: number): number
+      thumbnail(pageNumber: number): Promise<number>
+      thumbnailFirst(): Promise<string>
+      openFile(data: number[], password?: string): Promise<string>
       record(): void
       stop(): Recording
       open(timeoutMs: number): Promise<string>
@@ -112,6 +119,7 @@ let observer: PerformanceObserver | undefined
 const RealWorker = window.Worker
 const realPostMessage = RealWorker.prototype.postMessage
 let endedWorkers = 0
+let currentPage = 0
 
 window.harness = {
   async generate(pageCount) {
@@ -124,7 +132,11 @@ window.harness = {
     const started = performance.now()
     failure = undefined
     pdf = await openPdf(bytes)
-    view = new PdfView(container, pdf, { timeoutMs, onError: (error) => (failure = error.reason) })
+    view = new PdfView(container, pdf, {
+      timeoutMs,
+      onError: (error) => (failure = error.reason),
+      onPageChange: (pageNumber) => (currentPage = pageNumber),
+    })
     while (!failure && !container.querySelector('canvas[data-page="1"][data-drawn]')) await frame()
     return performance.now() - started
   },
@@ -146,15 +158,54 @@ window.harness = {
 
   jump: (pageNumber) => view!.scrollToPage(pageNumber),
 
-  // The share of a page's canvas that is ink, rather than paper or nothing: a blank page has none.
-  inked(pageNumber) {
-    const canvas = container.querySelector<HTMLCanvasElement>(`canvas[data-page="${pageNumber}"]`)!
-    const probe = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!
-    probe.drawImage(canvas, 0, 0)
-    const { data } = probe.getImageData(0, 0, canvas.width, canvas.height)
-    let ink = 0
-    for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 0 && data[i] < 128) ink++
-    return ink / (data.length / 4)
+  page: () => currentPage,
+
+  // Zooms at the middle of the view and says how many old pictures stand in for pages being drawn again.
+  zoom(zoom) {
+    view!.setZoom(zoom)
+    return container.querySelectorAll('canvas:not([data-page])').length
+  },
+
+  scale: () => view!.scale,
+
+  stale: () => container.querySelectorAll('canvas:not([data-page])').length,
+
+  inked: (pageNumber) => ink(container.querySelector<HTMLCanvasElement>(`canvas[data-page="${pageNumber}"]`)!),
+
+  async thumbnail(pageNumber) {
+    const canvas = document.createElement('canvas')
+    const drawing = view!.thumbnail(pageNumber, canvas, 120)
+    // A second drawing into the same canvas is refused, so the first stays tracked.
+    const second = await view!.thumbnail(pageNumber, canvas, 120).then(() => 'drawn', String)
+    if (!second.includes('already being drawn')) throw new Error(`A second drawing into one canvas: ${second}`)
+    await drawing
+    return ink(canvas)
+  },
+
+  // With the renderer stalled, draws a thumbnail while the view's own pages wait: pdf.js gives up on the renderer
+  // after 5 s and would draw the thumbnail on the main thread. Says how that ended and how much ink it left.
+  async thumbnailFirst() {
+    failure = undefined
+    pdf = await openPdf(bytes)
+    const getPage = pdf.doc.getPage.bind(pdf.doc)
+    pdf.doc.getPage = () => new Promise(() => {}) // the view's pages never come
+    view = new PdfView(container, pdf, { onError: (error) => (failure = error.reason) })
+    pdf.doc.getPage = getPage
+    const canvas = document.createElement('canvas')
+    const drawn = await view.thumbnail(1, canvas, 120).then(
+      () => 'drawn',
+      (error: unknown) => String(error),
+    )
+    return `${drawn}, ${failure}, ink ${ink(canvas)}`
+  },
+
+  async openFile(data, password) {
+    try {
+      await (await openPdf(new Uint8Array(data), { password })).close()
+      return 'opened'
+    } catch (error) {
+      return error instanceof PdfError ? `PdfError: ${error.reason}` : String(error)
+    }
   },
 
   record() {
@@ -241,4 +292,15 @@ window.harness = {
     await pdf?.close()
     view = pdf = undefined
   },
+}
+
+// The share of a canvas that is ink, rather than paper or nothing: a blank page has none.
+function ink(canvas: HTMLCanvasElement) {
+  if (!canvas.width || !canvas.height) return 0
+  const probe = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!
+  probe.drawImage(canvas, 0, 0)
+  const { data } = probe.getImageData(0, 0, canvas.width, canvas.height)
+  let inked = 0
+  for (let i = 0; i < data.length; i += 4) if (data[i + 3] > 0 && data[i] < 128) inked++
+  return inked / (data.length / 4)
 }

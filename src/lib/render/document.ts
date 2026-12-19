@@ -1,13 +1,16 @@
 import {
   getDocument,
   GlobalWorkerOptions,
+  PasswordException,
+  PasswordResponses,
   PDFWorker,
   VerbosityLevel,
   type PDFDocumentProxy,
   type PDFPageProxy,
 } from 'pdfjs-dist'
-import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
-import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?url'
+// Bundled (not copied) so the build minifies them like the app and strips their console calls (D43).
+import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
+import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
 
 // Limits on untrusted input (§9, D25).
 const MAX_BYTES = 100 * 1024 * 1024
@@ -16,7 +19,14 @@ const OPEN_TIMEOUT_MS = 20_000
 
 /** Why a PDF can't be opened or shown. The UI chooses the words. */
 export class PdfError extends Error {
-  readonly reason: 'timeout' | 'too-large' | 'too-many-pages' | 'renderer-failed'
+  readonly reason:
+    | 'timeout'
+    | 'too-large'
+    | 'too-many-pages'
+    | 'renderer-failed'
+    | 'needs-password'
+    | 'wrong-password'
+    | 'broken'
 
   constructor(reason: PdfError['reason']) {
     super(`The PDF can't be shown: ${reason}`)
@@ -52,12 +62,25 @@ function workerScript(url: string): Promise<Blob> {
   return script
 }
 
+// pdf.js's errors can quote the file, so none leaves as it is: a password it needs is said so, and anything else it
+// fails on is a broken file. A worker that won't start fails before pdf.js reads anything, and keeps its error.
+function fileError(error: unknown) {
+  if (error instanceof PdfError) return error
+  if (error instanceof PasswordException) {
+    return new PdfError(error.code === PasswordResponses.INCORRECT_PASSWORD ? 'wrong-password' : 'needs-password')
+  }
+  return new PdfError('broken')
+}
+
 /**
  * Opens a PDF in two fresh workers: one parses it and one draws its pages, so a hostile file can't hold up
- * the page. Rejects with a PdfError when the file is too big or has too many pages, or when opening it
- * takes longer than `timeoutMs`, in which case both workers are stopped (D25).
+ * the page. Rejects with a PdfError when the file is too big, has too many pages, is broken or needs a password
+ * it wasn't given, or when opening it takes longer than `timeoutMs`; both workers are then stopped (D25).
  */
-export async function openPdf(bytes: Uint8Array, { timeoutMs = OPEN_TIMEOUT_MS } = {}): Promise<OpenPdf> {
+export async function openPdf(
+  bytes: Uint8Array,
+  { timeoutMs = OPEN_TIMEOUT_MS, password }: { timeoutMs?: number; password?: string } = {},
+): Promise<OpenPdf> {
   if (bytes.length > MAX_BYTES) throw new PdfError('too-large')
   const blobs = await Promise.all([workerScript(parserUrl), workerScript(rendererUrl)])
   // Whatever was started is ended on every way out, including a worker that fails to start.
@@ -82,6 +105,7 @@ export async function openPdf(bytes: Uint8Array, { timeoutMs = OPEN_TIMEOUT_MS }
     GlobalWorkerOptions.rendererPorts = [renderer]
     task = getDocument({
       data: bytes.slice(), // pdf.js takes ownership of what it is given
+      password, // held in memory only, by pdf.js and whoever asked (D32)
       worker,
       // Warnings can quote the file, and outside text stays out of logs.
       verbosity: VerbosityLevel.ERRORS,
@@ -126,7 +150,7 @@ export async function openPdf(bytes: Uint8Array, { timeoutMs = OPEN_TIMEOUT_MS }
     // A stuck parser never confirms, so pdf.js is told to stop and the workers are ended without waiting.
     task.destroy().catch(() => {})
     release()
-    throw error
+    throw fileError(error)
   } finally {
     clearTimeout(timer)
   }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  anchoredScrollTop,
+  anchoredScroll,
   canvasScale,
   layoutPages,
   MAX_CANVAS_PIXELS,
@@ -26,6 +26,20 @@ describe('layoutPages', () => {
     const { boxes } = layoutPages([letter, half, landscape], 628, 8)
     expect(boxes[1]).toMatchObject({ width: 306, height: 396, left: 161 })
     expect(boxes[2]).toMatchObject({ width: 612, height: (612 * 612) / 792, left: 8 })
+  })
+
+  it('stops fitting the width at the most it may scale, and centres the page', () => {
+    const { boxes, width } = layoutPages([letter], 1600, 8, 1, 96 / 72)
+    expect(boxes[0]).toMatchObject({ width: 816, height: 1056, left: 392 })
+    expect(width).toBe(1600)
+  })
+
+  it('zooms every page and widens the column past the view, the pages centred in it', () => {
+    const { boxes, width, height } = layoutPages([letter, { width: 306, height: 396 }], 628, 8, 2)
+    expect(boxes.map((box) => box.width)).toEqual([1224, 612])
+    expect(width).toBe(1240)
+    expect(boxes.map((box) => box.left)).toEqual([8, 314])
+    expect(height).toBe(8 + 1584 + 8 + 792 + 8)
   })
 })
 
@@ -57,19 +71,34 @@ describe('windowAround', () => {
   })
 })
 
-describe('anchoredScrollTop', () => {
+describe('anchoredScroll', () => {
   it('moves the view by what the pages above it grew', () => {
     const before = layoutPages([letter, letter, letter, letter], 628, 8)
     const after = layoutPages([letter, { width: 612, height: 1584 }, letter, letter], 628, 8)
     const top = before.boxes[2].top + 100
-    expect(anchoredScrollTop(before, after, top)).toBe(after.boxes[2].top + 100)
+    expect(anchoredScroll(before, after, { top, left: 0 })).toEqual({ top: after.boxes[2].top + 100, left: 0 })
   })
 
-  it('keeps the same point of the page when the zoom changes', () => {
+  it('keeps the same point of the page at the top when the width changes', () => {
     const before = layoutPages([letter, letter, letter], 628, 8)
     const after = layoutPages([letter, letter, letter], 314, 8)
     const top = before.boxes[1].top + before.boxes[1].height / 4
-    expect(anchoredScrollTop(before, after, top)).toBeCloseTo(after.boxes[1].top + after.boxes[1].height / 4)
+    expect(anchoredScroll(before, after, { top, left: 0 }).top).toBeCloseTo(after.boxes[1].top + after.boxes[1].height / 4)
+  })
+
+  it('keeps the point being zoomed at under the same point of the view', () => {
+    const before = layoutPages([letter, letter, letter], 628, 8)
+    const after = layoutPages([letter, letter, letter], 628, 8, 2)
+    const scroll = { top: 900, left: 0 }
+    const at = { top: 200, left: 300 }
+    const { boxes } = before
+    // The document point under `at`, as a fraction of page 2.
+    const y = (scroll.top + at.top - boxes[1].top) / boxes[1].height
+    const x = (scroll.left + at.left - boxes[1].left) / boxes[1].width
+    const moved = anchoredScroll(before, after, scroll, at)
+    const page = after.boxes[1]
+    expect(moved.top + at.top).toBeCloseTo(page.top + y * page.height)
+    expect(moved.left + at.left).toBeCloseTo(page.left + x * page.width)
   })
 })
 

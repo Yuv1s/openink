@@ -10,6 +10,7 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 | D2 | 2026-12-17 | Install Poppler (`pdfsig`) and `qpdf` with winget for local checks, and Acrobat Reader for the Acrobat check. | The Phase 0 spike must validate in both. |
 | D3 | 2026-12-17 | **One-click signing with the free certificate, no passphrase.** Anyone using this browser profile can sign with it; About says so. A passphrase is asked only to back the certificate up. An imported certificate needs its passphrase once per session. | Matches "nothing is required up front". Codex #2, #18. |
 | D37 | 2026-12-17 | Repository **`openink`** on GitHub, **public from day one** (answers O2). | Owner's choice. |
+| D46 | 2026-12-18 | **Storage stays in the browser on the device** (IndexedDB, D12), on GitHub Pages (D1). No folder in AppData and no desktop app. | Asked for PDFs in an AppData\\OpenInk folder; a web page can't write there unasked. Browser storage works on every browser and phone, offline, with no setup. Download and backup cover files outside the browser. |
 
 ## Made by Claude (technical; product behaviour unchanged unless noted)
 
