@@ -151,6 +151,12 @@ export class PdfView {
     this.#update()
   }
 
+  /** The size and turn of a page (0-based), drawn or not. Undefined until it is read. */
+  paperOf(index: number): Paper | undefined {
+    const page = this.#sizes[index]
+    return page?.read ? page : undefined
+  }
+
   /** How far the pages are zoomed from fitting the width, which is 1. */
   get zoom() {
     return this.#zoom

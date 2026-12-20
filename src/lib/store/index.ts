@@ -1,5 +1,6 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
-import type { Item, SignatureKind, Step } from '../edit/items'
+import type { Item, ProfileField, SignatureKind, Step } from '../edit/items'
+import type { DateFormat } from '../edit/text'
 
 // The local data model (§8, D11): sources are the files as they came, never changed; a document is what the
 // person sees and edits, built from them. Phase 3 adds the signed copy.
@@ -59,6 +60,8 @@ export interface SignatureRecord {
   id: string
   kind: SignatureKind
   source: 'draw' | 'type' | 'upload'
+  /** The one colour it is in. */
+  ink: string
   png: Blob
   /** The size it goes on a page at, in points. */
   width: number
@@ -71,9 +74,10 @@ export interface SignatureRecord {
 /** One just made, which may or may not be kept. */
 export type NewSignature = Omit<SignatureRecord, 'isDefault' | 'createdAt'>
 
-/** What the person said about themselves. It is there once they were asked, even if they said nothing. */
-export interface Profile {
-  name: string
+/** What the person said about themselves. `name` is there once they were asked for it, even if they said nothing. */
+export interface Profile extends Partial<Record<ProfileField, string>> {
+  /** The one last chosen, which the next date starts with. */
+  dateFormat?: DateFormat
 }
 
 interface Schema extends DBSchema {
@@ -318,8 +322,11 @@ export async function getProfile(): Promise<Profile | undefined> {
   return (await database()).get('profile', 'me')
 }
 
-export async function setProfile(profile: Profile): Promise<void> {
-  await (await database()).put('profile', profile, 'me')
+/** Changes what is given and leaves the rest as it is stored, which another tab may have changed. */
+export async function updateProfile(change: Profile): Promise<void> {
+  const tx = (await database()).transaction('profile', 'readwrite')
+  const profile = await tx.store.get('me')
+  await commit(tx, [() => tx.store.put({ ...profile, ...change }, 'me')])
 }
 
 /**

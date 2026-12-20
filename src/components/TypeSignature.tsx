@@ -25,7 +25,7 @@ async function write(kind: SignatureKind, text: string, family: string, ink: str
     width: size.actualBoundingBoxLeft + size.actualBoundingBoxRight + 2,
     height: size.actualBoundingBoxAscent + size.actualBoundingBoxDescent + 2,
   }
-  return makeSignature(kind, 'type', box, (context) => {
+  return makeSignature(kind, 'type', ink, box, (context) => {
     context.font = font
     context.fillStyle = ink
     context.fillText(text, 0, 0)

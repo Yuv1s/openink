@@ -353,6 +353,15 @@ const region = (page: Page) => page.getByRole('region', { name: 'Document' })
 const tool = (page: Page) => page.getByRole('button', { name: 'Signature', exact: true })
 const pad = (page: Page) => page.getByRole('dialog', { name: 'Add your signature' })
 const placed = (page: Page, number = 1) => page.getByRole('button', { name: `Signature, page ${number}` })
+const ink = (item: Locator) => item.locator('[data-ink]')
+/** The size of the picture an item's ink is cut from. */
+const pictureSize = (item: Locator) =>
+  ink(item).evaluate(async (element) => {
+    const image = new Image()
+    image.src = getComputedStyle(element).maskImage.slice(5, -2) // url("…")
+    await image.decode()
+    return [image.naturalWidth, image.naturalHeight]
+  })
 const undo = (page: Page) => page.getByRole('button', { name: 'Undo', exact: true })
 async function saved(page: Page) {
   await page.waitForTimeout(350) // the app goes on saying "Saved" for the first 300 ms of a save
@@ -393,7 +402,7 @@ async function drawSignature(page: Page) {
   await expect(region(page)).toBeFocused()
 }
 
-/** The middle of something, in the window, to the nearest half pixel. */
+/** The middle of something, in the window, to the nearest half pixel. An item is placed by the middle of its ink. */
 async function middle(target: Locator) {
   const { x, y, width, height } = (await target.boundingBox())!
   return [x + width / 2, y + height / 2].map((value) => Math.round(value * 2) / 2)
@@ -445,43 +454,42 @@ test('places a drawn signature, moves it, and undoes it all after a reload', asy
   await page.mouse.click(600, 400)
   const item = placed(page)
   await expect(item).toBeFocused()
-  expect(await middle(item)).toEqual(near([600, 400]))
+  expect(await middle(ink(item))).toEqual(near([600, 400]))
   // Cropped to the ink, drawn at print size, and no bigger than a paper form leaves room for.
-  const [picture] = await item.locator('img').evaluateAll((images) =>
-    (images as HTMLImageElement[]).map((image) => [image.naturalWidth, image.naturalHeight, image.width, image.height]),
-  )
-  expect(Math.max(picture[0], picture[1])).toBe(1600)
-  expect(picture[0] / picture[1]).toBeCloseTo(picture[2] / picture[3], 1)
-  expect(picture[2]).toBeLessThanOrEqual(214) // 160 points
-  expect(picture[3]).toBeLessThanOrEqual(75) // 56 points
+  const picture = await pictureSize(item)
+  const { width, height } = (await ink(item).boundingBox())!
+  expect(Math.max(...picture)).toBe(1600)
+  expect(picture[0] / picture[1]).toBeCloseTo(width / height, 1)
+  expect(width).toBeLessThanOrEqual(214) // 160 points
+  expect(height).toBeLessThanOrEqual(75) // 56 points
 
   await page.mouse.move(600, 400)
   await page.mouse.down()
-  await page.mouse.move(700, 480, { steps: 5 })
+  await page.mouse.move(700, 460, { steps: 5 })
   await page.mouse.up()
-  await expect.poll(() => middle(item)).toEqual(near([700, 480]))
+  await expect.poll(() => middle(ink(item))).toEqual(near([700, 460]))
   // It is at the bottom of the view here, and what it offers isn't cut off.
   await expect(page.getByRole('button', { name: 'Delete signature' })).toBeInViewport({ ratio: 1 })
   await page.keyboard.press('ArrowRight') // a point, 96/72 of a pixel
   await page.keyboard.press('Shift+ArrowDown')
-  const end = near([700 + 4 / 3, 480 + 40 / 3])
-  await expect.poll(() => middle(item)).toEqual(end)
+  const end = near([700 + 4 / 3, 460 + 40 / 3])
+  await expect.poll(() => middle(ink(item))).toEqual(end)
   await saved(page)
 
   await page.reload()
   await expect(item).toBeVisible()
-  expect(await middle(item)).toEqual(end)
+  expect(await middle(ink(item))).toEqual(end)
   await page.keyboard.press('Control+z')
   await page.keyboard.press('Control+z')
-  await expect.poll(() => middle(item)).toEqual(near([700, 480]))
+  await expect.poll(() => middle(ink(item))).toEqual(near([700, 460]))
   await undo(page).click()
-  await expect.poll(() => middle(item)).toEqual(near([600, 400]))
+  await expect.poll(() => middle(ink(item))).toEqual(near([600, 400]))
   await undo(page).click()
   await expect(item).toHaveCount(0)
   await expect(undo(page)).toHaveAttribute('aria-disabled', 'true')
   for (let times = 0; times < 3; times++) await page.keyboard.press('Control+Shift+z')
   await page.keyboard.press('Control+y')
-  await expect.poll(() => middle(item)).toEqual(end)
+  await expect.poll(() => middle(ink(item))).toEqual(end)
 
   // Deleted with the key and with the button, and the keys then scroll the document again.
   await item.focus()
@@ -511,7 +519,7 @@ test('places a signature with the keyboard, and Escape stops', async ({ page }) 
   await expect(region(page)).toBeFocused()
   await page.keyboard.press('Enter')
   await expect(placed(page)).toBeFocused()
-  expect(await middle(placed(page))).toEqual(near(await middle(region(page))))
+  expect(await middle(ink(placed(page)))).toEqual(near(await middle(region(page))))
 
   const remove = page.getByRole('button', { name: 'Delete signature' })
   await expect(remove).toBeVisible()
@@ -532,12 +540,12 @@ test('drags a signature to the next page, and lets it go off no page', async ({ 
   await page.mouse.move(600, second.y + 100, { steps: 5 })
   await page.mouse.up()
   await expect(placed(page, 2)).toBeFocused()
-  expect(await middle(placed(page, 2))).toEqual(near([600, second.y + 100]))
+  expect(await middle(ink(placed(page, 2)))).toEqual(near([600, second.y + 100]))
 
   await page.mouse.down()
   await page.mouse.move(5, second.y + 100, { steps: 5 }) // beside the page
   await page.mouse.up()
-  await expect.poll(async () => (await placed(page, 2).locator('img').boundingBox())!.x).toBeCloseTo(second.x, 0)
+  await expect.poll(async () => (await ink(placed(page, 2)).boundingBox())!.x).toBeCloseTo(second.x, 0)
 })
 
 test('a signature reads upright on a page that is turned', async ({ page }) => {
@@ -546,8 +554,8 @@ test('a signature reads upright on a page that is turned', async ({ page }) => {
   await open(page, 'Turned', Buffer.from(await doc.save()))
   await drawSignature(page)
   await page.mouse.click(500, 300)
-  expect(await middle(placed(page))).toEqual(near([500, 300]))
-  const { width, height } = (await placed(page).locator('img').boundingBox())!
+  expect(await middle(ink(placed(page)))).toEqual(near([500, 300]))
+  const { width, height } = (await ink(placed(page)).boundingBox())!
   expect(width).toBeGreaterThan(height)
   await saved(page)
 
@@ -564,7 +572,7 @@ test('a signature reads upright on a page that is turned', async ({ page }) => {
 test('the pad takes back a stroke, clears, and keeps the whole drawing in a smaller window', async ({ page }) => {
   await open(page, 'Pad', await pdf(1))
   const use = pad(page).getByRole('button', { name: 'Use signature' })
-  const ink = () =>
+  const drawn = () =>
     pad(page)
       .getByRole('img', { name: 'Signature pad' })
       .evaluate((canvas: HTMLCanvasElement) => {
@@ -577,22 +585,24 @@ test('the pad takes back a stroke, clears, and keeps the whole drawing in a smal
       })
 
   await drawStrokes(page)
-  expect(await ink()).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
+  expect(await drawn()).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
   // Looking at another tab loses nothing, and its undo is its own.
   await pad(page).getByRole('tab', { name: 'Type' }).click()
   await pad(page).getByLabel('Your name').fill('Zoe')
   await page.keyboard.press('Control+z')
   await pad(page).getByRole('tab', { name: 'Draw' }).click()
-  await expect.poll(ink).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
+  await expect.poll(drawn).toEqual([expect.closeTo(0.2, 1), expect.closeTo(0.8, 1)])
   await page.setViewportSize({ width: 375, height: 600 })
-  await expect.poll(async () => (await ink())[1]).toBeLessThan(1)
-  await expect.poll(async () => (await ink())[1]).toBeGreaterThan(0.9) // it only just fits, and all of it is there
+  await expect.poll(async () => (await drawn())[1]).toBeLessThan(1)
+  await expect.poll(async () => (await drawn())[1]).toBeGreaterThan(0.9) // it only just fits, and all of it is there
+  // Back in the wide pad, once that has stopped growing, it is as small as it was made: 335 of 536 pixels.
   await page.setViewportSize({ width: 1280, height: 720 })
+  await expect.poll(async () => (await drawn())[1]).toBeCloseTo(0.62, 1)
 
   await page.keyboard.press('Control+z')
-  await expect.poll(async () => (await ink())[1]).toBeLessThan(0.4)
+  await expect.poll(async () => (await drawn())[1]).toBeCloseTo(0.43, 1) // the first stroke alone
   await pad(page).getByRole('button', { name: 'Clear' }).click()
-  expect(await ink()).toEqual([])
+  expect(await drawn()).toEqual([])
   await expect(use).toHaveAttribute('aria-disabled', 'true')
   await expect(pad(page).getByText('Sign here')).toBeVisible()
   await pad(page).getByRole('button', { name: 'Cancel' }).click()
@@ -619,7 +629,7 @@ test('a second tab reads the document, and edits it once the first is closed', a
   await page.close()
   await expect(notice).toHaveCount(0)
   await expect(tool(other)).toBeEnabled()
-  expect(await middle(placed(other))).toEqual(near([600, 400 + 40 / 3]))
+  expect(await middle(ink(placed(other)))).toEqual(near([600, 400 + 40 / 3]))
 })
 
 /** Has every write fail for want of room while `window.full` is there. */
@@ -728,10 +738,7 @@ test('asks for a name once, writes it and its initials, and places the default f
   await expect(region(page)).toBeFocused()
   await page.mouse.click(600, 300)
   await expect(placed(page)).toBeFocused()
-  const size = await placed(page)
-    .locator('img')
-    .evaluate((image: HTMLImageElement) => [image.naturalWidth, image.naturalHeight])
-  expect(Math.max(...size)).toBe(1600)
+  expect(Math.max(...(await pictureSize(placed(page))))).toBe(1600)
 
   // From here on the tool places it at once.
   await tool(page).click()
@@ -1002,6 +1009,287 @@ test('saved signatures: choosing another, the default, deleting, and no more tha
   await expect(placed(page)).toHaveCount(2)
 })
 
+// Changing what was placed: its size, how it looks and what it says.
+
+const properties = (page: Page) => page.getByRole('complementary', { name: 'Properties' })
+const named = (page: Page, label: string) => page.getByRole('button', { name: label, exact: true })
+const chooseTool = (page: Page, name: string) => page.getByRole('group', { name: 'Tools' }).getByRole('button', { name, exact: true }).click()
+const boxOf = async (target: Locator) => (await target.boundingBox())!
+const nearBox = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
+  x: expect.closeTo(x, 0),
+  y: expect.closeTo(y, 0),
+  width: expect.closeTo(width, 0),
+  height: expect.closeTo(height, 0),
+})
+
+/** Takes hold of a corner of the chosen item and drags it, without letting go. */
+async function pull(page: Page, corner: string, by: [x: number, y: number]) {
+  const handle = page.locator(`[data-corner="${corner}"]`)
+  await handle.hover()
+  const [x, y] = await middle(handle)
+  await page.mouse.down()
+  await page.mouse.move(x + by[0], y + by[1], { steps: 5 })
+}
+
+test('a corner resizes a signature: in shape, freely with Shift, and never off the page', async ({ page }) => {
+  await open(page, 'Resize', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(500, 300)
+  const shown = ink(placed(page))
+  const first = await boxOf(shown)
+  const shape = first.height / first.width
+
+  // Along its diagonal, with the opposite corner held.
+  await pull(page, 'bottom-right', [80, 80 * shape])
+  await page.mouse.up()
+  const larger = { ...first, width: first.width + 80, height: first.height + 80 * shape }
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(larger))
+  await expect(placed(page)).toBeFocused()
+
+  // Escape lets go of it as it was.
+  await pull(page, 'top-left', [40, 40])
+  await expect.poll(async () => (await boxOf(shown)).x).toBeGreaterThan(larger.x + 10)
+  await page.keyboard.press('Escape')
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(larger))
+  await page.mouse.up()
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(larger))
+
+  await page.keyboard.down('Shift')
+  await pull(page, 'bottom-left', [0, 40])
+  await page.mouse.up()
+  await page.keyboard.up('Shift')
+  const stretched = { ...larger, height: larger.height + 40 }
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(stretched))
+
+  // As far as the page goes, whichever side it reaches first.
+  const sheet = await boxOf(pageOne(page))
+  await pull(page, 'top-left', [-350, -225])
+  await page.mouse.up()
+  await expect.poll(async () => (await boxOf(shown)).width).toBeGreaterThan(stretched.width + 20)
+  const most = await boxOf(shown)
+  expect(Math.min(most.x - sheet.x, most.y - sheet.y)).toBeCloseTo(0, 0)
+  expect(most.height / most.width).toBeCloseTo(stretched.height / stretched.width, 2)
+  expect([most.x + most.width, most.y + most.height]).toEqual(near([stretched.x + stretched.width, stretched.y + stretched.height]))
+
+  await saved(page)
+  await page.reload()
+  await expect(placed(page)).toBeVisible()
+  expect(await boxOf(shown)).toEqual(nearBox(most))
+  await undo(page).click()
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(stretched))
+  await undo(page).click()
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(larger))
+  await undo(page).click() // one for each drag, and none for the one that was let go
+  await expect.poll(() => boxOf(shown)).toEqual(nearBox(first))
+})
+
+test('Smaller and Larger resize with the keyboard, until they say they can do no more', async ({ page }) => {
+  await open(page, 'Sizes', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(556, 400)
+  const shown = ink(placed(page))
+  const first = await boxOf(shown)
+  await named(page, 'Larger').focus()
+  await page.keyboard.press('Enter')
+  await expect.poll(async () => (await boxOf(shown)).width).toBeCloseTo(first.width * 1.1, 0)
+  expect(await middle(shown)).toEqual(near([556, 400]))
+
+  const pressUntilDone = async (name: string) => {
+    const button = named(page, name)
+    await button.focus()
+    for (let times = 0; times < 60 && (await button.getAttribute('aria-disabled')) !== 'true'; times++) await page.keyboard.press('Enter')
+    await expect(button).toHaveAttribute('aria-disabled', 'true')
+    await expect(button).toBeFocused()
+    const end = await boxOf(shown)
+    await page.keyboard.press('Enter')
+    expect(await boxOf(shown)).toEqual(end)
+    return end
+  }
+  const least = await pressUntilDone('Smaller')
+  expect(Math.min(least.width, least.height)).toBeCloseTo(8 * (96 / 72), 0)
+  const most = await pressUntilDone('Larger')
+  const sheet = await boxOf(pageOne(page))
+  expect(Math.min(sheet.width - most.width, sheet.height - most.height)).toBeLessThan(17) // the page's width, or its height less the line's
+  expect(most.x).toBeGreaterThanOrEqual(sheet.x - 0.5)
+  expect(most.y).toBeGreaterThanOrEqual(sheet.y - 0.5)
+})
+
+test('properties change the ink and the line under a signature, which stays on the page', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Looks', await pdf(1))
+  const panel = properties(page)
+  await expect(panel).toHaveText('Choose something you placed to change how it looks.')
+  await drawSignature(page)
+  await region(page).evaluate((element) => (element.scrollTop = element.scrollHeight))
+  const sheet = await boxOf(pageOne(page))
+  await page.mouse.click(500, sheet.y + sheet.height - 5)
+  const line = placed(page).locator('[data-id-line]')
+  await expect(line).toHaveText('Signed · 7 Sep 2026 · ID ••••-••••')
+  const under = await boxOf(line)
+  expect(under.y + under.height).toBeCloseTo(sheet.y + sheet.height, 0)
+  const above = await boxOf(ink(placed(page)))
+  expect(above.y + above.height).toBeCloseTo(under.y, 0)
+
+  const color = () => ink(placed(page)).evaluate((element) => getComputedStyle(element).color)
+  expect(await color()).toBe('rgb(22, 24, 29)')
+  await panel.getByRole('radio', { name: 'Black' }).focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(color).toBe('rgb(31, 61, 153)')
+  await panel.getByRole('checkbox', { name: 'Name, date and ID under it' }).uncheck()
+  await expect(line).toHaveCount(0)
+  await saved(page)
+
+  await page.reload()
+  await expect(placed(page)).toBeVisible()
+  expect(await color()).toBe('rgb(31, 61, 153)')
+  await expect(line).toHaveCount(0)
+  await undo(page).click()
+  await expect(line).toHaveCount(1)
+  await undo(page).click()
+  await expect.poll(color).toBe('rgb(22, 24, 29)')
+})
+
+test('a date is written the way the last one was, and keeps its own day', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Dates', await pdf(1))
+  await chooseTool(page, 'Date')
+  await expect(page.getByText('Click where the date goes')).toBeVisible()
+  await page.mouse.click(500, 300)
+  await expect(named(page, 'Date, page 1: 7 Sep 2026')).toBeFocused()
+  const before = await boxOf(named(page, 'Date, page 1: 7 Sep 2026'))
+  await properties(page).getByLabel('Format').selectOption('MMMM d, yyyy')
+  const long = named(page, 'Date, page 1: September 7, 2026')
+  await expect(long).toBeVisible()
+  expect((await boxOf(long)).width).toBeGreaterThan(before.width + 20) // it makes room for what it says
+  await saved(page)
+
+  // Its day is the one it is placed on, even when its tool was chosen before midnight.
+  await page.clock.setFixedTime(new Date(2026, 8, 8, 23, 59))
+  await page.reload()
+  await expect(long).toBeVisible()
+  await chooseTool(page, 'Date')
+  await expect(page.getByText('Click where the date goes')).toBeVisible()
+  await page.clock.setFixedTime(new Date(2026, 8, 9, 0, 1))
+  await page.mouse.click(500, 400)
+  await expect(named(page, 'Date, page 1: September 9, 2026')).toBeFocused()
+})
+
+test('of two tools chosen at once, the last is the one placed', async ({ page }) => {
+  await open(page, 'Quick', await pdf(1))
+  await drawSignature(page)
+  await page.keyboard.press('Escape')
+  await page.getByRole('group', { name: 'Tools' }).evaluate((tools) => {
+    const press = (name: string) => [...tools.querySelectorAll('button')].find((button) => button.textContent === name)!.click()
+    press('Signature') // which has more to read
+    press('Date')
+  })
+  await expect(page.getByText('Click where the date goes')).toBeVisible()
+  await savedSignatures(page) // by then the signatures have been read too
+  await expect(page.getByText('Click where the date goes')).toBeVisible()
+  await expect(page.getByText('Click where your signature goes')).toHaveCount(0)
+})
+
+test('an answer there was no room to keep is used all the same, and kept with the next one', async ({ page }) => {
+  await canFillUp(page)
+  await open(page, 'No room', await pdf(1))
+  const answer = page.getByRole('dialog', { name: "What's your email?" }).getByLabel('Email')
+  const hint = page.getByText('Click where your email goes')
+  await chooseTool(page, 'Email')
+  await answer.fill('old@example.com')
+  await page.keyboard.press('Enter')
+  await expect(region(page)).toBeFocused()
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await page.getByRole('button', { name: 'Change' }).click()
+  await answer.fill('new@example.com')
+  await page.keyboard.press('Enter')
+  await expect(region(page)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(hint).toHaveCount(0)
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+
+  await chooseTool(page, 'Email')
+  await expect(hint).toBeVisible()
+  await page.mouse.click(500, 300)
+  await expect(named(page, 'Email, page 1: new@example.com')).toBeFocused()
+  await chooseTool(page, 'Company')
+  await page.getByLabel('Company', { exact: true }).last().fill('Ink & Co')
+  await page.keyboard.press('Enter')
+  await expect(region(page)).toBeFocused()
+  await page.reload()
+  await expect(tool(page)).toBeEnabled()
+  await chooseTool(page, 'Email')
+  await expect(hint).toBeVisible()
+  await page.mouse.click(500, 400)
+  await expect(named(page, 'Email, page 1: new@example.com')).toHaveCount(2)
+})
+
+test('an email is asked for once, and Change asks again', async ({ page }) => {
+  await open(page, 'Details', await pdf(1))
+  const asked = page.getByRole('dialog', { name: "What's your email?" })
+  const answer = asked.getByLabel('Email')
+  await chooseTool(page, 'Email')
+  await answer.fill('zoe@example.com')
+  await page.keyboard.press('Enter')
+  await expect(asked).toBeHidden()
+  await expect(region(page)).toBeFocused()
+  await page.mouse.click(500, 300)
+  await expect(named(page, 'Email, page 1: zoe@example.com')).toBeFocused()
+
+  await page.reload()
+  await expect(tool(page)).toBeEnabled()
+  await chooseTool(page, 'Email')
+  await page.getByRole('button', { name: 'Change' }).click()
+  await expect(answer).toHaveValue('zoe@example.com')
+  await answer.fill('ink@example.com')
+  await asked.getByRole('button', { name: 'Continue' }).click()
+  await expect(asked).toBeHidden()
+  await page.mouse.click(500, 400)
+  await expect(named(page, 'Email, page 1: ink@example.com')).toBeFocused()
+  await expect(named(page, 'Email, page 1: zoe@example.com')).toBeVisible() // what is placed already stays as it is
+
+  // Nothing is placed until there is an answer.
+  const company = page.getByRole('dialog', { name: "What's your company called?" })
+  await chooseTool(page, 'Company')
+  await company.getByLabel('Company').fill('  ')
+  await page.keyboard.press('Enter')
+  await expect(company).toBeVisible()
+  await company.getByRole('button', { name: 'Cancel' }).click()
+  await expect(company).toBeHidden()
+  await expect(page.getByRole('button', { name: 'Company', exact: true })).toBeFocused()
+  await expect(page.getByText('Click where your company goes')).toHaveCount(0)
+})
+
+test('what a field says is typed in its properties, as one step to undo, and is never blank', async ({ page }) => {
+  await open(page, 'Typing', await pdf(1))
+  await chooseTool(page, 'Title')
+  await page.getByLabel('Job title', { exact: true }).fill('Baker')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.mouse.click(500, 300)
+  await expect(named(page, 'Title, page 1: Baker')).toBeFocused()
+
+  const text = properties(page).getByLabel('Text')
+  await text.press('End')
+  await text.pressSequentially(' and cook')
+  await expect(named(page, 'Title, page 1: Baker and cook')).toBeVisible()
+  await text.fill(' ')
+  await expect(text).toHaveValue(' ')
+  await expect(named(page, 'Title, page 1: Baker and cook')).toBeVisible()
+  await text.blur()
+  await expect(text).toHaveValue('Baker and cook')
+  await saved(page)
+  await text.focus()
+  await page.keyboard.press('Control+z')
+  await expect(named(page, 'Title, page 1: Baker')).toBeVisible()
+  await expect(text).toHaveValue('Baker')
+
+  // The next one says what the profile does.
+  await chooseTool(page, 'Title')
+  await expect(page.getByText('Click where your title goes')).toBeVisible()
+  await page.mouse.click(500, 400)
+  await expect(named(page, 'Title, page 1: Baker')).toHaveCount(2)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 
@@ -1030,10 +1318,10 @@ test.describe('on a phone', () => {
     await expect(page.getByText('Tap where your signature goes.')).toBeVisible()
     await page.touchscreen.tap(180, 300)
     const item = placed(page)
-    expect(await middle(item)).toEqual(near([180, 300]))
+    expect(await middle(ink(item))).toEqual(near([180, 300]))
 
     await swipe([180, 300], [220, 380]) // it was chosen as it was placed
-    await expect.poll(() => middle(item)).toEqual(near([220, 380]))
+    await expect.poll(() => middle(ink(item))).toEqual(near([220, 380]))
 
     await page.touchscreen.tap(60, 200) // the page: nothing is chosen
     await expect(page.getByRole('button', { name: 'Delete signature' })).toHaveCount(0)
@@ -1046,5 +1334,62 @@ test.describe('on a phone', () => {
     await item.tap()
     await page.getByRole('button', { name: 'Delete signature' }).tap()
     await expect(item).toHaveCount(0)
+  })
+
+  test('properties are a sheet that leaves the item in view, and closing it goes back to the item', async ({ page }) => {
+    await open(page, 'Sheet', await pdf(1))
+    const tools = page.getByRole('group', { name: 'Tools' })
+    await tools.getByRole('button', { name: 'More' }).tap()
+    await tools.getByRole('button', { name: 'Name' }).tap()
+    await page.getByLabel('Full name').fill('Zoe Ink')
+    await page.getByRole('button', { name: 'Continue' }).tap()
+    await expect(page.getByRole('dialog')).toBeHidden() // a tap is lost on it until it has gone
+    await expect(page.getByText('Tap where your name goes.')).toBeVisible()
+    await page.touchscreen.tap(180, 400) // where the sheet will be
+    const item = named(page, 'Name, page 1: Zoe Ink')
+    await expect(item).toBeFocused()
+
+    const sheet = properties(page)
+    await expect(sheet).toBeHidden()
+    for (const close of [() => page.keyboard.press('Escape'), () => sheet.getByRole('button', { name: 'Close' }).tap()]) {
+      await named(page, 'Properties').tap()
+      await expect(sheet).toBeFocused()
+      await expect(tools).toBeHidden()
+      await expect(item).toBeInViewport({ ratio: 1 })
+      await close()
+      await expect(sheet).toBeHidden()
+      await expect(item).toBeFocused()
+      await expect(tools).toBeVisible()
+    }
+
+    await named(page, 'Properties').tap()
+    await sheet.getByRole('button', { name: 'Delete' }).tap()
+    await expect(item).toHaveCount(0)
+    await expect(sheet).toBeHidden()
+    await expect(region(page)).toBeFocused()
+  })
+
+  test('properties stay open while their item is scrolled far away, and closing them brings back the tools', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+    await open(page, 'Far', await pdf(12))
+    const tools = page.getByRole('group', { name: 'Tools' })
+    await tools.getByRole('button', { name: 'Date' }).tap()
+    await expect(page.getByText('Tap where the date goes.')).toBeVisible()
+    await page.touchscreen.tap(180, 300)
+    await expect(named(page, 'Date, page 1: 7 Sep 2026')).toBeFocused()
+    await named(page, 'Properties').tap()
+    const sheet = properties(page)
+    await expect(sheet).toBeFocused()
+
+    await region(page).evaluate((element) => (element.scrollTop = element.scrollHeight))
+    await expect(named(page, 'Date, page 1: 7 Sep 2026')).toHaveCount(0) // its page isn't drawn any more
+    await expect(sheet).toBeVisible()
+    await sheet.getByLabel('Format').selectOption('yyyy-MM-dd')
+    await sheet.getByRole('button', { name: 'Close' }).tap()
+    await expect(sheet).toBeHidden()
+    await expect(tools).toBeVisible()
+    await expect(region(page)).toBeFocused()
+    await region(page).evaluate((element) => (element.scrollTop = 0))
+    await expect(named(page, 'Date, page 1: 2026-09-07')).toBeVisible()
   })
 })

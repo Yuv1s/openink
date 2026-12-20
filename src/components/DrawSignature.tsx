@@ -58,7 +58,7 @@ export function DrawSignature({ kind, ink, onInk, finish }: MakerProps) {
   const make = async () => {
     const box = inkBox(canvas.current!)
     if (!box) throw new Error('There is no ink')
-    return makeSignature(kind, 'draw', box, (context) => {
+    return makeSignature(kind, 'draw', ink, box, (context) => {
       const pen = new SignaturePad(context.canvas)
       pen.off()
       pen.fromData(pad.current!.toData())

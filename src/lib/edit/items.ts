@@ -1,16 +1,38 @@
 import type { Rect, Rotation } from './geometry'
+import type { DateFormat } from './text'
 
 /** What the signature picker makes (S3). */
 export type SignatureKind = 'signature' | 'initials'
 
-/** Something placed on a page. Its rectangle is in the unrotated page's points, whatever way the page is shown (D10). */
-export interface Item extends Rect {
-  id: string
-  type: SignatureKind
+/** What a person fills in about themselves, once. */
+export type ProfileField = 'name' | 'email' | 'company' | 'title'
+
+/** What an item is and what it shows. `ink` is its colour. */
+export type Content =
+  | { type: SignatureKind; props: { pictureId: string; ink: string; /** signatures only */ idLine?: boolean } }
+  | { type: 'date'; props: { /** yyyy-MM-dd */ day: string; format: DateFormat; ink: string } }
+  | { type: ProfileField; props: { text: string; ink: string } }
+
+export type ItemType = Content['type']
+
+/** Where an item is. Its rectangle is in the unrotated page's points, whatever way the page is shown (D10). */
+export interface Place extends Rect {
   pageId: string
   /** How far what it shows is turned, clockwise, on the unrotated page. */
   rotation: Rotation
-  props: { pictureId: string }
+}
+
+/** Something placed on a page. */
+export type Item = Place & Content & { id: string }
+
+export const NAMES: Record<ItemType, string> = {
+  signature: 'Signature',
+  initials: 'Initials',
+  date: 'Date',
+  name: 'Name',
+  email: 'Email',
+  company: 'Company',
+  title: 'Title',
 }
 
 /** One item added (no `before`), removed (no `after`) or changed, at its place in the items, which is also their order. */

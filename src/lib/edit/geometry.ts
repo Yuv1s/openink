@@ -48,11 +48,61 @@ export const upright = (rect: Rect, paper: Paper) => ({ ...fromShown(rect, paper
 
 const clamp = (value: number, most: number) => Math.min(Math.max(value, 0), most)
 
-/** The rectangle moved, and shrunk if it must be, to lie wholly on the page as shown. */
-export function keepOn({ width, height }: Size, { x, y, w, h }: Rect): Rect {
-  const fit = Math.min(1, width / w, height / h)
+// How far down a page something may reach that needs `below` points under it. A page too low for both keeps half.
+const floor = ({ height }: Size, below: number) => Math.max(height - below, height / 2)
+
+/** The rectangle moved, and shrunk if it must be, to lie wholly on the page as shown, with `below` points left under it. */
+export function keepOn(page: Size, { x, y, w, h }: Rect, below = 0): Rect {
+  const bottom = floor(page, below)
+  const fit = Math.min(1, page.width / w, bottom / h)
   const [fitW, fitH] = [w * fit, h * fit]
-  return { x: clamp(x, width - fitW), y: clamp(y, height - fitH), w: fitW, h: fitH }
+  return { x: clamp(x, page.width - fitW), y: clamp(y, bottom - fitH), w: fitW, h: fitH }
+}
+
+/** The shortest a side can be made, in points: less is hard to see, and to take hold of again. */
+export const LEAST = 8
+
+/** Which corner: left or right, top or bottom. */
+export type Corner = readonly [x: -1 | 1, y: -1 | 1]
+
+/**
+ * The rectangle with a corner dragged `by` points and the opposite one held, within the page as shown. It keeps its
+ * shape unless it is `free`, and leaves `below` points under it.
+ */
+export function resize(page: Size, rect: Rect, [right, down]: Corner, by: { x: number; y: number }, { free = false, below = 0 } = {}): Rect {
+  const { x, y, w, h } = rect
+  const most = { w: right > 0 ? page.width - x : x + w, h: down > 0 ? floor(page, below) - y : y + h }
+  const wanted = { w: w + right * by.x, h: h + down * by.y }
+  const within = (value: number, least: number, most: number) => Math.max(Math.min(value, most), least)
+  // Along its diagonal, so it follows the pointer whichever way that goes.
+  const scale = within(
+    (wanted.w * w + wanted.h * h) / (w * w + h * h),
+    Math.min(1, LEAST / Math.min(w, h)),
+    Math.min(most.w / w, most.h / h),
+  )
+  const to = free
+    ? { w: within(wanted.w, Math.min(w, LEAST), most.w), h: within(wanted.h, Math.min(h, LEAST), most.h) }
+    : { w: w * scale, h: h * scale }
+  return { x: right > 0 ? x : x + w - to.w, y: down > 0 ? y : y + h - to.h, ...to }
+}
+
+/** The rectangle made larger or smaller about its middle, and kept on the page as shown. */
+export function scaled(page: Size, { x, y, w, h }: Rect, by: number, below = 0): Rect {
+  const scale = Math.max(by, Math.min(1, LEAST / Math.min(w, h)))
+  const to = { x: x - (w * (scale - 1)) / 2, y: y - (h * (scale - 1)) / 2, w: w * scale, h: h * scale }
+  return keepOn(page, to, below)
+}
+
+/** Where a line of text goes that hangs under a rectangle: from its left, or as far left as the page makes it. */
+export function lineUnder({ x, y, h }: Rect, width: number, height: number, page: Size): Rect {
+  const w = Math.min(width, page.width)
+  return { x: clamp(x, page.width - w), y: y + h, w, h: height }
+}
+
+/** The smallest rectangle round both. */
+export function around(a: Rect, b: Rect): Rect {
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)]
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
 }
 
 /** A rectangle of a page as shown, in the column's CSS pixels. */
@@ -63,9 +113,9 @@ export function toColumn({ x, y, w, h }: Rect, { box, width }: ShownPage): Box {
 
 /**
  * Where something `size` points big goes when its middle is let go at `middle` in the column: the page it is on, or
- * the nearest one, and its place on that page as shown.
+ * the nearest one, and its place on that page as shown, with `below` points left under it.
  */
-export function dropAt(pages: readonly ShownPage[], middle: Point, size: Size): { page: ShownPage; rect: Rect } {
+export function dropAt(pages: readonly ShownPage[], middle: Point, size: Size, below = 0): { page: ShownPage; rect: Rect } {
   const distance = ({ box }: ShownPage) => Math.max(box.top - middle.top, middle.top - box.top - box.height)
   const page = pages.reduce((nearest, page) => (distance(page) < distance(nearest) ? page : nearest))
   const scale = page.box.width / page.width
@@ -75,5 +125,5 @@ export function dropAt(pages: readonly ShownPage[], middle: Point, size: Size): 
     w: size.width,
     h: size.height,
   }
-  return { page, rect: keepOn(page, rect) }
+  return { page, rect: keepOn(page, rect, below) }
 }

@@ -1,7 +1,7 @@
 import { createStore } from 'zustand/vanilla'
-import { beforeClosing, getEdit, saveEdit, StoreError, type NewSignature, type PictureRecord } from '../store'
-import type { Rect } from './geometry'
-import { applyStep, invertStep, MOST_STEPS, type Item, type Step } from './items'
+import { beforeClosing, getEdit, saveEdit, StoreError, type PictureRecord } from '../store'
+import { applyStep, invertStep, MOST_STEPS, type Content, type Item, type Place, type Step } from './items'
+import type { DateFormat } from './text'
 
 export interface Editing {
   /** 'elsewhere' while another tab edits the document, 'stopped' once nothing more can be saved from this page. */
@@ -18,8 +18,8 @@ export interface Editing {
   problem?: unknown
 }
 
-/** Where an item is. */
-export type Place = Rect & Pick<Item, 'pageId' | 'rotation'>
+/** What can change about an item. Only what it already has of `props`. */
+export type Change = Partial<Place> & { props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat } }
 
 export type Editor = ReturnType<typeof startEditor>
 
@@ -182,26 +182,28 @@ function startEditor(documentId: string) {
 
     select: (selected?: string) => setState({ selected }),
 
-    /** Adds a signature or initials to a page, and selects it. */
-    place(place: Place, { id, png, kind }: Pick<NewSignature, 'id' | 'png' | 'kind'>) {
+    /** Adds something to a page, and selects it. `png` is the picture it shows, if it shows one. */
+    place(place: Place, content: Content, png?: Blob) {
       const { mode, items, pictures } = getState()
       if (mode !== 'edit') return
-      if (!pictures.has(id)) {
+      if (png && 'pictureId' in content.props && !pictures.has(content.props.pictureId)) {
+        const id = content.props.pictureId
         newPictures.push({ id, png, documentId })
         setState({ pictures: new Map(pictures).set(id, URL.createObjectURL(png)) })
       }
-      const after: Item = { ...place, id: crypto.randomUUID(), type: kind, props: { pictureId: id } }
+      const after: Item = { ...place, ...content, id: crypto.randomUUID() }
       commit([{ at: items.length, after }], after.id)
     },
 
-    /** Moves an item. While a key is `held`, its moves are one step to undo. */
-    move(id: string, place: Place, held = false) {
+    /** Changes an item. While it is `held`, as a key is or a text being typed, its changes are one step to undo. */
+    change(id: string, { props, ...place }: Change, held = false) {
       const found = find(id)
       if (!found) return
-      const { items, undo } = getState()
+      const { items, undo, redo } = getState()
       const last = undo.at(-1)
-      const after = { ...found.before, ...place }
-      if (held && last?.length === 1 && last[0].before && last[0].after === found.before) {
+      const after = { ...found.before, ...place, props: { ...found.before.props, ...props } } as Item
+      // With something to redo, the last step is one that undo came back to, and not part of this.
+      if (held && !redo.length && last?.length === 1 && last[0].before && last[0].after === found.before) {
         const step = [{ ...last[0], after }]
         changed({ items: applyStep(items, [{ ...found, after }]), undo: [...undo.slice(0, -1), step], redo: [] })
       } else commit([{ ...found, after }], id)

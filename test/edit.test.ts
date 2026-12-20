@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { dropAt, fromShown, keepOn, toColumn, toShown, turn, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
+import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
 import { applyStep, invertStep, type Item, type Step } from '../src/lib/edit/items'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
@@ -38,6 +38,84 @@ describe('keeping an item on its page', () => {
   it('shrinks it to a page it is too big for, in proportion', () => {
     expect(keepOn({ width: 50, height: 800 }, rect)).toEqual({ x: 0, y: 20, w: 50, h: 20 })
   })
+
+  it('leaves room for what hangs under it', () => {
+    expect(keepOn(page, { ...rect, y: 790 }, 12)).toEqual({ ...rect, y: 748 })
+    expect(keepOn(page, { ...rect, y: 748 }, 12)).toEqual({ ...rect, y: 748 })
+    // A page lower than that room still shows something.
+    const tiny = keepOn({ width: 600, height: 10 }, rect, 12)
+    expect(tiny.h).toBeGreaterThan(0)
+    expect(tiny.y + tiny.h).toBeLessThanOrEqual(10)
+  })
+})
+
+describe('resizing by a corner', () => {
+  const page = { width: 600, height: 800 }
+  const from = { x: 200, y: 300, w: 100, h: 40 }
+  const opposite = ([x, y]: Corner, r: typeof from) => [x > 0 ? r.x : r.x + r.w, y > 0 ? r.y : r.y + r.h]
+  const CORNERS: Corner[] = [[-1, -1], [1, -1], [-1, 1], [1, 1]]
+
+  it('holds the opposite corner, and the shape', () => {
+    for (const corner of CORNERS) {
+      const to = resize(page, from, corner, { x: 50 * corner[0], y: 20 * corner[1] })
+      expect([to.w, to.h].map((side) => Math.round(side * 1000) / 1000)).toEqual([150, 60])
+      expect(opposite(corner, to)).toEqual(opposite(corner, from))
+      // Along one side only, it still keeps its shape.
+      const wider = resize(page, from, corner, { x: 50 * corner[0], y: 0 })
+      expect(wider.w / wider.h).toBeCloseTo(2.5)
+      expect(wider.w).toBeGreaterThan(100)
+    }
+  })
+
+  it('takes any shape when that is asked for', () => {
+    expect(resize(page, from, [1, 1], { x: 50, y: -10 }, { free: true })).toEqual({ x: 200, y: 300, w: 150, h: 30 })
+    expect(resize(page, from, [-1, -1], { x: 50, y: -10 }, { free: true })).toEqual({ x: 250, y: 290, w: 50, h: 50 })
+  })
+
+  it('stops at the edges of the page, and above what hangs under it', () => {
+    for (const free of [false, true]) {
+      for (const corner of CORNERS) {
+        const to = resize(page, from, corner, { x: 5000 * corner[0], y: 5000 * corner[1] }, { free, below: 12 })
+        expect(Math.min(to.x, to.y)).toBeGreaterThanOrEqual(-1e-9)
+        expect(to.x + to.w).toBeLessThanOrEqual(600 + 1e-9)
+        expect(to.y + to.h).toBeLessThanOrEqual(788 + 1e-9)
+        expect(opposite(corner, to)[0]).toBeCloseTo(opposite(corner, from)[0])
+        expect(opposite(corner, to)[1]).toBeCloseTo(opposite(corner, from)[1])
+        if (!free) expect(to.w / to.h).toBeCloseTo(2.5)
+      }
+    }
+  })
+
+  it('never turns it inside out, or makes it too small to take hold of again', () => {
+    for (const free of [false, true]) {
+      const to = resize(page, from, [1, 1], { x: -5000, y: -5000 }, { free })
+      expect(Math.min(to.w, to.h)).toBeCloseTo(LEAST)
+    }
+    // One that is already smaller may stay as it is, but not shrink.
+    const small = { x: 0, y: 0, w: 20, h: 4 }
+    expect(resize(page, small, [1, 1], { x: -10, y: -10 })).toEqual(small)
+  })
+
+  it('grows and shrinks in steps about its middle, and moves in from an edge', () => {
+    expect(scaled(page, from, 1.5)).toEqual({ x: 175, y: 290, w: 150, h: 60 })
+    expect(scaled(page, { ...from, x: 0 }, 1.5)).toEqual({ x: 0, y: 290, w: 150, h: 60 })
+    expect(scaled(page, from, 0.01).h).toBeCloseTo(LEAST)
+    expect(scaled(page, { x: 0, y: 0, w: 600, h: 240 }, 1.5)).toEqual({ x: 0, y: 0, w: 600, h: 240 })
+  })
+})
+
+describe('the line under a signature', () => {
+  const page = { width: 600, height: 800 }
+
+  it('starts where the signature does, and moves in where the page ends', () => {
+    expect(lineUnder(rect, 160, 12, page)).toEqual({ x: 10, y: 60, w: 160, h: 12 })
+    expect(lineUnder({ ...rect, x: 500 }, 160, 12, page)).toEqual({ x: 440, y: 60, w: 160, h: 12 })
+    expect(lineUnder(rect, 900, 12, page)).toEqual({ x: 0, y: 60, w: 600, h: 12 })
+  })
+
+  it('is framed together with it', () => {
+    expect(around(rect, { x: 5, y: 60, w: 160, h: 12 })).toEqual({ x: 5, y: 20, w: 160, h: 52 })
+  })
 })
 
 describe('letting something go in the column', () => {
@@ -58,12 +136,13 @@ describe('letting something go in the column', () => {
     expect(dropAt(pages, { top: 409, left: 200 }, size)).toMatchObject({ page: { index: 0 }, rect: { y: 760 } })
     expect(dropAt(pages, { top: 415, left: 200 }, size)).toMatchObject({ page: { index: 1 }, rect: { y: 0 } })
     expect(dropAt(pages, { top: 5000, left: 0 }, size)).toMatchObject({ page: { index: 1 }, rect: { x: 0, y: 760 } })
+    expect(dropAt(pages, { top: 5000, left: 0 }, size, 12)).toMatchObject({ page: { index: 1 }, rect: { x: 0, y: 748 } })
   })
 })
 
 describe('steps', () => {
   const item = (id: string, x = 0): Item => {
-    return { id, type: 'signature', pageId: 'p', x, y: 0, w: 1, h: 1, rotation: 0, props: { pictureId: 's' } }
+    return { id, type: 'signature', pageId: 'p', x, y: 0, w: 1, h: 1, rotation: 0, props: { pictureId: 's', ink: '#000' } }
   }
   const items = [item('a'), item('b'), item('c')]
 

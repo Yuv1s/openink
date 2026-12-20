@@ -29,10 +29,11 @@ export function inkBounds(pixels: Uint8ClampedArray, width: number, height: numb
   return right ? { left, top, width: right - left, height: bottom - top } : undefined
 }
 
-/** Paints what is in `box`, in CSS pixels, again at print size with nothing around it. */
+/** Paints what is in `box`, in CSS pixels, again at print size with nothing around it. All of it is in `ink`. */
 export async function makeSignature(
   kind: SignatureKind,
   source: NewSignature['source'],
+  ink: string,
   box: Box,
   paint: (context: CanvasRenderingContext2D) => void,
 ): Promise<NewSignature> {
@@ -48,7 +49,7 @@ export async function makeSignature(
   if (!png) throw new Error('The browser made no picture')
   const largest = LARGEST[kind]
   const fit = Math.min(72 / 96, largest.width / box.width, largest.height / box.height) // never larger than it was made
-  return { id: crypto.randomUUID(), kind, source, png, width: box.width * fit, height: box.height * fit }
+  return { id: crypto.randomUUID(), kind, source, ink, png, width: box.width * fit, height: box.height * fit }
 }
 
 /** The first letter of each part of a name. */

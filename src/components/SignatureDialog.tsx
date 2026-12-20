@@ -1,5 +1,6 @@
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { DrawSignature } from '@/components/DrawSignature'
+import { AskField } from '@/components/FieldDialog'
 import { SavedSignatures } from '@/components/SavedSignatures'
 import { TypeSignature } from '@/components/TypeSignature'
 import { UploadSignature } from '@/components/UploadSignature'
@@ -12,11 +13,10 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import type { SignatureKind } from '@/lib/edit/items'
 import { INKS } from '@/lib/ink'
-import { addSignature, MOST_SAVED, setProfile, StoreError, type NewSignature, type SignatureRecord } from '@/lib/store'
+import { addSignature, MOST_SAVED, StoreError, type NewSignature, type SignatureRecord } from '@/lib/store'
 import { explain } from '@/opening'
 
 /** What the picker opens with. */
@@ -35,6 +35,8 @@ interface PickerProps {
   picking: Picking
   /** It was closed, so what is still being made is neither kept nor placed. */
   isOver: () => boolean
+  /** They said their name, or '' to skip it. */
+  onName: (name: string) => void
   onCancel: () => void
   onUse: (signature: NewSignature) => void
 }
@@ -47,7 +49,7 @@ interface SignatureDialogProps extends Omit<PickerProps, 'picking' | 'isOver'> {
 }
 
 /** Where a signature or initials are made and chosen (S3): a sheet from the bottom on a phone. */
-export function SignatureDialog({ open, picking, onCancel, onUse, onClosed }: SignatureDialogProps) {
+export function SignatureDialog({ open, picking, onName, onCancel, onUse, onClosed }: SignatureDialogProps) {
   const over = useRef(new Set<string>()) // noted at once, not when React next renders: something may be finished in between
   const cancel = () => {
     if (picking) over.current.add(picking.id)
@@ -69,14 +71,20 @@ export function SignatureDialog({ open, picking, onCancel, onUse, onClosed }: Si
         }}
       >
         {picking && (
-          <Picker key={picking.id} picking={picking} isOver={() => over.current.has(picking.id)} onCancel={cancel} onUse={use} />
+          <Picker
+            key={picking.id}
+            {...{ picking, onName }}
+            isOver={() => over.current.has(picking.id)}
+            onCancel={cancel}
+            onUse={use}
+          />
         )}
       </DialogContent>
     </Dialog>
   )
 }
 
-function Picker({ picking, isOver, onCancel, onUse }: PickerProps) {
+function Picker({ picking, isOver, onName, onCancel, onUse }: PickerProps) {
   const { kind } = picking
   const [saved, setSaved] = useState(picking.saved)
   const [name, setName] = useState(picking.name)
@@ -86,15 +94,21 @@ function Picker({ picking, isOver, onCancel, onUse }: PickerProps) {
   const busy = useRef(false) // one at a time, whichever tab it is from: a second click would save it twice
 
   if (step === 'name') {
+    const answer = (name: string) => {
+      setName(name)
+      setStep('new')
+      onName(name)
+    }
     return (
-      <AskName
-        onDone={(name) => {
-          setName(name)
-          setStep('new')
-          // Not kept, it is asked for again another time. It is of use now all the same.
-          setProfile({ name }).catch(() => {})
-        }}
-      />
+      <AskField
+        field="name"
+        why="OpenInk uses it to write your signature and initials, and shows it under your signature. It's saved only on this device."
+        onAnswer={answer}
+      >
+        <Button type="button" variant="outline" onClick={() => answer('')}>
+          Skip
+        </Button>
+      </AskField>
     )
   }
   if (step === 'saved' && saved?.length) {
@@ -124,7 +138,7 @@ function Picker({ picking, isOver, onCancel, onUse }: PickerProps) {
         <DialogHeader>
           <DialogTitle>{kind === 'initials' ? 'Add your initials' : 'Add your signature'}</DialogTitle>
           <DialogDescription className="text-pretty short:sr-only">
-            Draw it, type it, or use a photo of it. It stays on this device.
+            Draw it, type it, or use a photo of it. It's saved only on this device.
           </DialogDescription>
         </DialogHeader>
         <TabsList>
@@ -144,38 +158,6 @@ function Picker({ picking, isOver, onCancel, onUse }: PickerProps) {
         <UploadSignature {...maker} />
       </TabsContent>
     </Tabs>
-  )
-}
-
-/** Asked once, the first time a signature or initials are wanted. */
-function AskName({ onDone }: { onDone: (name: string) => void }) {
-  const input = useRef<HTMLInputElement>(null)
-  const id = useId()
-  const submit = (event: FormEvent) => {
-    event.preventDefault()
-    onDone(input.current!.value.trim())
-  }
-  return (
-    <form onSubmit={submit} className="grid gap-5 short:gap-3">
-      <DialogHeader>
-        <DialogTitle>What's your name?</DialogTitle>
-        <DialogDescription className="text-pretty">
-          OpenInk uses it to write your signature and initials for you. It stays on this device.
-        </DialogDescription>
-      </DialogHeader>
-      <div className="grid gap-2">
-        <label htmlFor={id} className="font-medium">
-          Full name
-        </label>
-        <Input ref={input} id={id} autoComplete="name" maxLength={80} />
-      </div>
-      <PickerFooter>
-        <Button type="button" variant="outline" onClick={() => onDone('')}>
-          Skip
-        </Button>
-        <Button type="submit">Continue</Button>
-      </PickerFooter>
-    </form>
   )
 }
 

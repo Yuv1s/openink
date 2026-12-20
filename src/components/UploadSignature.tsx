@@ -47,7 +47,8 @@ export function UploadSignature({ kind, ink, onInk, finish }: MakerProps) {
   const make = () => {
     const picture = after.current!
     const { width, height } = picture
-    return makeSignature(kind, 'upload', { left: 0, top: 0, width, height }, (context) => context.drawImage(picture, 0, 0))
+    const box = { left: 0, top: 0, width, height }
+    return makeSignature(kind, 'upload', ink, box, (context) => context.drawImage(picture, 0, 0))
   }
 
   const paper = 'h-[min(9rem,30dvh)] w-full rounded-md bg-white object-contain p-2 ring-1 ring-foreground/15'

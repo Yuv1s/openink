@@ -192,7 +192,7 @@ const keep = (page: Page, id: string, kind: 'signature' | 'initials' = 'signatur
   page.evaluate(
     ([id, kind]) =>
       window.reasonOf(() =>
-        window.store.addSignature({ id, kind, source: 'draw', png: new Blob([id], { type: 'image/png' }), width: 100, height: 40 }),
+        window.store.addSignature({ id, kind, source: 'draw', ink: '#000', png: new Blob([id], { type: 'image/png' }), width: 100, height: 40 }),
       ),
     [id, kind] as const,
   )
@@ -206,7 +206,7 @@ test('keeps signatures and initials, each with one default, across a reload', as
   await open(page)
   for (const id of ['a', 'b', 'c']) expect(await keep(page, id)).toBe('none')
   expect(await keep(page, 'i', 'initials')).toBe('none')
-  await page.evaluate(() => window.store.setProfile({ name: 'Zoe Ink' }))
+  await page.evaluate(() => window.store.updateProfile({ name: 'Zoe Ink' }))
   await page.reload()
   await page.waitForFunction(() => 'store' in window)
   expect(await kept(page)).toEqual(['a, default', 'b', 'c'])
@@ -228,6 +228,23 @@ test('keeps signatures and initials, each with one default, across a reload', as
     for (const id of ['a', 'd', 'd']) await window.store.deleteSignature(id)
   })
   expect(await kept(page)).toEqual([])
+})
+
+test('the profile keeps what two tabs say about different things at once', async ({ page, context }) => {
+  await open(page)
+  const other = await context.newPage()
+  await open(other)
+  await page.evaluate(() => window.store.updateProfile({ name: 'Zoe Ink', email: 'old@example.com' }))
+  await Promise.all([
+    page.evaluate(() => window.store.updateProfile({ email: 'zoe@example.com' })),
+    other.evaluate(() => window.store.updateProfile({ company: 'Ink & Co', dateFormat: 'yyyy-MM-dd' })),
+  ])
+  expect(await page.evaluate(() => window.store.getProfile())).toEqual({
+    name: 'Zoe Ink',
+    email: 'zoe@example.com',
+    company: 'Ink & Co',
+    dateFormat: 'yyyy-MM-dd',
+  })
 })
 
 test('keeps no more than five, even when two tabs save at once', async ({ page, context }) => {
@@ -278,10 +295,10 @@ const editing = (page: Page) =>
     return { mode, at, undo: undo.length, redo: redo.length, saved, selected: !!selected, reason, pictures: pictures.size }
   })
 const place = (page: Page, x = 10) =>
-  page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { kind: 'signature', id: 'ink', png: new Blob(['png']) }), [PLACE, x] as const)
+  page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { type: 'signature', props: { pictureId: 'ink', ink: '#000' } }, new Blob(['png'])), [PLACE, x] as const)
 const move = (page: Page, x: number, held = false) =>
   page.evaluate(
-    ([place, x, held]) => window.editor.move(window.editor.state.getState().items[0].id, { ...place, x }, held),
+    ([place, x, held]) => window.editor.change(window.editor.state.getState().items[0].id, { ...place, x }, held),
     [PLACE, x, held] as const,
   )
 const ready = (page: Page, mode = 'edit') => expect.poll(async () => (await editing(page)).mode).toBe(mode)
@@ -338,6 +355,23 @@ test('saves every change with its undo history, across a reload', async ({ page 
   expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1, history: 1, pictures: 1 })
 })
 
+test('what is typed or held is one step, and never joins one that undo came back to', async ({ page }) => {
+  await open(page)
+  await edit(page, await add(page, 'held.pdf'))
+  await ready(page)
+  await place(page)
+  await move(page, 20)
+  await move(page, 21, true)
+  await move(page, 30)
+  await page.evaluate(() => window.editor.undo())
+  expect(await editing(page)).toMatchObject({ at: [21], undo: 2, redo: 1 })
+  await move(page, 22, true) // a step of its own, or undo would pass over 21
+  await move(page, 23, true)
+  expect(await editing(page)).toMatchObject({ at: [23], undo: 3, redo: 0 })
+  await page.evaluate(() => window.editor.undo())
+  expect(await editing(page)).toMatchObject({ at: [21], undo: 2, redo: 1 })
+})
+
 test('one tab edits at a time, and the next takes over where it left off', async ({ page, context }) => {
   await open(page)
   const id = await add(page, 'shared.pdf')
@@ -352,7 +386,7 @@ test('one tab edits at a time, and the next takes over where it left off', async
 
   // At once: what is left is saved before the other tab begins.
   await page.evaluate((place) => {
-    window.editor.place(place, { kind: 'signature', id: 'ink', png: new Blob(['png']) })
+    window.editor.place(place, { type: 'signature', props: { pictureId: 'ink', ink: '#000' } }, new Blob(['png']))
     void window.editor.close()
   }, PLACE)
   await ready(second)
@@ -367,7 +401,7 @@ test('a document changed behind its back is read again, not overwritten', async 
   // As a tab without Web Locks would.
   await page.evaluate(
     ([id, place]) => {
-      const theirs = { ...place, id: 'theirs', type: 'signature' as const, x: 99, props: { pictureId: 'none' } }
+      const theirs = { ...place, id: 'theirs', type: 'signature' as const, x: 99, props: { pictureId: 'none', ink: '#000' } }
       return window.store.saveEdit(id, 0, { items: [theirs], undo: [], redo: [], pictures: [] })
     },
     [id, PLACE] as const,
@@ -394,7 +428,7 @@ test('a change that could not be saved stays, and is saved on trying again', asy
   const id = await add(page, 'full.pdf')
   await edit(page, id)
   await ready(page)
-  await page.evaluate((place) => window.editor.place(place, { kind: 'signature', id: 'ink', png: new Blob([new Uint8Array(2_000_000)]) }), PLACE)
+  await page.evaluate((place) => window.editor.place(place, { type: 'signature', props: { pictureId: 'ink', ink: '#000' } }, new Blob([new Uint8Array(2_000_000)])), PLACE)
   await expect.poll(() => editing(page)).toMatchObject({ mode: 'edit', at: [10], saved: false, reason: 'no-space' })
   expect(await page.evaluate((id) => window.store.getEdit(id), id)).toMatchObject({ revision: 0, items: [], pictures: [] })
 
@@ -416,8 +450,8 @@ test('an update waits for the last change and lets no other begin', async ({ pag
   await ready(page)
   await page.evaluate(async (place) => {
     const { editor, store } = window
-    const ink = { kind: 'signature' as const, id: 'ink', png: new Blob(['png']) }
-    editor.place(place, ink)
+    const ink = { type: 'signature' as const, props: { pictureId: 'ink', ink: '#000' } }
+    editor.place(place, ink, new Blob(['png']))
     const closing = store.finishAndClose()
     editor.place({ ...place, x: 500 }, ink) // too late
     await closing
@@ -446,7 +480,7 @@ test('a write that is refused halfway leaves nothing of the change behind', asyn
   for (const name of ['history', 'pictures']) {
     await refuse('put', name)
     const reason = await page.evaluate(([id, place]) => {
-      const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink' } }]
+      const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink', ink: '#000' } }]
       const pictures = [{ id: 'ink', documentId: id, png: new Blob(['png']) }]
       return window.reasonOf(() => window.store.saveEdit(id, 0, { items, undo: [[]], redo: [], pictures }))
     }, [id, PLACE] as const)
@@ -504,7 +538,7 @@ test('a document still opening as an update begins cannot be changed', async ({ 
       const closing = window.store.finishAndClose()
       await new Promise<void>((opened) => editor.state.subscribe(({ items }) => items.length && opened()))
       await new Promise((resolve) => setTimeout(resolve)) // what comes after the reading is over too
-      editor.place({ ...place, x: 500 }, { kind: 'signature', id: 'ink', png: new Blob(['png']) })
+      editor.place({ ...place, x: 500 }, { type: 'signature', props: { pictureId: 'ink', ink: '#000' } }, new Blob(['png']))
       goOn()
       await closing
     },
