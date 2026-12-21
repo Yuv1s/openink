@@ -1,0 +1,3 @@
+overrides:
+  # Build-time only: workbox-build pins glob 11, whose glob and minimatch have moderate advisories.
+  workbox-build>glob: ^14.0.9
