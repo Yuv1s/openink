@@ -1,6 +1,7 @@
 import {
   useId,
   type ComponentProps,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -39,6 +40,7 @@ import {
 } from '@/components/ui/context-menu'
 import type { Editor } from '@/lib/edit/editor'
 import { resize, scaled, toColumn, toShown, upright, type Corner, type Rect, type ShownPage } from '@/lib/edit/geometry'
+import { snapBy } from '@/lib/edit/guides'
 import { NAMES, passNext, type Item } from '@/lib/edit/items'
 import { layOut } from '@/lib/edit/parts'
 import { roomBelow, textOf } from '@/lib/edit/text'
@@ -93,6 +95,8 @@ interface Drag {
   free: boolean
   /** Alt was down as it began: the originals stay, and copies move. */
   copy: boolean
+  /** The lines it snaps to, in the column. */
+  lines?: Box[]
 }
 
 /** Its rectangle on the page as shown, with a corner dragged as far as `drag` says. */
@@ -115,8 +119,9 @@ export function PlacedItems(props: PlacedItemsProps) {
   const keys = useId()
   const column = view.overlay
   const press = useRef<Press>(undefined)
-  const grab = useRef<Omit<Drag, 'by' | 'free'> & { from: Point; moved: boolean }>(undefined)
+  const grab = useRef<Omit<Drag, 'by' | 'free'> & { from: Point; moved: boolean; loose?: boolean }>(undefined)
   const [drag, setDrag] = useState<Drag>()
+  const shownDrag = useRef<Drag>(undefined) // as it was last drawn
   const band = useRef<{ from: Point; before: string[]; moved: boolean }>(undefined)
   const [marquee, setMarquee] = useState<Box>()
   const ignoreClick = useRef(false) // the one that ends a drag, or the press that opened the menu
@@ -144,12 +149,25 @@ export function PlacedItems(props: PlacedItemsProps) {
     const { top, left } = pointAt(event)
     const by = { top: top - now.from.top, left: left - now.from.left }
     now.moved ||= Math.hypot(by.top, by.left) > 3 // less is a hand that shakes in a click
-    return now.moved ? { id: now.id, by, corner: now.corner, free: event.shiftKey, copy: now.copy } : undefined
+    if (!now.moved) return undefined
+    const drag = { id: now.id, by, corner: now.corner, free: event.shiftKey, copy: now.copy }
+    // Alt held turns snapping off (D55). As it was at the last move, so letting go lands where it was shown.
+    if (event.type === 'pointermove') now.loose = event.altKey
+    if (event.altKey) altUsed.current = true
+    if (now.corner || now.loose) return drag
+    const all = sheets()
+    const moving = onSheets(chosen.filter((item) => moves(item, drag)), all)
+    // A copy doesn't snap to its originals either, or it could land exactly on top of them and print twice (D54).
+    const still = items.filter((item) => !moving.some((one) => one.item === item))
+    return { ...drag, ...snapBy(now.id, moving, by, all, still, (page) => view.textLines(page.index)) }
   }
   const letGo = () => {
     grab.current = undefined
+    shownDrag.current = undefined
     setDrag(undefined)
   }
+  // Alt let go after it was used in a drag, during it or after the drop, would open the browser menu on Windows.
+  const altUsed = useRef(false)
   /** What a drag moves: what is chosen, less the locked unless it copies, or the one whose corner it is. */
   const moves = (item: Item, { id, corner, copy }: Drag) =>
     corner ? item.id === id : selected.includes(item.id) && (copy || !item.locked)
@@ -166,9 +184,11 @@ export function PlacedItems(props: PlacedItemsProps) {
     if (item.locked && !event.altKey && !corner) return
     event.currentTarget.setPointerCapture(event.pointerId)
     grab.current = { id: item.id, from: pointAt(event), moved: false, corner, copy: event.altKey && !corner }
+    if (event.altKey) altUsed.current = true
   }
   const drop = (event: PointerEvent<HTMLElement>) => {
-    const end = dragged(event)
+    // Where it was last shown, as a snap can change with a pixel, or with a page's text read since.
+    const end = dragged(event) && (shownDrag.current ?? dragged(event))
     letGo()
     if (!end) return
     ignoreClick.current = true
@@ -183,10 +203,19 @@ export function PlacedItems(props: PlacedItemsProps) {
     // A new page moves it among the items, which drops the focus.
     if (!document.activeElement?.matches('[data-selected]')) focusItem()
   }
+  useEffect(() => {
+    const stay = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Alt' || !altUsed.current) return
+      altUsed.current = false
+      event.preventDefault()
+    }
+    addEventListener('keyup', stay)
+    return () => removeEventListener('keyup', stay)
+  }, [])
   // An item scrolled out of the view takes the pointer with it, and no pointerup comes.
   if (drag && !drawn.some(({ item }) => item.id === drag.id)) setDrag(undefined)
   const dragging = {
-    onPointerMove: (event: PointerEvent) => setDrag(dragged(event)),
+    onPointerMove: (event: PointerEvent) => setDrag((shownDrag.current = dragged(event))),
     onPointerUp: drop,
     onPointerCancel: letGo,
   }
@@ -392,6 +421,7 @@ export function PlacedItems(props: PlacedItemsProps) {
           </ContextMenuContent>
         </ContextMenu>
       )}
+      {drag?.lines?.map((line, index) => <div key={index} aria-hidden data-guide className="absolute z-20 bg-pink-500" style={line} />)}
       {marquee && <div className="absolute rounded-xs border border-paper-accent bg-paper-accent/10" style={marquee} />}
     </>,
     column,

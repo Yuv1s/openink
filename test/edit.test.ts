@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
+import { baselinesOf, snap, snapBy } from '../src/lib/edit/guides'
 import { applyStep, invertStep, passNext, type Item, type Step } from '../src/lib/edit/items'
-import { align, copyBeside, dropBy, nudge, onSheets, type Sheet } from '../src/lib/edit/together'
+import { align, copyBeside, dropBy, nudge, onEveryPage, onSheets, type Sheet } from '../src/lib/edit/together'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
 // A 600 by 800 page, as it is shown at each turn.
@@ -252,5 +253,104 @@ describe('several at once', () => {
     expect(to('right')).toEqual({ a: [0, 250, 100], b: [0, 300, 200], c: [2, 250, 300] })
     expect(to('centre')).toEqual({ a: [0, 145, 100], b: [0, 170, 200], c: [2, 145, 300] })
     expect(to('top')).toEqual({ a: [0, 100, 100], b: [0, 300, 100], c: [2, 40, 100] })
+  })
+})
+
+describe('smart guides', () => {
+  const page = { width: 600, height: 800 }
+  const at = (x: number, y: number) => ({ x, y, w: 100, h: 40 })
+
+  it('snap to the page, its margins and other items, each axis on its own, and only within reach', () => {
+    expect(snap(page, at(3, 330), [], [], 5)).toEqual({ x: -3, y: 0, guides: [{ axis: 'x', at: 0 }] })
+    expect(snap(page, at(252, 77), [], [], 5)).toMatchObject({ x: -2, y: -5 }) // its middle, and the margin
+    expect(snap(page, at(137, 303), [at(140, 200)], [], 5)).toMatchObject({ x: 3, y: 0 })
+    expect(snap(page, at(130, 330), [], [], 5)).toEqual({ x: 0, y: 0, guides: [] })
+  })
+
+  it('show every line it is then on', () => {
+    expect(snap(page, at(73, 330), [at(72, 100)], [], 5).guides).toEqual([
+      { axis: 'x', at: 72 },
+      { axis: 'x', at: 122 },
+      { axis: 'x', at: 172 },
+    ])
+  })
+
+  it('never push it off the page, or into the room under it', () => {
+    expect(snap(page, at(-2, 757), [], [], 5, 12)).toMatchObject({ x: 2, y: 0 })
+    expect(snap(page, at(-20, 330), [], [], 5)).toMatchObject({ x: 0 })
+  })
+
+  it('put its bottom on a line of text it lies over, and its left on a blank beside it', () => {
+    const line = { x: 150, y: 342, w: 200 }
+    expect(snap(page, at(200, 300), [], [line], 5)).toMatchObject({ y: 2 })
+    expect(snap(page, at(200, 344), [], [line], 5)).toMatchObject({ y: 0 }) // not its top
+    expect(snap(page, at(400, 300), [], [line], 5)).toMatchObject({ y: 0 }) // not beside it
+    expect(snap(page, at(153, 300), [], [{ ...line, blank: true }], 5)).toMatchObject({ x: -3, y: 2 })
+    expect(snap(page, at(153, 500), [], [{ ...line, blank: true }], 5)).toMatchObject({ x: 0 })
+  })
+
+  it('read where level text and its underscores stand', () => {
+    const flip = (x: number, y: number) => [x, 800 - y]
+    const measure = (text: string) => text.length * 5
+    const run = (str: string, transform = [12, 0, 0, 12, 100, 500]) => ({ str, transform, width: str.length * 6 })
+    expect(baselinesOf([run('Sign: ____ __')], flip, measure)).toEqual([
+      { x: 100, y: 300, w: 78 },
+      { x: 136, y: 300, w: 24, blank: true },
+    ])
+    expect(baselinesOf([run('____')], flip, measure)).toEqual([
+      { x: 100, y: 300, w: 24 },
+      { x: 100, y: 300, w: 24, blank: true },
+    ])
+    // Sideways, upside down, or nothing to see.
+    expect(baselinesOf([run('up', [0, 12, -12, 0, 9, 9]), run('over', [-12, 0, 0, -12, 9, 9]), run('  ')], flip, measure)).toEqual([])
+  })
+
+  it('stop measuring blanks on a page with no end of them', () => {
+    const run = { str: '___ '.repeat(250), transform: [12, 0, 0, 12, 100, 500], width: 400 }
+    const lines = baselinesOf(Array(10).fill(run), (x, y) => [x, 800 - y], (text) => text.length)
+    expect(lines.filter((line) => line.blank)).toHaveLength(500)
+  })
+
+  it('move a drag by CSS pixels, by the group on the page under it', () => {
+    const sheet: Sheet = { index: 0, pageId: 'p0', ...shown(0), box: { top: 8, left: 50, width: 300, height: 400 } } // at half size
+    const item = (id: string, x: number): Item => {
+      return { id, type: 'initials', pageId: 'p0', x, y: 300, w: 100, h: 40, rotation: 0, props: { pictureId: 's', ink: '#000' } }
+    }
+    const items = [item('a', 100), item('b', 300)]
+    const moving = onSheets([items[0]], [sheet])
+    const to = snapBy('a', moving, { left: 98, top: 0 }, [sheet], [items[1]], () => [])
+    expect(to.by).toEqual({ left: 100, top: 0 }) // onto the other's left
+    expect(to.lines.map(({ left, width }) => [left, width])).toContainEqual([200, 1])
+    expect(snapBy('gone', moving, { left: 98, top: 0 }, [sheet], [], () => [])).toEqual({ by: { left: 98, top: 0 }, lines: [] })
+  })
+})
+
+describe('initials on every page', () => {
+  const paper = (pageId: string, rotation: Rotation = 0, width = shown(rotation).width, height = shown(rotation).height) => ({ pageId, width, height, rotation })
+  const pages = [paper('a'), paper('b'), paper('c', 90), paper('d', 0, 400, 300), paper('e', 0, 60, 30), paper('f', 0, 5, 5)] // f is too small for them
+  // Near the bottom right of the first page.
+  const one: Item = { id: '1', type: 'initials', pageId: 'a', x: 500, y: 740, w: 60, h: 30, rotation: 0, props: { pictureId: 's', ink: '#000' } }
+  const where = (items: Item[]) =>
+    onEveryPage(one, pages, items).map((place) => {
+      const page = pages.find(({ pageId }) => pageId === place.pageId)!
+      const { x, y, w, h } = toShown(place, page)
+      return [place.pageId, x, y, w, h, place.rotation]
+    })
+
+  it('are as far from the same corner of each as it is shown, and kept on a small one', () => {
+    expect(where([one])).toEqual([
+      ['b', 500, 740, 60, 30, 0],
+      ['c', 700, 540, 60, 30, 270],
+      ['d', 300, 240, 60, 30, 0],
+      ['e', 0, 0, 60, 30, 0],
+    ])
+  })
+
+  it('are not put where the page already has them', () => {
+    const copies = onEveryPage(one, pages, [one]).map((place, n): Item => ({ ...one, ...place, id: `c${n}` }))
+    expect(onEveryPage(one, pages, [one, ...copies])).toEqual([])
+    // Another's ink, or a signature of the same picture, doesn't count.
+    const other = [{ ...copies[0], props: { pictureId: 't', ink: '#000' } }, { ...copies[1], type: 'signature' }] as Item[]
+    expect(where([one, ...other]).map(([id]) => id)).toEqual(['b', 'c', 'd', 'e'])
   })
 })

@@ -537,8 +537,10 @@ test('drags a signature to the next page, and lets it go off no page', async ({ 
   await expect(placed(page)).toBeFocused()
   await page.mouse.move(600, second.y - 60)
   await page.mouse.down()
+  await page.keyboard.down('Alt') // exactly where it is let go, not snapped to the margin beside it
   await page.mouse.move(600, second.y + 100, { steps: 5 })
   await page.mouse.up()
+  await page.keyboard.up('Alt')
   await expect(placed(page, 2)).toBeFocused()
   expect(await middle(ink(placed(page, 2)))).toEqual(near([600, second.y + 100]))
 
@@ -1515,6 +1517,101 @@ test('a letter places its item in the middle, but not while typing', async ({ pa
   await properties(page).getByLabel('Text').pressSequentially('esign')
   await expect(named(page, 'Title, page 1: Head of design')).toBeVisible()
   await expect(dates(page)).toHaveCount(2)
+})
+
+// Smart guides, and initials on every page (D55).
+
+test('a drag snaps to the margin, a line of text and a blank, shows where, and Alt turns it off', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const sheet = doc.addPage([612, 792])
+  sheet.drawText('A line of words to sign over', { x: 200, y: 592, size: 12, font })
+  sheet.drawText('______________', { x: 200, y: 492, size: 12, font })
+  await open(page, 'Guides', Buffer.from(await doc.save()))
+  const shown = await boxOf(pageOne(page))
+  /** A point of the page as shown, in the window. */
+  const at = (x: number, y: number) => [shown.x + (x * 4) / 3, shown.y + (y * 4) / 3]
+  await placeDate(page, ...(at(400, 360) as [number, number])) // clear of every line, and of the hint at the foot
+  const date = dates(page)
+  const guides = page.locator('[data-guide]')
+
+  // The button reaches 4 pixels past the item on each side, and grows a little while dragged: so from its middle.
+  const rest = await boxOf(date)
+  const [w, h] = [rest.width - 8, rest.height - 8]
+  const edges = async () => {
+    const { x, y, width, height } = await boxOf(date)
+    return { left: x + width / 2 - w / 2, bottom: y + height / 2 + h / 2 }
+  }
+  /** Presses on the date and takes it to where its left and bottom would be these, without letting go. */
+  const take = async (left: number, bottom: number) => {
+    const now = await edges()
+    const [x, y] = await middle(date)
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + left - now.left, y + bottom - now.bottom, { steps: 6 })
+    return [x + left - now.left, y + bottom - now.bottom]
+  }
+
+  const [marginX] = at(72, 0)
+  const [x, y] = await take(marginX + 3, (await edges()).bottom)
+  await expect.poll(async () => (await edges()).left).toBeCloseTo(marginX, 0)
+  await expect(guides).toHaveCount(1)
+  await page.keyboard.down('Alt')
+  await page.mouse.move(x, y + 0.5)
+  await expect(guides).toHaveCount(0)
+  await expect.poll(async () => (await edges()).left).toBeCloseTo(marginX + 3, 0)
+  await page.keyboard.up('Alt')
+  await page.mouse.move(x, y)
+  await expect(guides).toHaveCount(1)
+  await page.mouse.up()
+  await expect(guides).toHaveCount(0)
+  expect((await edges()).left).toBeCloseTo(marginX, 0)
+
+  // Onto the words, only the bottom; onto a blank, its start too. The text was read as the first drag reached the page.
+  for (const [line, left, blank] of [
+    [200, 220, false],
+    [300, 200, true],
+  ] as const) {
+    const [toLeft, toLine] = at(left, line)
+    await take(toLeft + 3, toLine - 3)
+    await expect.poll(async () => (await edges()).bottom).toBeCloseTo(toLine, 0)
+    expect((await edges()).left).toBeCloseTo(blank ? toLeft : toLeft + 3, 0)
+    await expect(guides).toHaveCount(blank ? 2 : 1)
+    await page.mouse.up()
+    await expect(guides).toHaveCount(0)
+    expect((await edges()).bottom).toBeCloseTo(toLine, 0)
+  }
+})
+
+test('initials go on every page once, at the same place, and one undo takes them back', async ({ page }) => {
+  await open(page, 'Everywhere', await pdf())
+  await page.getByRole('button', { name: 'Initials', exact: true }).click()
+  await answerName(page)
+  const dialog = page.getByRole('dialog', { name: 'Add your initials' })
+  await dialog.getByRole('tab', { name: 'Type' }).click()
+  await dialog.getByLabel('Your initials').fill('ZI')
+  await dialog.getByRole('button', { name: 'Use initials' }).click()
+  await expect(dialog).toBeHidden()
+  await page.mouse.click(600, 500)
+  const item = page.getByRole('button', { name: 'Initials, page 1' })
+  await expect(item).toBeFocused()
+
+  const add = properties(page).getByRole('button', { name: 'Add to every page' })
+  const said = properties(page).getByRole('status')
+  await add.click()
+  await expect(said).toHaveText('Added to 2 pages.')
+  await saved(page)
+  const items = await storedItems(page)
+  expect(items).toHaveLength(3)
+  for (const copy of items) expect([copy.x, copy.y, copy.w, copy.h]).toEqual([items[0].x, items[0].y, items[0].w, items[0].h])
+  await add.click()
+  await expect(said).toHaveText('Every page already has these initials there.')
+  expect(await storedItems(page)).toHaveLength(3)
+
+  await undo(page).click()
+  await expect.poll(async () => (await storedItems(page)).length).toBe(1)
+  await expect(item).toBeVisible()
 })
 
 test.describe('on a phone', () => {

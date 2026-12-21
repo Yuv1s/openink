@@ -1,5 +1,5 @@
 import type { Point } from '../render/layout'
-import { around, dropAt, keepOn, toColumn, toShown, upright, type Rect, type ShownPage } from './geometry'
+import { around, dropAt, keepOn, LEAST, overlap, toColumn, toShown, upright, type Paper, type Rect, type ShownPage } from './geometry'
 import type { Item, Place } from './items'
 import { roomBelow } from './text'
 
@@ -88,6 +88,28 @@ export function beside(page: ShownPage, rect: Rect, below: number): Rect {
 
 export const copyBeside = (chosen: readonly OnSheet[]) =>
   movePages(chosen, ({ page, round, below }) => ({ page, rect: beside(page, round, below) }))
+
+/**
+ * Where copies of an item go on every other page (D55): as far from the page's nearest corner, as shown, as it is from
+ * its own, and on the page. A page that already has the same ink there gets none.
+ */
+export function onEveryPage(one: Item, pages: readonly (Paper & { pageId: string })[], items: readonly Item[]): (Place & { pageId: string })[] {
+  const own = pages.find(({ pageId }) => pageId === one.pageId)
+  if (!own || !('pictureId' in one.props)) return []
+  const { pictureId } = one.props
+  const rect = toShown(one, own)
+  const right = rect.x + rect.w / 2 > own.width / 2
+  const bottom = rect.y + rect.h / 2 > own.height / 2
+  return pages.flatMap((page) => {
+    if (page === own) return []
+    const x = right ? page.width - (own.width - rect.x) : rect.x
+    const y = bottom ? page.height - (own.height - rect.y) : rect.y
+    const to = keepOn(page, { ...rect, x, y }, roomBelow(one))
+    if (Math.min(to.w, to.h) < Math.min(LEAST, rect.w, rect.h)) return [] // a page too small to hold them
+    const same = (item: Item) => item.pageId === page.pageId && item.type === one.type && 'pictureId' in item.props && item.props.pictureId === pictureId
+    return items.some((item) => same(item) && overlap(toShown(item, page), to)) ? [] : [{ ...upright(to, page), pageId: page.pageId }]
+  })
+}
 
 export type Side = 'left' | 'centre' | 'right' | 'top'
 

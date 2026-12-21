@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type RefObject } from 'react'
-import { Lock, LockOpen, Trash2, X } from 'lucide-react'
+import { CopyPlus, Lock, LockOpen, Trash2, X } from 'lucide-react'
 import { useStore } from 'zustand'
 import { InkRow } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import type { Change, Editor } from '@/lib/edit/editor'
 import { keepOn, toShown, upright, type Paper } from '@/lib/edit/geometry'
 import { NAMES, type Item } from '@/lib/edit/items'
 import { aspectOf, DATE_FORMATS, formatDay, roomBelow, textOf, type DateFormat } from '@/lib/edit/text'
+import { onEveryPage } from '@/lib/edit/together'
 import type { PdfView } from '@/lib/render'
 import type { PageRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -51,7 +52,7 @@ export function Properties({ ref, view, editor, pages, scroller, open, onClose, 
       )}
     >
       {mode === 'edit' && chosen.length > 0 && (
-        <Details key={chosen.map(({ id }) => id).join()} {...{ chosen, page, editor, scroller, onClose, onFormat }} />
+        <Details key={chosen.map(({ id }) => id).join()} {...{ chosen, page, view, pages, editor, scroller, onClose, onFormat }} />
       )}
       {mode === 'edit' && !chosen.length && (
         <p className="text-pretty text-muted-foreground">Choose something you placed to change how it looks.</p>
@@ -60,12 +61,12 @@ export function Properties({ ref, view, editor, pages, scroller, open, onClose, 
   )
 }
 
-interface DetailsProps extends Pick<PropertiesProps, 'editor' | 'scroller' | 'onClose' | 'onFormat'> {
+interface DetailsProps extends Pick<PropertiesProps, 'view' | 'pages' | 'editor' | 'scroller' | 'onClose' | 'onFormat'> {
   chosen: Item[]
   page?: Paper
 }
 
-function Details({ chosen, page, editor, scroller, onClose, onFormat }: DetailsProps) {
+function Details({ chosen, page, view, pages, editor, scroller, onClose, onFormat }: DetailsProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const id = useId()
   useFocusBack(wrapper, scroller)
@@ -141,6 +142,7 @@ function Details({ chosen, page, editor, scroller, onClose, onFormat }: DetailsP
           </div>
         )}
       </fieldset>
+      {one?.type === 'initials' && pages.length > 1 && <EveryPage {...{ one, view, pages, editor }} />}
       <div className="grid grid-cols-2 gap-2">
         <Button variant="outline" onClick={() => editor.change(each({ locked: !locked }))}>
           {locked ? <LockOpen className="size-5" strokeWidth={1.5} aria-hidden /> : <Lock className="size-5" strokeWidth={1.5} aria-hidden />}
@@ -151,6 +153,33 @@ function Details({ chosen, page, editor, scroller, onClose, onFormat }: DetailsP
           Delete
         </Button>
       </div>
+    </div>
+  )
+}
+
+/** Initials, copied to the same corner of every other page, and what that did. */
+function EveryPage({ one, view, pages, editor }: Pick<DetailsProps, 'view' | 'pages' | 'editor'> & { one: Item }) {
+  const [said, setSaid] = useState('')
+  const copy = () => {
+    const papers = pages.flatMap(({ pageId }, index) => {
+      const paper = view.paperOf(index)
+      return paper ? [{ ...paper, pageId }] : []
+    })
+    // A long document just opened: its pages' sizes are still being read.
+    if (papers.length < pages.length) return setSaid('Still reading the pages. Try again in a moment.')
+    const places = onEveryPage(one, papers, editor.state.getState().items)
+    editor.copyTo(one.id, places)
+    setSaid(places.length ? `Added to ${places.length} ${places.length === 1 ? 'page' : 'pages'}.` : 'Every page already has these initials there.')
+  }
+  return (
+    <div className="grid gap-1">
+      <Button variant="outline" onClick={copy}>
+        <CopyPlus className="size-5" strokeWidth={1.5} aria-hidden />
+        Add to every page
+      </Button>
+      <p role="status" className="text-pretty text-muted-foreground tabular-nums empty:hidden">
+        {said}
+      </p>
     </div>
   )
 }

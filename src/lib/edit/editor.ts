@@ -241,6 +241,14 @@ function startEditor(documentId: string) {
       )
     },
 
+    /** Puts a copy of an item at each of these places, in front of everything, as one step. What is chosen stays. */
+    copyTo(id: string, places: readonly Place[]) {
+      const { mode, items } = getState()
+      const item = items.find((item) => item.id === id)
+      if (mode !== 'edit' || !item || !places.length) return
+      commit(places.map((place, n) => ({ at: items.length + n, after: { ...item, ...place, id: crypto.randomUUID(), locked: false } })))
+    },
+
     /** Deletes those of these items that aren't locked. */
     remove(ids: readonly string[]) {
       const { mode, items } = getState()
