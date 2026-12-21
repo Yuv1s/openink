@@ -1331,6 +1331,7 @@ test('several are chosen with Shift, a marquee or the keys, and move and line up
   await expect.poll(() => middle(first)).toEqual(near(a))
   await expect.poll(() => middle(second)).toEqual(near(b))
 
+  await first.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
   const left = (await boxOf(first)).x
   await bar.getByRole('button', { name: 'Align left' }).click()
   await expect.poll(async () => (await boxOf(second)).x).toBeCloseTo(left, 0)
