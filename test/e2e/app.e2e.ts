@@ -991,7 +991,7 @@ test('saved signatures: choosing another, the default, deleting, and no more tha
   await list.getByRole('button', { name: 'Cancel' }).click()
   await expect(list).toBeHidden()
   await expect(tool(page)).toBeFocused()
-  await page.mouse.click(600, 400)
+  await page.mouse.click(400, 550) // the page, clear of the bar under the last one placed
   await expect(placed(page)).toHaveCount(2)
 
   for (const name of ['Second', 'Third', 'Fourth', 'Fifth']) {
@@ -1290,6 +1290,232 @@ test('what a field says is typed in its properties, as one step to undo, and is 
   await expect(named(page, 'Title, page 1: Baker')).toHaveCount(2)
 })
 
+// Several at once, and faster ways to place (D54).
+
+const dates = (page: Page) => page.getByRole('button', { name: /^Date, page 1: 7 Sep 2026/ })
+const isChosen = (item: Locator, chosen = true) => expect(item).toHaveAttribute('aria-pressed', String(chosen))
+async function placeDate(page: Page, x: number, y: number) {
+  await chooseTool(page, 'Date')
+  await expect(page.getByText('Click where the date goes')).toBeVisible()
+  await page.mouse.click(x, y)
+}
+/** Presses at one point, moves to the next and lets go there. */
+async function dragAlong(page: Page, ...points: number[][]) {
+  await page.mouse.move(points[0][0], points[0][1])
+  await page.mouse.down()
+  for (const [x, y] of points.slice(1)) await page.mouse.move(x, y, { steps: 6 })
+  await page.mouse.up()
+}
+
+test('several are chosen with Shift, a marquee or the keys, and move and line up as one step', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Several', await pdf(1))
+  await placeDate(page, 450, 250)
+  await placeDate(page, 620, 380)
+  const [first, second] = [dates(page).nth(0), dates(page).nth(1)]
+  await expect(second).toBeFocused()
+  const [a, b] = [await middle(first), await middle(second)]
+
+  await first.click({ modifiers: ['Shift'] })
+  await isChosen(first)
+  await isChosen(second)
+  const bar = page.getByRole('group', { name: '2 items' })
+  await expect(bar).toBeVisible()
+  await expect(page.getByText('2 chosen')).toBeAttached()
+
+  // Dragging one moves both, and one undo takes them back.
+  await dragAlong(page, a, [a[0] + 60, a[1] + 40])
+  await expect.poll(() => middle(first)).toEqual(near([a[0] + 60, a[1] + 40]))
+  await expect.poll(() => middle(second)).toEqual(near([b[0] + 60, b[1] + 40]))
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => middle(first)).toEqual(near(a))
+  await expect.poll(() => middle(second)).toEqual(near(b))
+
+  const left = (await boxOf(first)).x
+  await bar.getByRole('button', { name: 'Align left' }).click()
+  await expect.poll(async () => (await boxOf(second)).x).toBeCloseTo(left, 0)
+  expect((await boxOf(first)).x).toBeCloseTo(left, 0)
+  await page.keyboard.press('Control+z')
+  await expect.poll(() => middle(second)).toEqual(near(b))
+
+  // Shift-click takes one out again, and a click on the page lets go of the rest.
+  await first.click({ modifiers: ['Shift'] })
+  await isChosen(first, false)
+  await isChosen(second)
+  await expect(page.getByRole('group', { name: 'Date', exact: true })).toBeVisible()
+  await page.mouse.click(400, 600)
+  await isChosen(second, false)
+  await expect(page.getByRole('group', { name: 'Date', exact: true })).toHaveCount(0)
+
+  // A marquee from an empty part of the page chooses what it touches.
+  await dragAlong(page, [a[0] - 90, a[1] - 40], b)
+  await isChosen(first)
+  await isChosen(second)
+  await page.mouse.click(400, 600)
+  await dragAlong(page, [a[0] - 90, a[1] - 40], a)
+  await isChosen(first)
+  await isChosen(second, false)
+  await expect(first).toBeFocused() // so the keys act on what it chose
+
+  // Without a mouse: Ctrl+A, then Shift+Enter takes out the one in focus.
+  await page.keyboard.press('Escape')
+  await expect(region(page)).toBeFocused()
+  await page.keyboard.press('Control+a')
+  await isChosen(first)
+  await isChosen(second)
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Shift+Enter')
+  await isChosen(first, false)
+  await isChosen(second)
+  // The keys act on what is chosen, not on the one just taken out.
+  await page.keyboard.press('Delete')
+  await expect(dates(page)).toHaveCount(1)
+  expect(await middle(dates(page))).toEqual(near(a))
+})
+
+test('Ctrl+D and Alt-drag copy, and the menu orders, locks and deletes', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Copies', await pdf(1))
+  await placeDate(page, 500, 300)
+  const start = await middle(dates(page))
+  // Not from a field, where Ctrl+D is the field's.
+  await page.getByLabel('Format').focus()
+  await page.keyboard.press('Control+d')
+  await expect(dates(page)).toHaveCount(1)
+  await dates(page).click()
+  await page.keyboard.press('Control+d')
+  await expect(dates(page)).toHaveCount(2)
+  const copy = await middle(dates(page).nth(1))
+  await expect(dates(page).nth(1)).toBeFocused()
+  await isChosen(dates(page).nth(0), false)
+  expect(copy).toEqual(near([start[0] + 40 / 3, start[1] + 40 / 3])) // 10 points
+
+  // Alt as a drag begins leaves the one dragged, and moves a copy.
+  await page.keyboard.down('Alt')
+  await page.mouse.move(copy[0], copy[1])
+  await page.mouse.down()
+  await page.keyboard.up('Alt')
+  await page.mouse.move(copy[0], copy[1] + 100, { steps: 6 })
+  await page.mouse.up()
+  await expect(dates(page)).toHaveCount(3)
+  expect(await middle(dates(page).nth(1))).toEqual(near(copy))
+  await expect.poll(() => middle(dates(page).nth(2))).toEqual(near([copy[0], copy[1] + 100]))
+  await page.keyboard.press('Control+z')
+  await expect(dates(page)).toHaveCount(2)
+
+  // The first is under its copy, so it can only come forward.
+  const menu = page.getByRole('menu')
+  await dates(page).nth(0).click({ button: 'right', position: { x: 6, y: 6 } })
+  await expect(menu.getByRole('menuitem', { name: 'Send back' })).toBeDisabled()
+  await menu.getByRole('menuitem', { name: 'Bring forward' }).click()
+  await expect(menu).toBeHidden()
+  expect(await middle(dates(page).nth(1))).toEqual(near(start)) // drawn last, so over the copy
+  await expect(dates(page).nth(1)).toBeFocused()
+  await dates(page).nth(1).click({ button: 'right' })
+  await expect(menu.getByRole('menuitem', { name: 'Bring forward' })).toBeDisabled()
+  await expect(menu.getByRole('menuitem', { name: 'Send back' })).toBeEnabled()
+
+  // Locked, it stays where it is until it is unlocked, and Ctrl+A leaves it out.
+  await menu.getByRole('menuitem', { name: 'Lock' }).click()
+  const locked = page.getByRole('button', { name: 'Date, page 1: 7 Sep 2026, locked' })
+  await expect(locked).toBeFocused()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('Delete')
+  await dragAlong(page, start, [start[0] + 50, start[1] + 50])
+  expect(await middle(locked)).toEqual(near(start))
+  await expect(page.getByRole('group', { name: 'Date', exact: true }).getByRole('button')).toHaveText(['Unlock'])
+  await page.keyboard.press('Control+a')
+  await isChosen(locked, false)
+  await isChosen(dates(page).nth(0))
+  // Chosen with another, dragging the locked one moves neither.
+  const other = await middle(dates(page).nth(0))
+  await locked.click({ modifiers: ['Shift'] })
+  await isChosen(locked)
+  await dragAlong(page, start, [start[0] + 50, start[1] + 50])
+  expect(await middle(locked)).toEqual(near(start))
+  expect(await middle(dates(page).nth(0))).toEqual(near(other))
+  await locked.click()
+
+  // The menu key opens it too, for what has the focus.
+  await locked.focus()
+  await page.keyboard.press('Shift+F10')
+  await expect(menu.getByRole('menuitem', { name: 'Delete' })).toBeDisabled()
+  await page.keyboard.press('ArrowDown')
+  await expect(menu.getByRole('menuitem', { name: 'Unlock' })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(menu).toBeHidden()
+  await expect(locked).toHaveCount(0)
+  await expect(dates(page).nth(1)).toBeFocused()
+  await dates(page).nth(1).click({ button: 'right' })
+  await menu.getByRole('menuitem', { name: 'Delete' }).click()
+  await expect(dates(page)).toHaveCount(1)
+  expect(await middle(dates(page))).toEqual(near(copy))
+})
+
+test('a tool dragged onto a page places its item where it is let go', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Rail', await pdf(1))
+  const hint = page.getByText('Click where the date goes')
+  await placeDate(page, 500, 300)
+  const clicked = await middle(dates(page))
+  const from = await middle(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Date', exact: true }))
+
+  const ghost = page.locator('[data-ghost]')
+  await page.mouse.move(from[0], from[1])
+  await page.mouse.down()
+  await page.mouse.move(500, 420, { steps: 6 })
+  await expect(ghost).toBeVisible()
+  await page.mouse.up()
+  await expect(ghost).toHaveCount(0)
+  await expect(dates(page)).toHaveCount(2)
+  await expect(dates(page).nth(1)).toBeFocused()
+  expect(await middle(dates(page).nth(1))).toEqual(near([clicked[0], clicked[1] + 120]))
+  await expect(hint).toHaveCount(0)
+
+  // Let go on the tool, it is a click; off the document, or with Escape, nothing is placed.
+  await dragAlong(page, from, [from[0], from[1] + 20], from)
+  await expect(hint).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(hint).toHaveCount(0)
+  await dragAlong(page, from, [640, 28])
+  await page.mouse.move(from[0], from[1])
+  await page.mouse.down()
+  await page.mouse.move(500, 550, { steps: 6 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(hint).toHaveCount(0)
+  await expect(dates(page)).toHaveCount(2)
+
+  // With nothing to place yet, it asks, as a click does.
+  await dragAlong(page, await middle(tool(page)), [500, 550])
+  await expect(page.getByRole('dialog', { name: "What's your name?" })).toBeVisible()
+})
+
+test('a letter places its item in the middle, but not while typing', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Letters', await pdf(1))
+  await expect(region(page)).toBeFocused()
+  await page.keyboard.press('d')
+  await expect(dates(page)).toBeFocused()
+  const first = await middle(dates(page))
+  expect(first).toEqual(near(await middle(region(page))))
+  await page.keyboard.press('d') // not on top of the first, which would look as if nothing happened
+  await expect(dates(page)).toHaveCount(2)
+  expect(await middle(dates(page).nth(1))).toEqual(near([first[0] + 40 / 3, first[1] + 40 / 3]))
+
+  await page.keyboard.press('j')
+  const asked = page.getByRole('dialog', { name: "What's your job title?" })
+  await asked.getByLabel('Job title').pressSequentially('Head of d')
+  await page.keyboard.press('Enter')
+  await expect(asked).toBeHidden()
+  await page.keyboard.press('Enter')
+  await expect(named(page, 'Title, page 1: Head of d')).toBeFocused()
+  await properties(page).getByLabel('Text').press('End')
+  await properties(page).getByLabel('Text').pressSequentially('esign')
+  await expect(named(page, 'Title, page 1: Head of design')).toBeVisible()
+  await expect(dates(page)).toHaveCount(2)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 
@@ -1391,5 +1617,36 @@ test.describe('on a phone', () => {
     await expect(region(page)).toBeFocused()
     await region(page).evaluate((element) => (element.scrollTop = 0))
     await expect(named(page, 'Date, page 1: 2026-09-07')).toBeVisible()
+  })
+
+  test('a tool dragged up from the bar places its item, and a long press opens the menu', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+    const cdp = await page.context().newCDPSession(page)
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number }[]) =>
+      cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
+    await open(page, 'Hold', await pdf(1))
+    const from = await middle(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Date' }))
+    await touch('touchStart', { x: from[0], y: from[1] })
+    for (let step = 1; step <= 8; step++) {
+      await touch('touchMove', { x: from[0] + ((180 - from[0]) * step) / 8, y: from[1] + ((300 - from[1]) * step) / 8 })
+    }
+    await expect(page.locator('[data-ghost]')).toBeVisible()
+    await page.waitForTimeout(100) // or it flings, and the next tap only ends that
+    await touch('touchEnd')
+    await expect(dates(page)).toBeFocused()
+    expect(await middle(dates(page))).toEqual(near([180, 300]))
+
+    await page.touchscreen.tap(60, 200) // the page: nothing is chosen
+    await isChosen(dates(page), false)
+    const [x, y] = await middle(dates(page))
+    await touch('touchStart', { x, y })
+    await page.waitForTimeout(900)
+    await touch('touchEnd')
+    const menu = page.getByRole('menu')
+    await expect(menu).toBeVisible()
+    await menu.getByRole('menuitem', { name: 'Duplicate' }).tap()
+    await expect(menu).toBeHidden()
+    await expect(dates(page)).toHaveCount(2)
+    await expect(dates(page).nth(1)).toBeFocused()
   })
 })

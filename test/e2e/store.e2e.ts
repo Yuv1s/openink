@@ -292,17 +292,68 @@ const editing = (page: Page) =>
     const { mode, items, undo, redo, saved, selected, problem, pictures } = window.editor.state.getState()
     const reason = problem instanceof window.store.StoreError ? problem.reason : problem && 'other'
     const at = items.map(({ x }) => x)
-    return { mode, at, undo: undo.length, redo: redo.length, saved, selected: !!selected, reason, pictures: pictures.size }
+    return { mode, at, undo: undo.length, redo: redo.length, saved, selected: selected.length, reason, pictures: pictures.size }
   })
 const place = (page: Page, x = 10) =>
   page.evaluate(([place, x]) => window.editor.place({ ...place, x }, { type: 'signature', props: { pictureId: 'ink', ink: '#000' } }, new Blob(['png'])), [PLACE, x] as const)
 const move = (page: Page, x: number, held = false) =>
   page.evaluate(
-    ([place, x, held]) => window.editor.change(window.editor.state.getState().items[0].id, { ...place, x }, held),
+    ([place, x, held]) => window.editor.change({ [window.editor.state.getState().items[0].id]: { ...place, x } }, held),
     [PLACE, x, held] as const,
   )
 const ready = (page: Page, mode = 'edit') => expect.poll(async () => (await editing(page)).mode).toBe(mode)
 const isSaved = (page: Page) => expect.poll(async () => (await editing(page)).saved).toBe(true)
+
+test('changes, copies and deletes several as one step, and leaves the locked ones alone', async ({ page }) => {
+  await open(page)
+  await edit(page, await add(page, 'several.pdf'))
+  await ready(page)
+  for (const x of [10, 20, 30]) await place(page, x)
+  /** Runs one change on the items, by their place in the order, and says what is there after it. */
+  const run = async (change: 'move' | 'hold' | 'same' | 'copy' | 'remove' | 'lock' | 'unlock' | 'undo' | 'redo' | 'front', ...which: number[]) => {
+    await page.evaluate(
+      ([change, which]) => {
+        const { editor } = window
+        const items = editor.state.getState().items.filter((_, at) => which.includes(at))
+        const ids = items.map(({ id }) => id)
+        const each = <T>(to: (item: (typeof items)[number]) => T) => Object.fromEntries(items.map((item) => [item.id, to(item)]))
+        if (change === 'undo') editor.undo()
+        else if (change === 'redo') editor.redo()
+        else if (change === 'same') editor.change(each(({ x }) => ({ x })))
+        else if (change === 'remove') editor.remove(ids)
+        else if (change === 'front') editor.order(ids[0], 1)
+        else if (change === 'copy') editor.duplicate(each((item) => ({ ...item, x: item.x + 5 })))
+        else if (change === 'lock' || change === 'unlock') editor.change(each(() => ({ locked: change === 'lock' })))
+        else editor.change(each(({ x }) => ({ x: x + 100 })), change === 'hold')
+      },
+      [change, which] as const,
+    )
+    const { at, undo, selected } = await editing(page)
+    return [at.join(' '), undo, selected]
+  }
+  expect(await run('move', 0, 2)).toEqual(['110 20 130', 4, 1])
+  expect(await run('hold', 0, 2)).toEqual(['210 20 230', 4, 1]) // the same two go on
+  expect(await run('hold', 0)).toEqual(['310 20 230', 5, 1]) // and one of them alone doesn't
+  expect(await run('undo')).toEqual(['210 20 230', 4, 1])
+  expect(await run('undo')).toEqual(['10 20 30', 3, 1])
+  expect(await run('same', 0, 2)).toEqual(['10 20 30', 3, 1]) // no step, and what undo came back from stays to redo
+  expect(await run('redo')).toEqual(['210 20 230', 4, 1])
+  expect(await run('undo')).toEqual(['10 20 30', 3, 1])
+  expect(await run('copy', 0, 1)).toEqual(['10 20 30 15 25', 4, 2])
+  expect(await run('undo')).toEqual(['10 20 30', 3, 0])
+
+  expect(await run('lock', 1)).toEqual(['10 20 30', 4, 0])
+  expect(await run('move', 0, 1)).toEqual(['110 20 30', 5, 0])
+  expect(await run('move', 1)).toEqual(['110 20 30', 5, 0])
+  expect(await run('front', 1)).toEqual(['110 20 30', 5, 0])
+  expect(await run('copy', 1)).toEqual(['110 20 30 25', 6, 1])
+  expect(await run('move', 3)).toEqual(['110 20 30 125', 7, 1]) // the copy isn't locked
+  expect(await run('remove', 0, 1, 2, 3)).toEqual(['20', 8, 0])
+  expect(await run('undo')).toEqual(['110 20 30 125', 7, 0])
+  expect(await run('unlock', 1)).toEqual(['110 20 30 125', 8, 0])
+  expect(await run('remove', 1)).toEqual(['110 30 125', 9, 0])
+  expect(await run('front', 1)).toEqual(['110 125 30', 10, 0])
+})
 
 test('saves every change with its undo history, across a reload', async ({ page }) => {
   await open(page)
@@ -316,7 +367,7 @@ test('saves every change with its undo history, across a reload', async ({ page 
   await move(page, 51, true) // a held key
   await move(page, 52, true)
   await isSaved(page)
-  expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0, selected: true, pictures: 1 })
+  expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0, selected: 1, pictures: 1 })
   const record = await page.evaluate((id) => window.store.getDocument(id), id)
   expect(record!.revision).toBeGreaterThan(0)
   expect((await page.evaluate(() => window.store.listDocuments()))[0].id).toBe(id) // the latest changed
@@ -330,7 +381,7 @@ test('saves every change with its undo history, across a reload', async ({ page 
   expect(await editing(page)).toMatchObject({ at: [10, 300], undo: 2, redo: 1 })
   await page.evaluate(() => window.editor.redo())
   expect(await editing(page)).toMatchObject({ at: [52, 300], undo: 3, redo: 0 })
-  await page.evaluate(() => window.editor.remove(window.editor.state.getState().items[0].id))
+  await page.evaluate(() => window.editor.remove([window.editor.state.getState().items[0].id]))
   expect(await editing(page)).toMatchObject({ at: [300], undo: 4 })
   await page.evaluate(() => window.editor.undo())
   expect(await editing(page)).toMatchObject({ at: [52, 300], redo: 1 })

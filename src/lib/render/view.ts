@@ -157,6 +157,20 @@ export class PdfView {
     return page?.read ? page : undefined
   }
 
+  /**
+   * The pages from `first` to `last` (0-based), drawn or not, and where each is in the column. One that isn't read yet,
+   * or not laid out at its own shape yet, is left out until it is.
+   */
+  laidOut(first = 0, last = this.#sizes.length - 1): ShownPage[] {
+    const pages: ShownPage[] = []
+    for (let index = first; index <= last; index++) {
+      const { read, ...paper } = this.#sizes[index]
+      const box = this.layout.boxes[index]
+      if (read && Math.abs(box.height / box.width - paper.height / paper.width) < 1e-6) pages.push({ ...paper, index, box })
+    }
+    return pages
+  }
+
   /** How far the pages are zoomed from fitting the width, which is 1. */
   get zoom() {
     return this.#zoom
@@ -280,17 +294,8 @@ export class PdfView {
     this.#pump()
   }
 
-  // A page not read yet, or not laid out at its own shape yet, is left out until it is.
   #tellShown() {
-    if (!this.#onPagesShown) return
-    const pages: ShownPage[] = []
-    const [first, last] = windowAround(this.#visible, this.#sizes.length)
-    for (let index = first; index <= last; index++) {
-      const { read, ...paper } = this.#sizes[index]
-      const box = this.layout.boxes[index]
-      if (read && Math.abs(box.height / box.width - paper.height / paper.width) < 1e-6) pages.push({ ...paper, index, box })
-    }
-    this.#onPagesShown(pages)
+    this.#onPagesShown?.(this.laidOut(...windowAround(this.#visible, this.#sizes.length)))
   }
 
   #place(index: number, stale?: Picture): Slot {

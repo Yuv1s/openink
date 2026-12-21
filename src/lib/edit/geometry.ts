@@ -105,6 +105,9 @@ export function around(a: Rect, b: Rect): Rect {
   return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y }
 }
 
+/** Whether they share more than an edge. */
+export const overlap = (a: Rect, b: Rect) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+
 /** A rectangle of a page as shown, in the column's CSS pixels. */
 export function toColumn({ x, y, w, h }: Rect, { box, width }: ShownPage): Box {
   const scale = box.width / width
@@ -115,8 +118,8 @@ export function toColumn({ x, y, w, h }: Rect, { box, width }: ShownPage): Box {
  * Where something `size` points big goes when its middle is let go at `middle` in the column: the page it is on, or
  * the nearest one, and its place on that page as shown, with `below` points left under it.
  */
-export function dropAt(pages: readonly ShownPage[], middle: Point, size: Size, below = 0): { page: ShownPage; rect: Rect } {
-  const distance = ({ box }: ShownPage) => Math.max(box.top - middle.top, middle.top - box.top - box.height)
+export function dropAt<Page extends ShownPage>(pages: readonly Page[], middle: Point, size: Size, below = 0): { page: Page; rect: Rect } {
+  const distance = ({ box }: Page) => Math.max(box.top - middle.top, middle.top - box.top - box.height)
   const page = pages.reduce((nearest, page) => (distance(page) < distance(nearest) ? page : nearest))
   const scale = page.box.width / page.width
   const rect = {

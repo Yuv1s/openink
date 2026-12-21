@@ -1,4 +1,4 @@
-import type { Rect, Rotation } from './geometry'
+import { overlap, type Rect, type Rotation } from './geometry'
 import type { DateFormat } from './text'
 
 /** What the signature picker makes (S3). */
@@ -23,7 +23,7 @@ export interface Place extends Rect {
 }
 
 /** Something placed on a page. */
-export type Item = Place & Content & { id: string }
+export type Item = Place & Content & { id: string; /** It can't be changed or deleted until it is unlocked. */ locked?: boolean }
 
 export const NAMES: Record<ItemType, string> = {
   signature: 'Signature',
@@ -49,6 +49,19 @@ export const MOST_STEPS = 100
 
 export const applyStep = (items: readonly Item[], step: Step): Item[] =>
   step.reduce((now, { at, before, after }) => now.toSpliced(at, before ? 1 : 0, ...(after ? [after] : [])), [...items])
+
+/**
+ * Puts an item in front of the next one on its page that it overlaps, or behind it (-1), so that it shows. Undefined
+ * where there is none. Only what an item shows itself counts, not the line under a signature.
+ */
+export function passNext(items: readonly Item[], id: string, by: 1 | -1): Step | undefined {
+  const at = items.findIndex((item) => item.id === id)
+  const item = items[at]
+  for (let to = at + by; item && items[to]; to += by) {
+    if (items[to].pageId === item.pageId && overlap(items[to], item)) return [{ at, before: item }, { at: to, after: item }]
+  }
+  return undefined
+}
 
 export const invertStep = (step: Step): Step =>
   step.toReversed().map(({ at, before, after }) => ({ at, before: after, after: before }))

@@ -1,6 +1,6 @@
 import { createStore } from 'zustand/vanilla'
 import { beforeClosing, getEdit, saveEdit, StoreError, type PictureRecord } from '../store'
-import { applyStep, invertStep, MOST_STEPS, type Content, type Item, type Place, type Step } from './items'
+import { applyStep, invertStep, MOST_STEPS, passNext, type Content, type Item, type Place, type Step } from './items'
 import type { DateFormat } from './text'
 
 export interface Editing {
@@ -11,7 +11,8 @@ export interface Editing {
   redo: Step[]
   /** blob: URLs, by picture id. */
   pictures: ReadonlyMap<string, string>
-  selected?: string
+  /** The ids of the chosen items. */
+  selected: string[]
   /** Every change is on the device. */
   saved: boolean
   /** Why the last changes aren't saved, or were left out ('changed'). The next save that works clears it. */
@@ -19,7 +20,10 @@ export interface Editing {
 }
 
 /** What can change about an item. Only what it already has of `props`. */
-export type Change = Partial<Place> & { props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat } }
+export type Change = Partial<Place> & {
+  locked?: boolean
+  props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat }
+}
 
 export type Editor = ReturnType<typeof startEditor>
 
@@ -48,6 +52,7 @@ function startEditor(documentId: string) {
     undo: [],
     redo: [],
     pictures: new Map(),
+    selected: [],
     saved: true,
   }))
   const { getState, setState } = state
@@ -76,7 +81,7 @@ function startEditor(documentId: string) {
     revision = edit.revision
     unsaved = false
     newPictures = []
-    setState({ items, undo, redo, pictures, selected: undefined, saved: true })
+    setState({ items, undo, redo, pictures, selected: [], saved: true })
   }
 
   const save = async () => {
@@ -112,24 +117,23 @@ function startEditor(documentId: string) {
     void flush()
   }
 
-  const commit = (step: Step, selected?: string) => {
+  /** The items as they are now, and those of the chosen ones that are still there. */
+  const show = (items: Item[], selected = getState().selected) => ({
+    items,
+    selected: selected.filter((id) => items.some((item) => item.id === id)),
+  })
+
+  const commit = (step: Step, selected?: string[]) => {
     const { items, undo } = getState()
-    changed({ items: applyStep(items, step), undo: [...undo, step].slice(-MOST_STEPS), redo: [], selected })
+    changed({ ...show(applyStep(items, step), selected), undo: [...undo, step].slice(-MOST_STEPS), redo: [] })
   }
 
   const travel = (from: 'undo' | 'redo', to: 'undo' | 'redo') => {
-    const { mode, items, selected, [from]: steps, [to]: others } = getState()
+    const { mode, items, [from]: steps, [to]: others } = getState()
     const step = steps.at(-1)
     if (mode !== 'edit' || !step) return
     const now = applyStep(items, from === 'undo' ? invertStep(step) : step)
-    const still = now.some(({ id }) => id === selected)
-    changed({ items: now, [from]: steps.slice(0, -1), [to]: [...others, step], selected: still ? selected : undefined })
-  }
-
-  const find = (id: string) => {
-    const { mode, items } = getState()
-    const at = mode === 'edit' ? items.findIndex((item) => item.id === id) : -1
-    return at < 0 ? undefined : { at, before: items[at] }
+    changed({ ...show(now), [from]: steps.slice(0, -1), [to]: [...others, step] })
   }
 
   const edit = async () => {
@@ -180,7 +184,7 @@ function startEditor(documentId: string) {
   const editor = {
     state,
 
-    select: (selected?: string) => setState({ selected }),
+    select: (selected: string[]) => setState({ selected }),
 
     /** Adds something to a page, and selects it. `png` is the picture it shows, if it shows one. */
     place(place: Place, content: Content, png?: Blob) {
@@ -192,26 +196,64 @@ function startEditor(documentId: string) {
         setState({ pictures: new Map(pictures).set(id, URL.createObjectURL(png)) })
       }
       const after: Item = { ...place, ...content, id: crypto.randomUUID() }
-      commit([{ at: items.length, after }], after.id)
+      commit([{ at: items.length, after }], [after.id])
     },
 
-    /** Changes an item. While it is `held`, as a key is or a text being typed, its changes are one step to undo. */
-    change(id: string, { props, ...place }: Change, held = false) {
-      const found = find(id)
-      if (!found) return
-      const { items, undo, redo } = getState()
+    /**
+     * Changes items, by id, as one step to undo. While they are `held`, as a key is or a text being typed, further
+     * changes to the same ones are part of that step. A locked item is left as it is, until this unlocks it.
+     */
+    change(changes: Readonly<Record<string, Change>>, held = false) {
+      const { mode, items, undo, redo } = getState()
+      if (mode !== 'edit') return
+      const step = items.flatMap((before, at) => {
+        const change = changes[before.id]
+        if (!change || (before.locked && change.locked === undefined)) return []
+        const { props, ...rest } = change
+        return [{ at, before, after: { ...before, ...rest, props: { ...before.props, ...props } } as Item }]
+      })
+      // What changes nothing is no step, and leaves what there is to redo. One that changes some keeps them all, so a held key's step stays the same length.
+      const unchanged = ({ before }: { before: Item }) => {
+        const { props = {}, ...rest } = changes[before.id]
+        return same(rest, before) && same(props, before.props)
+      }
+      if (step.every(unchanged)) return
       const last = undo.at(-1)
-      const after = { ...found.before, ...place, props: { ...found.before.props, ...props } } as Item
       // With something to redo, the last step is one that undo came back to, and not part of this.
-      if (held && !redo.length && last?.length === 1 && last[0].before && last[0].after === found.before) {
-        const step = [{ ...last[0], after }]
-        changed({ items: applyStep(items, [{ ...found, after }]), undo: [...undo.slice(0, -1), step], redo: [] })
-      } else commit([{ ...found, after }], id)
+      const goesOn =
+        held && !redo.length && last?.length === step.length && step.every(({ before }, n) => last[n].before && last[n].after === before)
+      if (!goesOn) return commit(step)
+      const longer = step.map((patch, n) => ({ ...patch, before: last[n].before }))
+      changed({ items: applyStep(items, step), undo: [...undo.slice(0, -1), longer], redo: [] })
     },
 
-    remove(id: string) {
-      const found = find(id)
-      if (found) commit([found])
+    /** Puts a copy of each of these items at its new place, in front of everything, and selects the copies. */
+    duplicate(places: Readonly<Record<string, Place>>) {
+      const { mode, items } = getState()
+      if (mode !== 'edit') return
+      const copies = items
+        .filter(({ id }) => places[id])
+        .map((item): Item => ({ ...item, ...places[item.id], id: crypto.randomUUID(), locked: false }))
+      if (!copies.length) return
+      commit(
+        copies.map((after, n) => ({ at: items.length + n, after })),
+        copies.map(({ id }) => id),
+      )
+    },
+
+    /** Deletes those of these items that aren't locked. */
+    remove(ids: readonly string[]) {
+      const { mode, items } = getState()
+      if (mode !== 'edit') return
+      const step = items.flatMap((before, at) => (ids.includes(before.id) && !before.locked ? [{ at, before }] : []))
+      if (step.length) commit(step.toReversed()) // the last one first, so every place still holds
+    },
+
+    /** Puts an item in front of the next one it overlaps, or behind it (-1). */
+    order(id: string, by: 1 | -1) {
+      const { mode, items } = getState()
+      const step = mode === 'edit' ? passNext(items, id, by) : undefined
+      if (step && !step[0].before?.locked) commit(step)
     },
 
     undo: () => travel('undo', 'redo'),
@@ -225,7 +267,7 @@ function startEditor(documentId: string) {
     /** Saves what is left, and lets another tab edit. What can't be saved yet stays, for openEditor and saveLeft. */
     async close() {
       left.set(documentId, editor)
-      setState({ selected: undefined })
+      setState({ selected: [] })
       await flush()
       if (left.get(documentId) !== editor || waiting()) return
       left.delete(documentId)
@@ -239,3 +281,10 @@ function startEditor(documentId: string) {
   }
   return editor
 }
+
+// Near enough for a place that went through a turned page and back.
+const same = (change: object, item: object) =>
+  Object.entries(change).every(([key, value]) => {
+    const was = (item as Record<string, unknown>)[key]
+    return typeof value === 'number' && typeof was === 'number' ? Math.abs(value - was) < 1e-6 : Object.is(value, was)
+  })

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useEffectEvent, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 import { flushSync } from 'react-dom'
 import {
   ArrowLeft,
@@ -18,15 +18,16 @@ import {
   Undo2,
   UserRound,
 } from 'lucide-react'
-import { createStore, useStore } from 'zustand'
+import { createStore, useStore, type StoreApi } from 'zustand'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor } from '@/lib/edit/editor'
-import { dropAt, upright, type ShownPage } from '@/lib/edit/geometry'
+import { dropAt, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { NAMES, type Content, type ItemType } from '@/lib/edit/items'
 import { aspectOf, DATE_FORMATS, LINE_HEIGHT, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
+import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
 import { PdfView } from '@/lib/render'
 import {
@@ -41,6 +42,7 @@ import {
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, hasFiles, openDocument } from '@/opening'
+import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
 import { Thumbnails } from '@/screens/Thumbnails'
@@ -78,6 +80,13 @@ const textToPlace = (content: Content): Placing => {
   return { content, width: height * aspectOf(textOf(content) ?? ''), height }
 }
 
+// What places each in the middle of the view (D54). T and X are kept for Text and Cross.
+const LETTERS: Record<string, ItemType> = { s: 'signature', i: 'initials', d: 'date', n: 'name', e: 'email', c: 'company', j: 'title' }
+const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<ItemType, string>
+
+/** Where the pointer is, for what follows it. */
+type Hover = StoreApi<{ at?: { x: number; y: number }; over: boolean }>
+
 // What the hint calls it.
 const WHAT: Record<ItemType, string> = {
   signature: 'your signature goes',
@@ -103,6 +112,11 @@ export function Viewer({ id }: { id: string }) {
   const tool = useRef<HTMLElement>(null) // the one last used
   const panel = useRef<HTMLElement>(null)
   const choice = useRef(0) // counts the tools chosen
+  // A press on a tool, which a drag makes a choice of it.
+  const rail = useRef<{ type: ItemType; button: HTMLElement; x: number; y: number; moved: boolean; what?: Promise<Placing | undefined>; turn?: number }>(undefined)
+  const toolClick = useRef(true) // false for the click that ends a drag
+  const [hover] = useState<Hover>(() => createStore(() => ({ over: false })))
+  const [carried, setCarried] = useState<Placing>() // dragged from a tool
   const unkept = useRef<Profile>({}) // what there was no room to save
   // A store, so what is laid over the pages moves in the same frame as they do, and nothing else is rendered again.
   const [shownPages] = useState(() => createStore<{ pages: ShownPage[] }>(() => ({ pages: [] })))
@@ -171,7 +185,7 @@ export function Viewer({ id }: { id: string }) {
 
   // With nothing chosen there is nothing to show in them.
   const state = shown?.editor.state
-  useEffect(() => state?.subscribe(({ selected }) => !selected && setPropertiesOpen(false)), [state])
+  useEffect(() => state?.subscribe(({ selected }) => !selected.length && setPropertiesOpen(false)), [state])
 
   // Only Home opens a dropped file. Here the browser would open it itself, in place of OpenInk.
   useEffect(() => {
@@ -223,10 +237,10 @@ export function Viewer({ id }: { id: string }) {
   }
 
   /**
-   * Goes on to place something: the default signature or initials, today's date, or what the profile has. Asks for
-   * what isn't there yet, and to `change` it.
+   * What to place: the default signature or initials, today's date, or what the profile has. Asks for what isn't there
+   * yet, and to `change` it, and then gives nothing: what is made there is placed as a click on its tool would.
    */
-  const choose = async (type: ItemType, change = false) => {
+  const choose = async (type: ItemType, change = false): Promise<Placing | undefined> => {
     setPropertiesOpen(false)
     const turn = ++choice.current
     const ink = INKS[0].color
@@ -236,26 +250,27 @@ export function Viewer({ id }: { id: string }) {
     setProfile(known)
     if (type === 'date') {
       const format = known.dateFormat ?? DATE_FORMATS[0]
-      return startPlacing(textToPlace({ type, props: { day: today(), format, ink } }))
+      return textToPlace({ type, props: { day: today(), format, ink } })
     }
     if (type !== 'signature' && type !== 'initials') {
       const text = known[type]
-      if (text && !change) return startPlacing(textToPlace({ type, props: { text, ink } }))
+      if (text && !change) return textToPlace({ type, props: { text, ink } })
       setPlacing(undefined)
       setAsking({ field: type, value: text ?? '' })
-      return setAskOpen(true)
+      return void setAskOpen(true)
     }
     const saved = await listSignatures(type).catch(() => undefined) // one can still be made and placed
     if (turn !== choice.current) return
     const usual = saved?.find(({ isDefault }) => isDefault)
-    if (usual && !change) return startPlacing(signatureToPlace(usual))
+    if (usual && !change) return signatureToPlace(usual)
     const askName = known.name === undefined && saved?.length === 0
     setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', askName })
     setPlacing(undefined) // the picker says what is placed now; what was may be deleted in it
     setPickerOpen(true)
   }
+  const chooseToPlace = (type: ItemType, change = false) => void choose(type, change).then((what) => what && startPlacing(what))
 
-  /** Gives the chosen item the focus, or the document when its page is scrolled too far away to be drawn. */
+  /** Gives a chosen item the focus, or the document when none is drawn. */
   const focusItem = () => {
     const item = view?.overlay.querySelector<HTMLElement>('[data-selected]')
     ;(item ?? scroller.current)?.focus({ preventScroll: true })
@@ -272,12 +287,101 @@ export function Viewer({ id }: { id: string }) {
     const { record, view, editor } = shown
     const column = view.overlay.getBoundingClientRect()
     const middle = { top: y - column.top, left: x - column.left }
-    const { page, rect } = dropAt(pages, middle, { width, height }, roomBelow(content))
+    const below = roomBelow(content)
+    const { page, rect: dropped } = dropAt(pages, middle, { width, height }, below)
+    const pageId = record.pages[page.index].pageId
+    // Exactly on top of another, it would look as if nothing happened, and print twice.
+    const others = editor.state.getState().items.flatMap((item) => (item.pageId === pageId ? [toShown(item, page)] : []))
+    const taken = (rect: Rect) => others.some(({ x, y }) => Math.abs(x - rect.x) < 0.5 && Math.abs(y - rect.y) < 0.5)
+    let rect = dropped
+    for (let tries = 0; tries < 20 && taken(rect); tries++) rect = beside(page, rect, below)
     flushSync(() => {
-      editor.place({ ...upright(rect, page), pageId: record.pages[page.index].pageId }, content, png)
+      editor.place({ ...upright(rect, page), pageId }, content, png)
       setPlacing(undefined)
     })
     focusItem() // so the arrow keys move it
+  }
+  const placeInMiddle = (what: Placing) => {
+    const { top, left, width, height } = scroller.current!.getBoundingClientRect()
+    place(what, left + width / 2, top + height / 2)
+  }
+
+  /** Whether a point of the window is on an element. */
+  const isOn = (element: Element | null, x: number, y: number) => {
+    const box = element?.getBoundingClientRect()
+    return !!box && x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+  }
+  // Pressing a tool and dragging chooses it, and places it where it is let go (D54).
+  const fromTool = {
+    onPointerDown: (event: PointerEvent<HTMLElement>, type: ItemType) => {
+      toolClick.current = true
+      if (event.button !== 0 || !event.isPrimary) return
+      rail.current = { type, button: event.currentTarget, x: event.clientX, y: event.clientY, moved: false }
+      event.currentTarget.setPointerCapture(event.pointerId) // a mouse that leaves it at once is still followed
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      const now = rail.current
+      if (!now) return
+      const [x, y] = [event.clientX, event.clientY]
+      if (!now.moved) {
+        if (Math.hypot(x - now.x, y - now.y) <= 3) return
+        now.moved = true
+        toolClick.current = false
+        tool.current = now.button
+        setPlacing(undefined)
+        now.what = choose(now.type)
+        now.turn = choice.current
+        void now.what.then((what) => {
+          if (rail.current !== now || now.turn !== choice.current) return
+          if (what) setCarried(what)
+          else rail.current = undefined // the question or the picker is open, as for a click
+        })
+      }
+      hover.setState({ at: { x, y }, over: isOn(scroller.current, x, y) })
+    },
+    onPointerUp: async (event: PointerEvent<HTMLElement>) => {
+      const now = rail.current
+      rail.current = undefined
+      if (!now?.moved) return
+      stopCarrying()
+      const [x, y] = [event.clientX, event.clientY]
+      const onTool = isOn(now.button, x, y)
+      if (!onTool && !isOn(scroller.current, x, y)) return void ++choice.current
+      const what = await now.what
+      if (!what || now.turn !== choice.current) return
+      if (onTool) startPlacing(what)
+      else place(what, x, y)
+    },
+    onPointerCancel: () => {
+      if (rail.current?.moved) cancelCarrying()
+      rail.current = undefined
+    },
+  }
+  const stopCarrying = () => {
+    setCarried(undefined)
+    hover.setState({ at: undefined })
+  }
+  const cancelCarrying = () => {
+    rail.current = undefined
+    ++choice.current
+    stopCarrying()
+  }
+
+  /** What is chosen, placed again a little beside where it is. */
+  const duplicate = () => {
+    if (!shown) return
+    const { editor, view, record } = shown
+    const { items, selected } = editor.state.getState()
+    const chosen = items.filter(({ id }) => selected.includes(id))
+    if (!chosen.length) return
+    flushSync(() => editor.duplicate(copyBeside(onSheets(chosen, sheetsOf(view.laidOut(), record.pages)))))
+    focusItem()
+  }
+  const chooseAll = () => {
+    if (!shown) return
+    const { editor } = shown
+    flushSync(() => editor.select(editor.state.getState().items.flatMap(({ id, locked }) => (locked ? [] : [id]))))
+    focusItem()
   }
   const closeProperties = () => {
     setPropertiesOpen(false)
@@ -297,17 +401,39 @@ export function Viewer({ id }: { id: string }) {
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (error) return
+    if (rail.current?.moved && event.key === 'Escape') return cancelCarrying()
     if (placing && event.key === 'Escape') return stopPlacing()
     if (placing && event.key === 'Enter' && event.target === scroller.current) {
-      const { top, left, width, height } = scroller.current!.getBoundingClientRect()
       event.preventDefault()
-      return place(placing, left + width / 2, top + height / 2)
+      return placeInMiddle(placing)
     }
-    if (!(event.ctrlKey || event.metaKey) || event.altKey) return
-    const { undo, redo } = (!pickerOpen && !askOpen && shown?.editor) || {} // the signature pad has its own undo
-    const action = { '+': zoomIn, '=': zoomIn, '-': zoomOut, '0': fit, z: event.shiftKey ? redo : undo, y: redo }[
-      event.key.toLowerCase()
-    ]
+    const target = event.target instanceof Element ? event.target : undefined
+    // The signature pad has its own undo, and a menu its own keys.
+    const editing = !pickerOpen && !askOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
+    const command = event.ctrlKey || event.metaKey
+    // In the document, not in a field or a dialog (WCAG 2.1.4).
+    const letter = !command && !event.altKey && !event.repeat && editing && scroller.current?.contains(target ?? null)
+    const type = letter && LETTERS[event.key.toLowerCase()]
+    if (type) {
+      event.preventDefault()
+      tool.current = scroller.current
+      return void choose(type).then((what) => what && placeInMiddle(what))
+    }
+    if (!command || event.altKey) return
+    const { undo, redo } = (editing && shown?.editor) || {}
+    const key = event.key.toLowerCase()
+    const typing = target?.matches('input, textarea, select, [contenteditable]')
+    if (key === 'd' && !typing) event.preventDefault() // the browser would keep a bookmark
+    const action = {
+      '+': zoomIn,
+      '=': zoomIn,
+      '-': zoomOut,
+      '0': fit,
+      z: event.shiftKey ? redo : undo,
+      y: redo,
+      d: editing && !typing && !event.repeat ? duplicate : undefined,
+      a: editing && !typing ? chooseAll : undefined,
+    }[key]
     if (!action) return
     event.preventDefault() // the browser would zoom the whole app
     action()
@@ -392,10 +518,12 @@ export function Viewer({ id }: { id: string }) {
           <Tools
             editor={shown.editor}
             covered={propertiesOpen}
-            onChoose={(type, button) => {
+            onChoose={(type, button, keyboard) => {
+              if (!keyboard && !toolClick.current) return void (toolClick.current = true)
               tool.current = button
-              void choose(type)
+              chooseToPlace(type)
             }}
+            dragging={fromTool}
           />
         )}
         <main className="relative min-h-0 min-w-0 flex-1 max-sm:order-2">
@@ -404,7 +532,11 @@ export function Viewer({ id }: { id: string }) {
             tabIndex={0}
             role="region"
             aria-label="Document"
-            onClick={(event) => (placing ? place(placing, event.clientX, event.clientY) : shown?.editor.select())}
+            onClick={(event) => (placing ? place(placing, event.clientX, event.clientY) : shown?.editor.select([]))}
+            onPointerMove={(event) =>
+              placing && event.pointerType !== 'touch' && hover.setState({ at: { x: event.clientX, y: event.clientY }, over: true })
+            }
+            onPointerLeave={() => !rail.current && hover.setState({ at: undefined })}
             className={cn(
               'pdf-pages size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
               placing && 'cursor-crosshair',
@@ -417,10 +549,21 @@ export function Viewer({ id }: { id: string }) {
               shownPages={shownPages}
               pages={shown.record.pages}
               signer={profile?.name ?? ''}
-              placing={placing !== undefined}
+              placing={(placing ?? carried) !== undefined} // its bar would be in the way
               propertiesOpen={propertiesOpen}
               onProperties={toggleProperties}
+              focusItem={focusItem}
+              onDuplicate={duplicate}
               scroller={scroller}
+            />
+          )}
+          {shown && (carried ?? placing) && (
+            <Following
+              what={(carried ?? placing)!}
+              onlyOver={!carried}
+              {...{ hover, shownPages }}
+              column={shown.view.overlay}
+              signer={profile?.name ?? ''}
             />
           )}
           <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex justify-center">
@@ -434,7 +577,7 @@ export function Viewer({ id }: { id: string }) {
                   <span className="hidden pointer-coarse:inline">Tap where {WHAT[placing.content.type]}.</span>
                 </p>
                 {placing.content.type !== 'date' && (
-                  <Button variant="ghost" onClick={() => void choose(placing.content.type, true)}>
+                  <Button variant="ghost" onClick={() => chooseToPlace(placing.content.type, true)}>
                     Change
                   </Button>
                 )}
@@ -622,11 +765,18 @@ interface ToolsProps {
   editor: Editor
   /** The properties are open, which on a phone take their place: there is no room for both and the page. */
   covered: boolean
-  onChoose: (type: ItemType, button: HTMLElement) => void
+  /** A click, or a key (`keyboard`), on a tool. */
+  onChoose: (type: ItemType, button: HTMLElement, keyboard: boolean) => void
+  dragging: {
+    onPointerDown: (event: PointerEvent<HTMLElement>, type: ItemType) => void
+    onPointerMove: (event: PointerEvent<HTMLElement>) => void
+    onPointerUp: (event: PointerEvent<HTMLElement>) => void
+    onPointerCancel: () => void
+  }
 }
 
 /** What can be put on a page: down the left side, or along the bottom on a phone. */
-function Tools({ editor, covered, onChoose }: ToolsProps) {
+function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   const [more, setMore] = useState(false)
   const look = 'h-14 flex-col gap-1 px-1 text-xs max-sm:w-1/4'
@@ -635,7 +785,11 @@ function Tools({ editor, covered, onChoose }: ToolsProps) {
       key={type}
       variant="ghost"
       disabled={mode !== 'edit'}
-      onClick={(event) => onChoose(type, event.currentTarget)}
+      title={`${NAMES[type]} (${LETTER[type]})`}
+      aria-keyshortcuts={LETTER[type]}
+      onClick={(event) => onChoose(type, event.currentTarget, event.detail === 0)}
+      onPointerDown={(event) => onPointerDown(event, type)}
+      {...dragging}
       className={cn(look, className)}
     >
       <Icon className="size-5" strokeWidth={1.5} aria-hidden />
@@ -648,7 +802,7 @@ function Tools({ editor, covered, onChoose }: ToolsProps) {
       role="group"
       aria-label="Tools"
       className={cn(
-        'flex shrink-0 border-t p-1 max-sm:flex-wrap-reverse sm:w-22 sm:flex-col sm:overflow-y-auto sm:border-t-0 sm:border-r sm:p-2 sm:[scrollbar-width:thin]',
+        'flex shrink-0 border-t p-1 max-sm:touch-none max-sm:flex-wrap-reverse sm:w-22 sm:touch-pan-y sm:flex-col sm:overflow-y-auto sm:border-t-0 sm:border-r sm:p-2 sm:[scrollbar-width:thin]',
         covered && 'max-sm:hidden',
       )}
     >
@@ -660,6 +814,29 @@ function Tools({ editor, covered, onChoose }: ToolsProps) {
       {MORE.map((tool) => button(tool, more ? undefined : 'max-sm:hidden'))}
     </div>
   )
+}
+
+interface FollowingProps {
+  what: Placing
+  /** Only over the document, as for a tool that was clicked. */
+  onlyOver: boolean
+  hover: Hover
+  shownPages: StoreApi<{ pages: ShownPage[] }>
+  column: HTMLElement
+  signer: string
+}
+
+// shortcut: never revoked, which keeps each signature chosen (a few kB) for as long as the page is open; revoke them on leaving the viewer if that grows.
+const pictures = new WeakMap<Blob, string>()
+const pictureOf = (png: Blob) => pictures.get(png) ?? pictures.set(png, URL.createObjectURL(png)).get(png)!
+
+/** What is about to be placed, under the pointer. */
+function Following({ what: { content, png, width, height }, onlyOver, hover, shownPages, column, signer }: FollowingProps) {
+  const { at, over } = useStore(hover)
+  const pages = useStore(shownPages, (state) => state.pages)
+  const picture = png && pictureOf(png)
+  if (!at || (onlyOver && !over)) return null
+  return <Ghost size={{ width, height }} faint={!over} {...{ content, picture, signer, pages, column, at }} />
 }
 
 interface NoticeProps {

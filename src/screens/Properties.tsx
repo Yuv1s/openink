@@ -1,5 +1,5 @@
 import { useId, useRef, useState, type RefObject } from 'react'
-import { Trash2, X } from 'lucide-react'
+import { Lock, LockOpen, Trash2, X } from 'lucide-react'
 import { useStore } from 'zustand'
 import { InkRow } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
@@ -35,8 +35,9 @@ interface PropertiesProps {
  */
 export function Properties({ ref, view, editor, pages, scroller, open, onClose, onFormat }: PropertiesProps) {
   const { mode, items, selected } = useStore(editor.state)
-  const item = items.find(({ id }) => id === selected)
-  const page = item && view.paperOf(pages.findIndex(({ pageId }) => pageId === item.pageId)) // it may be scrolled far away
+  const chosen = items.filter(({ id }) => selected.includes(id))
+  // What changes the size of one item needs its page, which may be scrolled far away.
+  const page = chosen.length === 1 ? view.paperOf(pages.findIndex(({ pageId }) => pageId === chosen[0].pageId)) : undefined
   return (
     <aside
       ref={ref}
@@ -49,8 +50,10 @@ export function Properties({ ref, view, editor, pages, scroller, open, onClose, 
         !open && 'max-lg:hidden',
       )}
     >
-      {mode === 'edit' && page && <Details key={item.id} {...{ item, page, editor, scroller, onClose, onFormat }} />}
-      {mode === 'edit' && !page && (
+      {mode === 'edit' && chosen.length > 0 && (
+        <Details key={chosen.map(({ id }) => id).join()} {...{ chosen, page, editor, scroller, onClose, onFormat }} />
+      )}
+      {mode === 'edit' && !chosen.length && (
         <p className="text-pretty text-muted-foreground">Choose something you placed to change how it looks.</p>
       )}
     </aside>
@@ -58,82 +61,96 @@ export function Properties({ ref, view, editor, pages, scroller, open, onClose, 
 }
 
 interface DetailsProps extends Pick<PropertiesProps, 'editor' | 'scroller' | 'onClose' | 'onFormat'> {
-  item: Item
-  page: Paper
+  chosen: Item[]
+  page?: Paper
 }
 
-function Details({ item, page, editor, scroller, onClose, onFormat }: DetailsProps) {
+function Details({ chosen, page, editor, scroller, onClose, onFormat }: DetailsProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const id = useId()
   useFocusBack(wrapper, scroller)
+  const one = chosen.length === 1 && page ? chosen[0] : undefined
+  const locked = chosen.every((item) => item.locked)
+  const each = (change: Change) => Object.fromEntries(chosen.map((item) => [item.id, change]))
+  const inks = new Set(chosen.map(({ props }) => props.ink))
 
+  // Its text, format and line under it change its size.
   const change = (props: Change['props'], held?: boolean) => {
-    const next = { ...item, props: { ...item.props, ...props } } as Item
-    const rect = toShown(item, page)
+    if (!one || !page) return
+    const next = { ...one, props: { ...one.props, ...props } } as Item
+    const rect = toShown(one, page)
     const text = textOf(next)
     const to = keepOn(page, text === undefined ? rect : { ...rect, w: rect.h * aspectOf(text) }, roomBelow(next))
-    editor.change(item.id, { ...upright(to, page), props }, held)
+    editor.change({ [one.id]: { ...upright(to, page), props } }, held)
   }
 
   return (
     <div ref={wrapper} className="grid gap-5 max-sm:gap-3">
       <div className="flex min-h-9 items-center justify-between">
-        <h2 className="font-medium">{NAMES[item.type]}</h2>
+        <h2 className="font-medium text-balance">{chosen.length === 1 ? NAMES[chosen[0].type] : `${chosen.length} items`}</h2>
         <Button variant="ghost" size="icon" aria-label="Close" title="Close" onClick={onClose} className="-mr-2 lg:hidden">
           <X className="size-5" strokeWidth={1.5} />
         </Button>
       </div>
-      {'text' in item.props && <TextField text={item.props.text} onText={(text, held) => change({ text }, held)} />}
-      {item.type === 'date' && (
-        <div className="grid gap-2">
-          <label htmlFor={`${id}-format`} className="font-medium">
-            Format
-          </label>
-          <select
-            id={`${id}-format`}
-            value={item.props.format}
-            onChange={(event) => {
-              const format = event.target.value as DateFormat
-              change({ format })
-              onFormat(format)
-            }}
-            className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
-          >
-            {DATE_FORMATS.map((format) => (
-              <option key={format} value={format}>
-                {formatDay(item.props.day, format) + (ORDER[format] ?? '')}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
-      <div className="flex items-center justify-between">
-        <p aria-hidden className="font-medium">
-          Ink
-        </p>
-        <InkRow ink={item.props.ink} onInk={(ink) => change({ ink })} />
-      </div>
-      {item.type === 'signature' && (
-        <div className="grid gap-1">
-          <label className="flex items-center gap-2.5 pointer-coarse:min-h-11">
-            <input
-              type="checkbox"
-              checked={item.props.idLine ?? false}
-              onChange={(event) => change({ idLine: event.target.checked })}
-              aria-describedby={`${id}-line`}
-              className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            />
-            Name, date and ID under it
-          </label>
-          <p id={`${id}-line`} className="text-pretty text-muted-foreground">
-            The date and ID are filled in when you finish.
+      <fieldset disabled={locked} className="grid min-w-0 gap-5 disabled:opacity-50 max-sm:gap-3">
+        {one && 'text' in one.props && <TextField text={one.props.text} onText={(text, held) => change({ text }, held)} />}
+        {one?.type === 'date' && (
+          <div className="grid gap-2">
+            <label htmlFor={`${id}-format`} className="font-medium">
+              Format
+            </label>
+            <select
+              id={`${id}-format`}
+              value={one.props.format}
+              onChange={(event) => {
+                const format = event.target.value as DateFormat
+                change({ format })
+                onFormat(format)
+              }}
+              className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
+            >
+              {DATE_FORMATS.map((format) => (
+                <option key={format} value={format}>
+                  {formatDay(one.props.day, format) + (ORDER[format] ?? '')}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div className="flex items-center justify-between">
+          <p aria-hidden className="font-medium">
+            Ink
           </p>
+          <InkRow ink={inks.size === 1 ? chosen[0].props.ink : ''} onInk={(ink) => editor.change(each({ props: { ink } }))} />
         </div>
-      )}
-      <Button variant="outline" onClick={() => editor.remove(item.id)}>
-        <Trash2 className="size-5" strokeWidth={1.5} aria-hidden />
-        Delete
-      </Button>
+        {one?.type === 'signature' && (
+          <div className="grid gap-1">
+            <label className="flex items-center gap-2.5 pointer-coarse:min-h-11">
+              <input
+                type="checkbox"
+                checked={one.props.idLine ?? false}
+                onChange={(event) => change({ idLine: event.target.checked })}
+                aria-describedby={`${id}-line`}
+                className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
+              Name, date and ID under it
+            </label>
+            <p id={`${id}-line`} className="text-pretty text-muted-foreground">
+              The date and ID are filled in when you finish.
+            </p>
+          </div>
+        )}
+      </fieldset>
+      <div className="grid grid-cols-2 gap-2">
+        <Button variant="outline" onClick={() => editor.change(each({ locked: !locked }))}>
+          {locked ? <LockOpen className="size-5" strokeWidth={1.5} aria-hidden /> : <Lock className="size-5" strokeWidth={1.5} aria-hidden />}
+          {locked ? 'Unlock' : 'Lock'}
+        </Button>
+        <Button variant="outline" disabled={locked} onClick={() => editor.remove(chosen.map((item) => item.id))}>
+          <Trash2 className="size-5" strokeWidth={1.5} aria-hidden />
+          Delete
+        </Button>
+      </div>
     </div>
   )
 }
