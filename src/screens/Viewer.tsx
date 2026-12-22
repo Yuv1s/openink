@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
+import { FinishDialog } from '@/components/FinishDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
@@ -29,7 +30,7 @@ import { NAMES, type Content, type ItemType } from '@/lib/edit/items'
 import { aspectOf, DATE_FORMATS, LINE_HEIGHT, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
-import { PdfView } from '@/lib/render'
+import { PdfView, type OpenPdf } from '@/lib/render'
 import {
   getProfile,
   isPersisted,
@@ -41,7 +42,7 @@ import {
   type Profile,
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, hasFiles, openDocument } from '@/opening'
+import { explain, finishDocument, hasFiles, openDocument } from '@/opening'
 import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
@@ -56,7 +57,9 @@ const percentOf = (view: PdfView) => (view.scale / REAL_SIZE) * 100
 
 interface Shown {
   record: DocumentRecord
-  signed: boolean | undefined
+  pdf: OpenPdf
+  /** It took a password. */
+  locked: boolean
   view: PdfView
   editor: Editor
   count: number
@@ -124,6 +127,8 @@ export function Viewer({ id }: { id: string }) {
   const [pickerOpen, setPickerOpen] = useState(false)
   const [asking, setAsking] = useState<Asking>()
   const [askOpen, setAskOpen] = useState(false)
+  const [finishOpen, setFinishOpen] = useState(false)
+  const finishButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Profile>()
   const [placing, setPlacing] = useState<Placing>() // until the person says where
   const [propertiesOpen, setPropertiesOpen] = useState(false) // in a wide window they are always there
@@ -162,7 +167,7 @@ export function Viewer({ id }: { id: string }) {
           void pdf.close()
         }
         setProfile(known)
-        setShown({ record, signed: pdf.signed, view, editor, count: pdf.doc.numPages })
+        setShown({ record, pdf, locked, view, editor, count: pdf.doc.numPages })
         // Said once, after the import (D12). From then on Home says it, beside the download.
         if (isNew) void isPersisted().then((persisted) => live && setAtRisk(persisted === false))
         // Recent shows an icon without one. The next open tries again, except for a PDF its password keeps private.
@@ -409,7 +414,7 @@ export function Viewer({ id }: { id: string }) {
     }
     const target = event.target instanceof Element ? event.target : undefined
     // The signature pad has its own undo, and a menu its own keys.
-    const editing = !pickerOpen && !askOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
+    const editing = !pickerOpen && !askOpen && !finishOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
     const command = event.ctrlKey || event.metaKey
     // In the document, not in a field or a dialog (WCAG 2.1.4).
     const letter = !command && !event.altKey && !event.repeat && editing && scroller.current?.contains(target ?? null)
@@ -487,14 +492,20 @@ export function Viewer({ id }: { id: string }) {
             {title}
           </h1>
         )}
-        {shown && !error && <Changes editor={shown.editor} />}
+        {shown && !error && (
+          <Changes editor={shown.editor}>
+            <Button ref={finishButton} className="ml-1" onClick={() => setFinishOpen(true)}>
+              Finish
+            </Button>
+          </Changes>
+        )}
       </header>
 
       {/* Always here, like the status below, so a notice is read out as it arrives. */}
       <div role="status" className="shrink-0">
-        {shown && shown.signed !== false && !error && (
+        {shown && shown.pdf.signed !== false && !error && (
           <Notice>
-            {shown.signed
+            {shown.pdf.signed
               ? 'This PDF is already signed. Changing it here will break those signatures.'
               : "OpenInk couldn't check whether this PDF is already signed. If it is, changing it here will break those signatures."}
           </Notice>
@@ -670,6 +681,18 @@ export function Viewer({ id }: { id: string }) {
         }}
         onClosed={onDialogClosed}
       />
+      {shown && (
+        <FinishDialog
+          open={finishOpen}
+          editor={shown.editor}
+          pages={shown.record.pages}
+          title={shown.record.title}
+          locked={shown.locked}
+          finish={(signal) => finishDocument(shown.record, shown.pdf, profile?.name ?? '', signal)}
+          onClose={() => setFinishOpen(false)}
+          onClosed={() => finishButton.current?.focus()}
+        />
+      )}
       <FieldDialog
         open={askOpen}
         asking={asking}
@@ -686,7 +709,7 @@ export function Viewer({ id }: { id: string }) {
 }
 
 /** Whether the changes are on the device, and undo and redo. */
-function Changes({ editor }: { editor: Editor }) {
+function Changes({ editor, children }: { editor: Editor; children: ReactNode }) {
   const { mode, saved, problem, undo, redo } = useStore(editor.state)
   const [slow, setSlow] = useState(false)
   // Most saves are over before anyone could read "Saving…".
@@ -716,6 +739,7 @@ function Changes({ editor }: { editor: Editor }) {
       <Button variant="ghost" size="icon" aria-label="Redo" title="Redo" aria-disabled={!redo.length} onClick={editor.redo}>
         <Redo2 className="size-5" strokeWidth={1.5} />
       </Button>
+      {children}
     </div>
   )
 }

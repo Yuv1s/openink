@@ -1647,6 +1647,149 @@ test('initials go on every page once, at the same place, and one undo takes them
   await expect(item).toBeVisible()
 })
 
+const finishDialog = (page: Page) => page.getByRole('dialog', { name: 'Finish and download' })
+/** Finishes the open document and gives back the file it downloads. */
+async function finish(page: Page) {
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  const downloading = page.waitForEvent('download')
+  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  const download = await downloading
+  return { name: download.suggestedFilename(), buffer: readFileSync(await download.path()) }
+}
+
+/** Shows a page whole and gives back how dark it is, in squares of 8 by 8 pixels. */
+async function darkness(page: Page, number: number) {
+  await page.getByRole('navigation', { name: 'Pages' }).locator('canvas').nth(number - 1).click()
+  const canvas = page.locator(`canvas[data-page="${number}"][data-drawn="worker"]`)
+  await expect(canvas).toBeInViewport({ ratio: 1 })
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur())
+  const { x, y, width, height } = await boxOf(canvas)
+  const shot = await page.screenshot({ clip: { x: x + 2, y: y + 2, width: width - 4, height: height - 4 } })
+  return page.evaluate(async (base64) => {
+    const image = new Image()
+    image.src = `data:image/png;base64,${base64}`
+    await image.decode()
+    const canvas = new OffscreenCanvas(Math.floor(image.width / 8), Math.floor(image.height / 8))
+    const context = canvas.getContext('2d')!
+    context.imageSmoothingQuality = 'high'
+    context.drawImage(image, 0, 0, canvas.width * 8, canvas.height * 8, 0, 0, canvas.width, canvas.height)
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
+    return Array.from({ length: data.length / 4 }, (_, i) => 255 - data[i * 4])
+  }, shot.toString('base64'))
+}
+
+test('the finished PDF shows what was on screen, on turned, cropped, scaled and hostile pages', async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1400 })
+  const doc = await PDFDocument.create()
+  for (const turn of [0, 90, 180, 270]) {
+    const sheet = doc.addPage([612, 792])
+    sheet.setCropBox(40, 60, 500, 640)
+    sheet.setRotation(degrees(turn))
+  }
+  doc.addPage([306, 396]).node.set(PDFName.of('UserUnit'), doc.context.obj(2))
+  // Leaves the page scaled and coloured, and a string open for whatever comes after it. Red isn't dark to darkness().
+  const hostile = 'q\0 0.5 0 0 0.5 0 0 cm q\0 1 0 0 rg 100 100 300 60 re f /OpenInk0 Do (never closed'
+  doc.addPage([612, 792]).node.set(PDFName.of('Contents'), doc.context.register(doc.context.stream(hostile)))
+  await open(page, 'All ways', Buffer.from(await doc.save()))
+  const pages = [1, 2, 3, 4, 5, 6]
+  const strip = page.getByRole('navigation', { name: 'Pages' }).locator('canvas')
+  for (const number of pages) {
+    await strip.nth(number - 1).click()
+    const canvas = page.locator(`canvas[data-page="${number}"][data-drawn="worker"]`)
+    await expect(canvas).toBeInViewport({ ratio: 1 })
+    if (number === 1) await drawSignature(page)
+    else await tool(page).click()
+    await expect(page.getByText('Click where')).toBeVisible()
+    const { x, y, width, height } = await boxOf(canvas)
+    await page.mouse.click(x + width * 0.3, y + height * 0.25)
+    await placeDate(page, x + width * 0.7, y + height * 0.8)
+  }
+  await saved(page)
+  // Finishing doesn't give out an ID until a signature in the file holds it.
+  await page.keyboard.press('Escape')
+  await region(page).click({ position: { x: 5, y: 5 } })
+  await page.evaluate(() => {
+    const change = () => {
+      for (const line of document.querySelectorAll('[data-id-line]')) {
+        if (line.textContent!.includes(' · ID')) line.textContent = line.textContent!.replace(/ · ID.*/, '')
+      }
+    }
+    change()
+    new MutationObserver(change).observe(document.body, { childList: true, subtree: true, characterData: true })
+  })
+  const before: number[][] = []
+  for (const number of pages) before.push(await darkness(page, number))
+
+  const { name, buffer } = await finish(page)
+  expect(name).toBe('All ways - signed.pdf')
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(pageOne(page)).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'All ways - signed' })).toBeVisible()
+  for (const number of pages) {
+    const now = await darkness(page, number)
+    const was = before[number - 1]
+    const total = was.reduce((sum, value) => sum + value, 0)
+    expect(total).toBeGreaterThan(4000) // the date alone is under 2000
+    const apart = now.reduce((sum, value, i) => sum + Math.abs(value - was[i]), 0) / total
+    expect(apart, `page ${number}`).toBeLessThan(0.4) // up to 0.21 when right, 0.7 or more when 5 pixels off
+  }
+})
+
+test('Finish says what is there and what is not, and what the copy leaves out', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  for (let n = 0; n < 5; n++) doc.addPage([612, 792])
+  doc.addJavaScript('hello', 'app.alert(1)')
+  await open(page, 'Contract', Buffer.from(await doc.save()))
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText('Nothing is on this document yet.')
+  await expect(finishDialog(page).getByRole('button', { name: 'Finish and download' })).toBeHidden()
+  await finishDialog(page).getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByRole('button', { name: 'Finish', exact: true })).toBeFocused()
+
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await placeDate(page, 600, 500)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText('1 signature and 1 date on 1 page.')
+  await expect(finishDialog(page)).toContainText('Nothing is on pages 2–5.')
+  await expect(finishDialog(page)).toContainText('By finishing, you agree this is your legal electronic signature.')
+  await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+
+  const { buffer } = await finish(page)
+  const done = page.getByRole('dialog', { name: 'Your signed PDF is ready' })
+  await expect(done).toContainText('“Contract - signed.pdf” is in your downloads.')
+  await expect(done).toContainText('The copy leaves out scripts.')
+  expect(buffer.toString('latin1')).not.toContain('app.alert')
+  const again = page.waitForEvent('download')
+  await done.getByRole('button', { name: 'Download again' }).click()
+  expect((await again).suggestedFilename()).toBe('Contract - signed.pdf')
+  await done.getByRole('button', { name: 'Done' }).click()
+  await expect(done).toBeHidden()
+  await expect(placed(page)).toBeVisible() // the document itself is as it was
+})
+
+test('the finished copy of a locked PDF opens without its password, and says so first', async ({ page }) => {
+  const locked = readFileSync(fileURLToPath(new URL('../fixtures/encrypted/aes-128.pdf', import.meta.url)))
+  await page.goto('/')
+  await choose(page, 'Locked.pdf', locked)
+  const asking = page.getByRole('dialog', { name: 'This PDF needs a password' })
+  await asking.getByLabel('Password').fill('openink-user')
+  await asking.getByLabel('Password').press('Enter')
+  await expect(pageOne(page)).toBeVisible()
+  const { x, y, width } = await boxOf(pageOne(page))
+  await placeDate(page, x + width / 2, y + 100)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText("This PDF has a password. The signed copy won't have one.")
+  await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+  const { name, buffer } = await finish(page)
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(pageOne(page)).toBeVisible()
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 

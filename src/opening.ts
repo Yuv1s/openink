@@ -1,5 +1,6 @@
+import { finish } from '@/lib/export'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
-import { addDocument, getDocument, getSources, StoreError, type DocumentRecord } from '@/lib/store'
+import { addDocument, getDocument, getEdit, getSources, StoreError, type DocumentRecord } from '@/lib/store'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
 
@@ -86,6 +87,15 @@ export async function openDocument(id: string, ask: AskPassword): Promise<Opened
   if (!opened) return undefined
   if (opened.password !== undefined) passwords.set(id, opened.password)
   return { record, pdf: opened.pdf, isNew: false, locked: opened.password !== undefined }
+}
+
+/** Makes the finished copy of an open document, from what is saved of it. */
+export async function finishDocument({ id, pages }: DocumentRecord, { doc }: OpenPdf, signer: string, signal: AbortSignal) {
+  const [edit, [source]] = await Promise.all([getEdit(id), getSources(id)])
+  if (!edit || !source) throw new OpenError('gone')
+  const { items, pictures } = edit
+  const bytes = new Uint8Array(await source.bytes.arrayBuffer())
+  return finish({ doc, source: bytes, password: passwords.get(id), pages, items, pictures, signer, signal })
 }
 
 /** Drops what this page holds for a document: its password, and the PDF an import opened that no viewer took. */

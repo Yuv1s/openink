@@ -65,3 +65,16 @@ export function passNext(items: readonly Item[], id: string, by: 1 | -1): Step |
 
 export const invertStep = (step: Step): Step =>
   step.toReversed().map(({ at, before, after }) => ({ at, before: after, after: before }))
+
+/** The pages with nothing on them, as "2, 5–7". */
+export function emptyPages(items: readonly Pick<Item, 'pageId'>[], pages: readonly { pageId: string }[]) {
+  const used = new Set(items.map(({ pageId }) => pageId))
+  const runs: [from: number, to: number][] = []
+  pages.forEach(({ pageId }, index) => {
+    if (used.has(pageId)) return
+    const last = runs.at(-1)
+    if (last?.[1] === index) last[1]++
+    else runs.push([index + 1, index + 1])
+  })
+  return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ')
+}

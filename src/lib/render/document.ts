@@ -54,7 +54,7 @@ const dataUrl = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir
 const scripts = new Map<string, Promise<Blob>>()
 
 // D30: a worker started from a blob: URL inherits the page's CSP, which a worker started from its own URL would not.
-function workerScript(url: string): Promise<Blob> {
+export function workerScript(url: string): Promise<Blob> {
   let script = scripts.get(url)
   if (!script) {
     script = fetch(url).then(async (response) => {

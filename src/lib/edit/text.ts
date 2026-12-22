@@ -30,7 +30,8 @@ export const textOf = ({ props }: Content) =>
 
 /** How tall a line is, for each point of its size. */
 export const LINE_HEIGHT = 1.25
-const FONT = '100px "Geist Variable", sans-serif' // the app's own
+export const FONT_FAMILY = '"Geist Variable", sans-serif' // the app's own
+const FONT = `100px ${FONT_FAMILY}`
 
 let ruler: CanvasRenderingContext2D | undefined
 
@@ -50,5 +51,5 @@ export const ID_LINE = { height: 12, size: 6.5 }
 /** The room an item needs under its rectangle. */
 export const roomBelow = ({ props }: Content) => ('idLine' in props && props.idLine ? ID_LINE.height : 0)
 
-export const idLineText = (name: string, day: string, id: string) =>
-  `${name ? `Signed by ${name}` : 'Signed'} · ${formatDay(day, 'd MMM yyyy')} · ID ${id}`
+export const idLineText = (name: string, day: string, id?: string) =>
+  `${name ? `Signed by ${name}` : 'Signed'} · ${formatDay(day, 'd MMM yyyy')}${id ? ` · ID ${id}` : ''}`

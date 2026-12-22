@@ -28,7 +28,7 @@ export function Face({ content, parts: { own, line }, picture }: { content: Cont
       {line && (
         <span
           data-id-line
-          className="absolute overflow-clip border-t border-neutral-400 whitespace-pre text-neutral-600 forced-color-adjust-none"
+          className="absolute overflow-clip border-t border-neutral-400 text-left whitespace-pre text-neutral-600 forced-color-adjust-none"
           style={{ ...line.box, fontSize: line.size, lineHeight: `${line.box.height}px` }}
         >
           {line.says}

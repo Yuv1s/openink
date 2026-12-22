@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
 import { baselinesOf, snap, snapBy } from '../src/lib/edit/guides'
-import { applyStep, invertStep, passNext, type Item, type Step } from '../src/lib/edit/items'
+import { applyStep, emptyPages, invertStep, passNext, type Item, type Step } from '../src/lib/edit/items'
 import { align, copyBeside, dropBy, nudge, onEveryPage, onSheets, type Sheet } from '../src/lib/edit/together'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
@@ -353,4 +353,12 @@ describe('initials on every page', () => {
     const other = [{ ...copies[0], props: { pictureId: 't', ink: '#000' } }, { ...copies[1], type: 'signature' }] as Item[]
     expect(where([one, ...other]).map(([id]) => id)).toEqual(['b', 'c', 'd', 'e'])
   })
+})
+
+it('lists the pages with nothing on them, with runs of them as one', () => {
+  const pages = Array.from({ length: 8 }, (_, index) => ({ pageId: `p${index + 1}` }))
+  const on = (...ids: string[]) => emptyPages(ids.map((pageId) => ({ pageId })), pages)
+  expect(on('p1', 'p3', 'p4', 'p8')).toBe('2, 5–7')
+  expect(on('p2')).toBe('1, 3–8')
+  expect(on(...pages.map(({ pageId }) => pageId))).toBe('')
 })
