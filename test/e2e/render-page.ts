@@ -31,11 +31,12 @@ declare global {
       thumbnailFirst(): Promise<string>
       tallThumbnail(): Promise<{ width: number; height: number }>
       mostDrawnAtOnce(): Promise<number>
+      firstBox(data: number[]): Promise<number[]>
       openFile(data: number[], password?: string): Promise<string>
       record(): void
       stop(): Recording
       open(timeoutMs: number): Promise<string>
-      breakWorkers(how: 'stall' | 'stall-renderer' | 'refuse-renderer'): void
+      breakWorkers(how: 'stall' | 'stall-parser' | 'stall-renderer' | 'refuse-renderer'): void
       muteWorkers(): void
       restoreWorkers(): number
       close(): Promise<void>
@@ -247,6 +248,12 @@ window.harness = {
     return most
   },
 
+  async firstBox(data) {
+    const opened = await openPdf(new Uint8Array(data))
+    await opened.close()
+    return opened.first.view
+  },
+
   async openFile(data, password) {
     try {
       await (await openPdf(new Uint8Array(data), { password })).close()
@@ -302,18 +309,18 @@ window.harness = {
   },
 
   // Breaks the workers started from now on, and counts those ended. 'stall' runs each on an empty script, so it never
-  // answers: to the page, exactly a parser stuck on a hostile file. The '-renderer' ways break only the second worker,
-  // as openPdf starts the renderer after the parser: 'stall-renderer' stalls it, 'refuse-renderer' makes starting it
-  // throw, as a browser that refuses it would.
+  // answers: to the page, exactly a worker stuck on a hostile file. The other ways break only the one they name, as
+  // openPdf starts the writer, the parser and the renderer in that order: 'refuse-renderer' makes starting it throw, as a
+  // browser that refuses it would.
   breakWorkers(how) {
     endedWorkers = 0
     let started = 0
     const silent = URL.createObjectURL(new Blob([''], { type: 'text/javascript' }))
     window.Worker = class extends RealWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
-        const renderer = ++started === 2
-        if (how === 'refuse-renderer' && renderer) throw new DOMException('Refused', 'SecurityError')
-        super(how === 'stall' || (how === 'stall-renderer' && renderer) ? silent : url, options)
+        const which = ['writer', 'parser', 'renderer'][started++]
+        if (how === `refuse-${which}`) throw new DOMException('Refused', 'SecurityError')
+        super(how === 'stall' || how === `stall-${which}` ? silent : url, options)
       }
       override terminate() {
         endedWorkers++

@@ -1,8 +1,6 @@
 import {
   getDocument,
   GlobalWorkerOptions,
-  PasswordException,
-  PasswordResponses,
   PDFWorker,
   VerbosityLevel,
   type PDFDocumentProxy,
@@ -11,6 +9,7 @@ import {
 // Bundled (not copied) so the build minifies them like the app and strips their console calls (D43).
 import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
+import { askWriter, until, workerScript, WriterError, writerScript } from '../writer'
 
 // Limits on untrusted input (§9, D25).
 const MAX_BYTES = 100 * 1024 * 1024
@@ -23,6 +22,7 @@ export class PdfError extends Error {
     | 'timeout'
     | 'too-large'
     | 'too-many-pages'
+    | 'picture-too-large'
     | 'renderer-failed'
     | 'needs-password'
     | 'wrong-password'
@@ -39,55 +39,43 @@ export interface OpenPdf {
   readonly doc: PDFDocumentProxy
   /** Page 1, already read, so the first paint waits for no other page. */
   readonly first: PDFPageProxy
-  /**
-   * Whether it already carries a digital signature. Undefined when one couldn't be read, which isn't a no. A form
-   * whose fields can't be read at all counts as having none: pdf.js doesn't tell the two apart.
-   */
-  readonly signed: boolean | undefined
-  /** Ends both workers and frees what the document held. */
+  /** Whether it already carries a digital signature, which the finished copy will leave out. */
+  readonly signed: boolean
+  /** Ends the workers and frees what the document held. */
   close(): Promise<void>
 }
 
 // pdf.js fetches its CMaps, standard fonts and image decoders from our own origin, on the main thread (D30).
 const dataUrl = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir}/`, document.baseURI).href
 
-const scripts = new Map<string, Promise<Blob>>()
-
-// D30: a worker started from a blob: URL inherits the page's CSP, which a worker started from its own URL would not.
-export function workerScript(url: string): Promise<Blob> {
-  let script = scripts.get(url)
-  if (!script) {
-    script = fetch(url).then(async (response) => {
-      if (!response.ok) throw new Error(`The PDF worker could not be loaded (HTTP ${response.status})`)
-      return new Blob([await response.arrayBuffer()], { type: 'text/javascript' })
-    })
-    script.catch(() => scripts.delete(url)) // so the next open tries again
-    scripts.set(url, script)
-  }
-  return script
-}
-
-// pdf.js's errors can quote the file, so none leaves as it is: a password it needs is said so, and anything else it
-// fails on is a broken file. A worker that won't start fails before pdf.js reads anything, and keeps its error.
-function fileError(error: unknown) {
-  if (error instanceof PdfError) return error
-  if (error instanceof PasswordException) {
-    return new PdfError(error.code === PasswordResponses.INCORRECT_PASSWORD ? 'wrong-password' : 'needs-password')
-  }
-  return new PdfError('broken')
-}
-
 /**
- * Opens a PDF in two fresh workers: one parses it and one draws its pages, so a hostile file can't hold up
- * the page. Rejects with a PdfError when the file is too big, has too many pages, is broken or needs a password
- * it wasn't given, or when opening it takes longer than `timeoutMs`; both workers are then stopped (D25).
+ * Opens a PDF in fresh workers: one reads it into the form that is signed later, so that what is shown is what is signed
+ * (D58), one parses that and one draws its pages. So a hostile file can't hold up the page. Rejects with a PdfError when
+ * the file is too big, has too many pages, is broken or needs a password it wasn't given, or when opening it takes longer
+ * than `timeoutMs`; the workers are then stopped (D25).
  */
 export async function openPdf(
   bytes: Uint8Array,
   { timeoutMs = OPEN_TIMEOUT_MS, password }: { timeoutMs?: number; password?: string } = {},
 ): Promise<OpenPdf> {
   if (bytes.length > MAX_BYTES) throw new PdfError('too-large')
-  const blobs = await Promise.all([workerScript(parserUrl), workerScript(rendererUrl)])
+  const [parserScript, rendererScript] = await Promise.all([workerScript(parserUrl), workerScript(rendererUrl), writerScript()])
+  const control = new AbortController()
+  const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
+  try {
+    const { pdf, signed } = await askWriter({ read: bytes, password }, control.signal)
+    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), signed }
+  } catch (error) {
+    if (!(error instanceof WriterError)) throw error
+    if (error.reason === 'password') throw new PdfError(password === undefined ? 'needs-password' : 'wrong-password')
+    throw new PdfError(error.reason === 'unreadable' ? 'broken' : error.reason)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Opens what the writer read, which has no password. */
+async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'signed'>> {
   // Whatever was started is ended on every way out, including a worker that fails to start.
   const urls: string[] = []
   const workers: Worker[] = []
@@ -109,12 +97,11 @@ export async function openPdf(
     // getDocument takes its renderer from this list as it is called; a worker draws for one document only.
     GlobalWorkerOptions.rendererPorts = [renderer]
     task = getDocument({
-      data: bytes.slice(), // pdf.js takes ownership of what it is given
-      password, // held in memory only, by pdf.js and whoever asked (D32)
+      data: pdf, // pdf.js takes ownership of it
       worker,
       // Warnings can quote the file, and outside text stays out of logs.
       verbosity: VerbosityLevel.ERRORS,
-      maxImageSize: 2 ** 26, // 67 megapixels: an A4 or US Legal page scanned at 600 dpi still shows
+      // No maxImageSize: pdf.js would leave a larger picture out without a word, so the writer refuses the file (D58).
       canvasMaxAreaInBytes: 2 ** 26, // an image over 64 MB of pixels is scaled down in the worker before it travels
       useWorkerFetch: false,
       useSystemFonts: false, // the shipped standard fonts, so a page looks the same on every device
@@ -131,20 +118,14 @@ export async function openPdf(
     GlobalWorkerOptions.rendererPorts = []
   }
 
-  let timer = 0
-  const watchdog = new Promise<never>((_, reject) => {
-    timer = window.setTimeout(() => reject(new PdfError('timeout')), timeoutMs)
-  })
   try {
-    const doc = await Promise.race([task.promise, watchdog])
+    const doc = await until(signal, task.promise)
     if (doc.numPages > MAX_PAGES) throw new PdfError('too-many-pages')
-    const signatures = doc.getSignatures().then((found) => found !== null, () => undefined)
-    const [first, signed] = await Promise.race([Promise.all([doc.getPage(1), signatures]), watchdog])
+    const first = await until(signal, doc.getPage(1))
     let closing: Promise<void> | undefined
     return {
       doc,
       first,
-      signed,
       // Once only: a view that fails closes the document, and its owner may close it again.
       close: () =>
         (closing ??= (async () => {
@@ -157,8 +138,7 @@ export async function openPdf(
     // A stuck parser never confirms, so pdf.js is told to stop and the workers are ended without waiting.
     task.destroy().catch(() => {})
     release()
-    throw fileError(error)
-  } finally {
-    clearTimeout(timer)
+    // pdf.js's errors can quote the file, so none leaves as it is.
+    throw error instanceof PdfError ? error : new PdfError('broken')
   }
 }

@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { expect, test, type Page } from '@playwright/test'
+import { PDFDocument, PDFName } from '@cantoo/pdf-lib'
 import { outDir } from '../helpers/pdftools'
 
 // Spike 2: a 300-page PDF on a mid-range phone, played as a Pixel 7 with its CPU slowed fourfold.
@@ -148,12 +149,14 @@ test('the open watchdog ends stuck workers, and the next PDF opens on fresh ones
   await page.evaluate(() => window.harness.generate(3))
   const workersBefore = page.workers().length
 
-  await page.evaluate(() => window.harness.breakWorkers('stall'))
-  const started = Date.now()
-  expect(await page.evaluate(() => window.harness.open(1000))).toBe('PdfError: timeout')
-  expect(Date.now() - started).toBeLessThan(5000)
-  expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(2) // the parser and the renderer
-  await expect.poll(() => page.workers().length).toBe(workersBefore)
+  for (const [how, ended] of [['stall', 1], ['stall-parser', 3]] as const) { // the writer alone, then all three
+    await page.evaluate((how) => window.harness.breakWorkers(how), how)
+    const started = Date.now()
+    expect(await page.evaluate(() => window.harness.open(1000))).toBe('PdfError: timeout')
+    expect(Date.now() - started).toBeLessThan(5000)
+    expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(ended)
+    await expect.poll(() => page.workers().length).toBe(workersBefore)
+  }
 
   await page.evaluate(() => window.harness.show())
   expect(await page.locator('canvas[data-page="1"]').getAttribute('data-drawn')).toBe('worker')
@@ -167,7 +170,7 @@ test('a worker that fails to start leaves no other worker running', async ({ pag
   const workersBefore = page.workers().length
   await page.evaluate(() => window.harness.breakWorkers('refuse-renderer'))
   expect(await page.evaluate(() => window.harness.open(20_000))).toBe('SecurityError: Refused')
-  expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(1) // the parser, started first
+  expect(await page.evaluate(() => window.harness.restoreWorkers())).toBe(2) // the writer and the parser, started first
   await expect.poll(() => page.workers().length).toBe(workersBefore)
 })
 
@@ -286,6 +289,18 @@ test('a password-protected PDF asks for its password, and a broken one says so',
   expect(await open(file, 'not the password')).toBe('PdfError: wrong-password')
   expect(await open(file, 'openink-user')).toBe('opened')
   expect(await open([...Buffer.from('%PDF-1.7\nnot really a PDF')])).toBe('PdfError: broken')
+})
+
+test('a PDF that can be read two ways is shown the way it is signed', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  const { node, ref } = doc.addPage([300, 400])
+  const clean = await doc.save({ useObjectStreams: false })
+  // A second copy of the page at the end: by itself pdf.js follows the xref to the first, and what signs reads the last.
+  const copy = `\n${ref.objectNumber} 0 obj\n<< /Type /Page /Parent ${node.get(PDFName.of('Parent'))} /MediaBox [0 0 900 900] >>\nendobj\n`
+  await openHarness(page)
+  const box = (data: Buffer) => page.evaluate((data) => window.harness.firstBox(data), [...data])
+  expect(await box(Buffer.from(clean))).toEqual([0, 0, 300, 400])
+  expect(await box(Buffer.concat([clean, Buffer.from(copy)]))).toEqual([0, 0, 900, 900])
 })
 
 test("a browser that can't give a canvas to a worker still shows the pages: pdf.js copies them in", async ({ page }) => {

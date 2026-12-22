@@ -1,7 +1,7 @@
 import {
   PDFArray,
+  PDFBool,
   PDFDict,
-  PDFDocument,
   PDFHexString,
   PDFName,
   PDFNumber,
@@ -9,12 +9,13 @@ import {
   PDFRef,
   PDFStream,
   decodePDFRawStream,
+  type PDFDocument,
   type PDFImage,
   type PDFObject,
   type PDFPage,
 } from '@cantoo/pdf-lib'
 import type { Rect, Rotation } from '../edit/geometry'
-import { normalizePdf } from '../sign/pdf'
+import { loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
 export interface PageBox {
@@ -44,8 +45,37 @@ export interface Job {
   stamps: readonly Stamp[]
 }
 
-/** What the finished copy leaves out (D16, D21, D34). */
-export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures'
+export interface Read {
+  /** The one form that is shown and signed (D58), with no password. */
+  pdf: Uint8Array
+  /** Whether it carries a digital signature. */
+  signed: boolean
+}
+
+const MOST_PIXELS = 2 ** 26 // 67 megapixels: an A4 or US Legal page scanned at 600 dpi is under it
+
+/** A picture in the PDF is too large to show (D41). */
+export class PictureTooLarge extends Error {}
+
+/** Reads a PDF as it will be shown. */
+export async function readPdf(source: Uint8Array, password?: string): Promise<Read> {
+  const pdf = await normalizePdf(source, password)
+  const doc = await loadPdf(pdf)
+  // Refused here, as pdf.js would leave it out without a word, and it would still be in the finished copy.
+  for (const [, object] of doc.context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFStream) || doc.context.lookup(object.dict.get(name('Subtype'))) !== name('Image')) continue
+    const side = (...keys: string[]) =>
+      Math.max(...keys.map((key) => {
+        const value = doc.context.lookup(object.dict.get(name(key)))
+        return value instanceof PDFNumber ? value.asNumber() : 0
+      }))
+    if (side('Width', 'W') * side('Height', 'H') > MOST_PIXELS) throw new PictureTooLarge()
+  }
+  return { pdf, signed: clean(doc).has('signatures') }
+}
+
+/** What the finished copy leaves out (D16, D21, D34, D58). */
+export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures' | 'notes'
 
 export interface Written {
   pdf: Uint8Array
@@ -56,24 +86,26 @@ const name = PDFName.of
 
 /** Builds the finished PDF from the source, which stays as it is: what was placed becomes part of the pages. */
 export async function writePdf({ source, password, pages, pictures, stamps }: Job): Promise<Written> {
-  const doc = await PDFDocument.load(source, { password, updateMetadata: false })
+  const doc = await loadPdf(await normalizePdf(source, password)) // as it was shown
   if (doc.getPageCount() !== pages.length) throw new Error('pdf-lib and pdf.js count different pages')
   const removed = clean(doc)
   const images = await Promise.all(pictures.map((png) => doc.embedPng(png)))
   let tags: Tagged | undefined
+  const covers = () => void removed.add('notes')
   doc.getPages().forEach((page, index) => {
     const own = stamps.filter((stamp) => stamp.page === index)
-    if (own.length) stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)))
+    if (own.length) stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)), covers)
   })
-  const pdf = await doc.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false })
-  return { pdf: await normalizePdf(pdf), removed }
+  const pdf = await doc.save(SAVE)
+  return { pdf: await normalizePdf(pdf), removed: [...removed] }
 }
 
 /**
  * Puts the stamps on top of a page. Its own content moves into a form drawn first, with the resources it had: a form ends
  * where its stream does and gives back the state it was given, so nothing in it can move, swallow or change a stamp.
+ * Annotations, which are drawn after the page, go under the stamps they would cover; `covers` is told of one that can't.
  */
-function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImage[], tagged: () => Tagged) {
+function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImage[], tagged: () => Tagged, covers: () => void) {
   const { node, doc } = page
   const { context } = doc
   // Not a name the source could have used: a viewer that finds none in the form's resources may look in the page's.
@@ -94,12 +126,16 @@ function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImag
   }
 
   const xObjects = context.obj({ [id]: form })
+  const under = takeUnder(page, stamps.map((stamp) => placeOf(stamp, box)), covers).map(({ ref, cm }, index) => {
+    xObjects.set(name(`${id}u${index}`), ref)
+    return `q ${cm} cm /${id}u${index} Do Q`
+  })
   const drawn = stamps.map((stamp) => {
     xObjects.set(name(id + stamp.picture), images[stamp.picture].ref)
     return `/Span <</ActualText ${PDFHexString.fromText(stamp.says)}>> BDC q ${matrix(stamp, box)} cm /${id}${stamp.picture} Do Q EMC`
   })
   node.set(name('Resources'), context.obj({ XObject: xObjects }))
-  node.set(name('Contents'), context.register(context.stream([`/${id} Do`, ...drawn].join('\n'))))
+  node.set(name('Contents'), context.register(context.stream([`/${id} Do`, ...under, ...drawn].join('\n'))))
 }
 
 /** A page's own content as one stream. */
@@ -161,36 +197,162 @@ function retag(elements: PDFArray | undefined, { ref: page, doc: { context } }: 
   }
 }
 
-/** Where a picture, which is one unit wide and high, goes: from points down from the top left to the page's own units. */
-function matrix({ x, y, w, h, rotation }: Stamp, { view: [left, , , top], userUnit }: PageBox) {
-  const [width, height] = [w / userUnit, h / userUnit]
-  const [x0, y0] = [left + x / userUnit, top - (y + h) / userUnit]
-  const [x1, y1] = [x0 + width, y0 + height]
+type Corners = [x0: number, y0: number, x1: number, y1: number]
+
+const cornersOf = ([a, b, c, d]: number[]): Corners => [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]
+
+const NOT_SHOWN = 1 | 2 | 32 // Invisible, Hidden, NoView
+const IDENTITY = [1, 0, 0, 1, 0, 0]
+const SHAPES = ['QuadPoints', 'InkList', 'Vertices', 'L', 'CL'] // what a reader draws without a picture, which can leave the Rect
+
+/**
+ * Takes off a page the annotations that would be drawn over what is placed, and says how to draw what they show as part
+ * of the page instead. One without a picture of itself is drawn by each reader in its own way, so it is left out.
+ */
+function takeUnder({ node, doc: { context, catalog } }: PDFPage, places: Corners[], covers: () => void) {
+  const under: { ref: PDFRef; cm: string }[] = []
+  const numbers = (dict: PDFDict, key: string, length: number) => {
+    const array = context.lookup(dict.get(name(key)))
+    const values = array instanceof PDFArray ? array.asArray().map((entry) => context.lookup(entry)) : []
+    return values.length === length && values.every((value) => value instanceof PDFNumber) ? values.map((value) => value.asNumber()) : undefined
+  }
+  const form = context.lookup(catalog.get(name('AcroForm')))
+  const redrawn = form instanceof PDFDict && context.lookup(form.get(name('NeedAppearances'))) === PDFBool.True
+  /** Whether a form field without a picture of its own has something to show: a value, maybe from a field above it, or a box. */
+  const isFilled = (field: PDFDict) => {
+    const look = context.lookup(field.get(name('MK')))
+    if (look instanceof PDFDict && ['BG', 'BC', 'CA'].some((key) => look.has(name(key)))) return true
+    let from: PDFObject | undefined = field
+    for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
+      const value = context.lookup(from.get(name('V')))
+      if (value) return !['()', '<>', '/Off'].includes(String(value))
+      from = context.lookup(from.get(name('Parent')))
+    }
+    return false
+  }
+  /** What pdf.js shows of it. */
+  const shownOf = (annotation: PDFDict) => {
+    const flags = context.lookup(annotation.get(name('F')))
+    if (annotation.has(name('OC')) || (flags instanceof PDFNumber && flags.asNumber() & NOT_SHOWN)) return undefined
+    const pictures = context.lookup(annotation.get(name('AP')))
+    let normal = pictures instanceof PDFDict ? context.lookup(pictures.get(name('N'))) : undefined
+    const state = context.lookup(annotation.get(name('AS')))
+    if (normal instanceof PDFDict && state instanceof PDFName) normal = context.lookup(normal.get(state))
+    return normal instanceof PDFStream ? normal : undefined
+  }
+
+  /** The whole of what it may draw on. Without a place it could be anywhere. */
+  const extentOf = (annotation: PDFDict, rect: number[] | undefined): Corners => {
+    if (!rect) return [-Infinity, -Infinity, Infinity, Infinity]
+    let [x0, y0, x1, y1] = cornersOf(rect)
+    const seen = new Set<PDFObject>() // a list can hold itself
+    const reach = (value: PDFObject | undefined) => {
+      if (!(value instanceof PDFArray) || seen.has(value)) return
+      seen.add(value)
+      value.asArray().forEach((held, index) => {
+        const entry = context.lookup(held)
+        if (!(entry instanceof PDFNumber)) return reach(entry)
+        const at = entry.asNumber()
+        if (index % 2) [y0, y1] = [Math.min(y0, at), Math.max(y1, at)]
+        else [x0, x1] = [Math.min(x0, at), Math.max(x1, at)]
+      })
+    }
+    for (const key of SHAPES) reach(context.lookup(annotation.get(name(key))))
+    return [x0, y0, x1, y1]
+  }
+
+  const taken = new Set<PDFObject>()
+  const annotations = node.Annots()?.asArray() ?? []
+  const left = annotations.flatMap((entry) => {
+    const annotation = context.lookup(entry)
+    if (!(annotation instanceof PDFDict)) return []
+    const kind = String(annotation.get(name('Subtype')))
+    const rect = numbers(annotation, 'Rect', 4)
+    const [x0, y0, x1, y1] = extentOf(annotation, rect)
+    if (!places.some((place) => x0 <= place[2] && x1 >= place[0] && y0 <= place[3] && y1 >= place[1])) return [entry]
+
+    taken.add(annotation)
+    // A reader draws the fields itself when the form asks for it, and their pictures may say something else.
+    const shown = rect && !(redrawn && kind === '/Widget') ? shownOf(annotation) : undefined
+    const ref = shown && context.getObjectRef(shown)
+    const bbox = shown && numbers(shown.dict, 'BBox', 4)
+    const cm = bbox && fit(cornersOf(bbox), numbers(shown.dict, 'Matrix', 6) ?? IDENTITY, cornersOf(rect!))
+    if (ref && cm) {
+      shown.dict.set(name('Type'), name('XObject'))
+      shown.dict.set(name('Subtype'), name('Form'))
+      const shared = kind === '/Widget' && form instanceof PDFDict && form.get(name('DR'))
+      if (shared && !shown.dict.has(name('Resources'))) shown.dict.set(name('Resources'), shared)
+      under.push({ ref, cm })
+    } else if (kind === '/Widget' ? isFilled(annotation) : !['/Link', '/Popup'].includes(kind)) covers()
+    if (kind !== '/Link') return []
+    // Still a link, that shows nothing itself.
+    const link = annotation.clone(context)
+    for (const key of ['AP', 'BS']) link.delete(name(key))
+    link.set(name('Border'), context.obj([0, 0, 0]))
+    return [context.register(link)]
+  })
+  // The window of a note goes with it.
+  const isLeft = (entry: PDFObject) => {
+    const annotation = context.lookup(entry)
+    const parent = annotation instanceof PDFDict && String(annotation.get(name('Subtype'))) === '/Popup' && context.lookup(annotation.get(name('Parent')))
+    return !(parent && taken.has(parent))
+  }
+  if (annotations.length) node.set(name('Annots'), context.obj(left.filter(isLeft)))
+  return under
+}
+
+/** The matrix that puts an annotation's picture in its rectangle (ISO 32000-1, 12.5.5), unless no number can say it. */
+function fit([left, bottom, right, top]: Corners, [a, b, c, d, e, f]: number[], [x0, y0, x1, y1]: Corners) {
+  const corners = [[left, bottom], [left, top], [right, bottom], [right, top]]
+  const xs = corners.map(([x, y]) => a * x + c * y + e)
+  const ys = corners.map(([x, y]) => b * x + d * y + f)
+  const [minX, minY] = [Math.min(...xs), Math.min(...ys)]
+  const [width, height] = [Math.max(...xs) - minX, Math.max(...ys) - minY]
+  if (!width || !height) return `1 0 0 1 ${written([x0, y0])}`
+  const [across, up] = [(x1 - x0) / width, (y1 - y0) / height]
+  const values = [across, 0, 0, up, x0 - minX * across, y0 - minY * up]
+  return values.every((value) => Math.abs(value) < 1e15) ? written(values) : undefined
+}
+
+// Never as 1e-7, which a PDF can't say.
+const written = (values: number[]) => values.map((value) => value.toFixed(10).replace(/\.?0+$/, '')).join(' ')
+
+/** Where a stamp goes: from points down from the top left to the page's own units. */
+function placeOf({ x, y, w, h }: Stamp, { view: [left, , , top], userUnit }: PageBox): Corners {
+  const [x0, y1] = [left + x / userUnit, top - y / userUnit]
+  return [x0, y1 - h / userUnit, x0 + w / userUnit, y1]
+}
+
+/** Puts a picture, which is one unit wide and high, in its place. */
+function matrix(stamp: Stamp, box: PageBox) {
+  const [x0, y0, x1, y1] = placeOf(stamp, box)
+  const [width, height] = [x1 - x0, y1 - y0]
   const turned = {
     0: [width, 0, 0, height, x0, y0],
     90: [0, -height, width, 0, x0, y1],
     180: [-width, 0, 0, -height, x1, y1],
     270: [0, height, -width, 0, x1, y0],
-  }[rotation]
-  return turned.map((value) => Number(value.toFixed(4))).join(' ')
+  }[stamp.rotation]
+  return written(turned)
 }
 
 // D16's, and Rendition, which plays media and can hold a script.
-const ACTIONS: Record<string, Removed> = {
-  JavaScript: 'scripts',
-  Launch: 'actions',
-  SubmitForm: 'actions',
-  ImportData: 'actions',
-  Rendition: 'media',
-}
-const ANNOTATIONS: Record<string, Removed> = {
-  RichMedia: 'media',
-  '3D': 'media',
-  Screen: 'media',
-  Movie: 'media',
-  Sound: 'media',
-  FileAttachment: 'files',
-}
+// Maps, as the file chooses the names that are looked up.
+const ACTIONS = new Map<string, Removed>([
+  ['JavaScript', 'scripts'],
+  ['Launch', 'actions'],
+  ['SubmitForm', 'actions'],
+  ['ImportData', 'actions'],
+  ['Rendition', 'media'],
+])
+const ANNOTATIONS = new Map<string, Removed>([
+  ['RichMedia', 'media'],
+  ['3D', 'media'],
+  ['Screen', 'media'],
+  ['Movie', 'media'],
+  ['Sound', 'media'],
+  ['FileAttachment', 'files'],
+])
 
 const TRIGGERED = new Set(
   'GoTo GoToR GoToE GoToDp Launch Thread URI Sound Movie Hide Named SubmitForm ResetForm ImportData JavaScript SetOCGState Rendition Trans GoTo3DView RichMediaExecute'.split(' '),
@@ -201,7 +363,7 @@ const FILE_KEYS = ['F', 'UF', 'DOS', 'Mac', 'Unix']
  * Takes out everything that runs, plays or is attached, wherever it is in the file, and signatures a new copy breaks.
  * Entries are told by what they hold, not by their key alone, as a font may be called AA.
  */
-function clean(doc: PDFDocument): Removed[] {
+function clean(doc: PDFDocument): Set<Removed> {
   const removed = new Set<Removed>()
   const { context, catalog } = doc
   const drop = (dict: PDFObject | undefined, key: string, what: Removed, holds: (value: PDFObject | undefined) => boolean = () => true) => {
@@ -235,7 +397,7 @@ function clean(doc: PDFDocument): Removed[] {
     if (object instanceof PDFArray) {
       for (let at = object.size() - 1; at >= 0; at--) {
         const entry = context.lookup(object.get(at))
-        const what = entry instanceof PDFDict && ANNOTATIONS[nameIn(entry, 'Subtype')]
+        const what = entry instanceof PDFDict && ANNOTATIONS.get(nameIn(entry, 'Subtype'))
         if (what) {
           object.remove(at)
           removed.add(what)
@@ -248,7 +410,7 @@ function clean(doc: PDFDocument): Removed[] {
     drop(object, 'EF', 'files', holdsFiles)
     drop(object, 'RF', 'files', holdsFiles)
     drop(object, 'V', 'signatures', isSignature) // whichever field above it says it is one
-    const action = ACTIONS[nameIn(object, 'S')]
+    const action = ACTIONS.get(nameIn(object, 'S'))
     if (action) {
       // Emptied where it is, as anything can point at it.
       for (const key of object.keys()) object.delete(key)
@@ -267,22 +429,6 @@ function clean(doc: PDFDocument): Removed[] {
   drop(catalog, 'Perms', 'signatures')
   catalog.delete(name('NeedsRendering')) // only XFA's
   sweep(doc)
-  return [...removed]
+  return removed
 }
 
-/** Deletes what nothing leads to any more, so what was taken out isn't still in the file. */
-function sweep({ context }: PDFDocument) {
-  const { Root, Info } = context.trailerInfo
-  const kept = new Set<PDFObject>()
-  const toVisit: (PDFObject | undefined)[] = [Root, Info]
-  while (toVisit.length) {
-    const object = toVisit.pop()
-    if (!object || kept.has(object)) continue
-    kept.add(object)
-    if (object instanceof PDFRef) toVisit.push(context.lookup(object))
-    else if (object instanceof PDFStream) toVisit.push(object.dict)
-    else if (object instanceof PDFDict) toVisit.push(...object.values())
-    else if (object instanceof PDFArray) for (const entry of object.asArray()) toVisit.push(entry)
-  }
-  for (const [ref] of context.enumerateIndirectObjects()) if (!kept.has(ref)) context.delete(ref)
-}

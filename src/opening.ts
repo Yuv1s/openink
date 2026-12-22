@@ -117,6 +117,8 @@ export function explain(error: unknown): string {
       return 'This PDF is over 100 MB, the largest OpenInk can open.'
     case 'too-many-pages':
       return 'This PDF has more than 1,000 pages, the most OpenInk can open.'
+    case 'picture-too-large':
+      return 'A picture in this PDF is over 67 megapixels, the largest OpenInk can show.'
     case 'timeout':
       return 'This PDF took too long to open. It may be damaged.'
     case 'broken':

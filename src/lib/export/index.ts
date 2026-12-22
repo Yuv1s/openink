@@ -3,12 +3,10 @@ import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geomet
 import type { Item } from '../edit/items'
 import { lineOf } from '../edit/parts'
 import { idLineText, loadTextFont, roomBelow, textOf, today } from '../edit/text'
-import { workerScript } from '../render/document'
 import type { PageRecord, PictureRecord } from '../store'
+import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
-import { until } from './until'
 import type { Job, Stamp, Written } from './write'
-import workerUrl from './worker?worker&url'
 
 export type { Removed, Written } from './write'
 
@@ -32,7 +30,7 @@ export function finish({ signal, ...rest }: Finishing): Promise<Written> {
   const over = AbortSignal.any([signal, AbortSignal.timeout(TIME_LIMIT_MS)])
   return until(
     over,
-    prepare(rest, over).then((job) => run(job, over)),
+    prepare(rest, over).then((write) => askWriter({ write }, over)),
   )
 }
 
@@ -76,24 +74,3 @@ async function prepare({ doc, source, password, pages, items, pictures, signer }
   return { source, password, pages: boxes, pictures: pngs, stamps }
 }
 
-/** Runs the job in a worker of its own, ended whatever happens (D25). */
-async function run(job: Job, signal: AbortSignal): Promise<Written> {
-  // From a blob: URL, so it has the page's policy and can reach nothing else (D30).
-  const url = URL.createObjectURL(await workerScript(workerUrl))
-  let worker: Worker | undefined
-  try {
-    signal.throwIfAborted()
-    const writer = (worker = new Worker(url, { type: 'module' }))
-    const written = new Promise<Written>((resolve, reject) => {
-      writer.addEventListener('error', () => reject(new Error('The writer stopped')))
-      writer.addEventListener('message', ({ data }: MessageEvent<Written | undefined>) =>
-        data ? resolve(data) : reject(new Error('The PDF could not be written')),
-      )
-      writer.postMessage(job)
-    })
-    return await until(signal, written)
-  } finally {
-    worker?.terminate()
-    URL.revokeObjectURL(url)
-  }
-}

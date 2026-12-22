@@ -503,12 +503,8 @@ export function Viewer({ id }: { id: string }) {
 
       {/* Always here, like the status below, so a notice is read out as it arrives. */}
       <div role="status" className="shrink-0">
-        {shown && shown.pdf.signed !== false && !error && (
-          <Notice>
-            {shown.pdf.signed
-              ? 'This PDF is already signed. Changing it here will break those signatures.'
-              : "OpenInk couldn't check whether this PDF is already signed. If it is, changing it here will break those signatures."}
-          </Notice>
+        {shown?.pdf.signed && !error && (
+          <Notice>This PDF is already signed. Changing it here will break those signatures.</Notice>
         )}
         {shown && !error && <EditNotice editor={shown.editor} onDone={() => scroller.current?.focus()} />}
         {atRisk && !error && (

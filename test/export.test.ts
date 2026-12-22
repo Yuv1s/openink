@@ -1,16 +1,16 @@
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { PDFArray, PDFDict, PDFDocument, PDFName, PDFNumber, PDFRawStream, PDFString, decodePDFRawStream, type PDFPage } from '@cantoo/pdf-lib'
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRawStream, PDFString, decodePDFRawStream, type PDFPage } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { describe, expect, it, vi } from 'vitest'
 import { finish } from '../src/lib/export'
-import { until } from '../src/lib/export/until'
-import { writePdf, type Stamp } from '../src/lib/export/write'
+import { until } from '../src/lib/writer/until'
+import { PictureTooLarge, readPdf, writePdf, type Stamp } from '../src/lib/export/write'
 import { normalizePdf } from '../src/lib/sign'
 import { repoRoot } from './helpers/pdftools'
 
-vi.mock('../src/lib/render/document', () => ({ workerScript: () => Promise.reject(new Error('Nothing here gets as far as writing')) }))
+vi.mock('../src/lib/writer/worker?worker&url', () => ({ default: 'Nothing here gets as far as writing' }))
 
 const name = PDFName.of
 const png = new Uint8Array(encodePng([new Uint8Array([0, 0, 0, 255]).buffer], 1, 1, 0))
@@ -122,6 +122,92 @@ describe('what is placed', () => {
     expect(String(elsewhere.get(name('K')))).toBe('1')
   })
 
+  describe('is on top of what the page already had on it', () => {
+    /** One annotation, written with what it shows; the stamp covers 100 to 300 by 702 to 742. */
+    const withOne = async (over: object, shows?: object, places: object = { BBox: [0, 0, 10, 10] }, form?: object) => {
+      const pdf = await source(({ context, catalog }, page) => {
+        if (form) catalog.set(name('AcroForm'), context.obj(form as never))
+        const N = shows ?? context.register(context.stream('SHOWN', { ...places }))
+        const annotation = context.obj({ Type: 'Annot', Subtype: 'FreeText', Rect: [110, 710, 210, 730], AP: { N }, ...over } as never)
+        page.node.set(name('Annots'), context.obj([context.register(annotation)]))
+      })
+      const { pdf: out, removed } = await write(pdf)
+      const page = (await read(out)).getPage(0)
+      return { ...drawnOn(page), removed, left: page.node.Annots()!.asArray().map((_, index) => page.node.Annots()!.lookup(index, PDFDict)) }
+    }
+
+    it('which becomes part of the page, where it was', async () => {
+      const { lines, objects, left, removed } = await withOne({})
+      expect(lines).toHaveLength(3)
+      const [, cm, drawn] = lines[1].match(/^q (.*) cm \/(\S+) Do Q$/)!
+      expect(cm).toBe('10 0 0 2 110 710')
+      expect(decoded(objects.lookup(name(drawn)))).toBe('SHOWN')
+      expect(lines[2]).toMatch(/^\/Span /)
+      expect(left).toEqual([])
+      expect(removed).toEqual([])
+    })
+    it('turned and moved as its own matrix says', async () => {
+      const { lines } = await withOne({}, undefined, { BBox: [0, 0, 10, 20], Matrix: [0, 1, -1, 0, 5, 5] })
+      expect(lines[1]).toMatch(/^q 5 0 0 2 185 700 cm /) // its box becomes -15 to 5 by 5 to 15
+    })
+    it('however small a scale that takes, and never where no number can say it', async () => {
+      const { lines } = await withOne({}, undefined, { BBox: [0, 0, 1e8, 1e8] })
+      expect(lines[1]).toMatch(/^q 0\.000001 0 0 0\.0000002 110 710 cm /)
+      const { lines: none, removed } = await withOne({}, undefined, { BBox: [0, 0, 1e-20, 10] })
+      expect(none).toHaveLength(2)
+      expect(removed).toEqual(['notes'])
+    })
+    it('a form field as the reader showed it, or else named if it said something', async () => {
+      const widget = (over: object, form: object = {}) => withOne({ Subtype: 'Widget', FT: 'Tx', ...over }, undefined, undefined, form)
+      const V = PDFString.of('1,000')
+      const own = await widget({ V })
+      expect([own.lines.length, own.removed]).toEqual([3, []])
+      // Its picture may say something else than its value, which is what was shown.
+      const redrawn = await widget({ V }, { NeedAppearances: true })
+      expect([redrawn.lines.length, redrawn.removed]).toEqual([2, ['notes']])
+      for (const said of [{ V }, { Parent: { V } }, { MK: { BG: [1] } }]) expect((await widget({ AP: {}, ...said })).removed).toEqual(['notes'])
+      for (const empty of [{}, { V: PDFString.of('') }, { V: 'Off' }]) expect((await widget({ AP: {}, ...empty })).removed).toEqual([])
+    })
+    it('unless it was hidden', async () => {
+      for (const F of [2, 32]) {
+        const { lines, left } = await withOne({ F })
+        expect(lines).toHaveLength(2)
+        expect(left).toEqual([])
+      }
+    })
+    it('and what is elsewhere stays as it is', async () => {
+      const { lines, left, removed } = await withOne({ Rect: [110, 100, 210, 130] })
+      expect(lines).toHaveLength(2)
+      expect(left).toHaveLength(1)
+      expect(removed).toEqual([])
+    })
+    it('and a note each reader draws its own way goes, and is named, wherever its strokes reach', async () => {
+      const far = { Subtype: 'Ink', Rect: [0, 0, 9, 9], InkList: [[1, 1, 150, 720]] }
+      for (const over of [{ AP: {} }, { AP: {}, Rect: [1] }, { AP: {}, ...far }]) {
+        const { lines, left, removed } = await withOne(over)
+        expect(lines).toHaveLength(2)
+        expect(left).toEqual([])
+        expect(removed).toEqual(['notes'])
+      }
+    })
+    it('even when the list of its strokes holds itself', async () => {
+      const pdf = await source(({ context }, page) => {
+        const InkList = context.obj([150, 720])
+        InkList.push(context.register(InkList))
+        page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Ink', Rect: [0, 0, 9, 9], InkList }] as never))
+      })
+      expect((await write(pdf)).removed).toEqual(['notes'])
+    })
+    it('and a link stays a link, showing nothing', async () => {
+      const { left, lines } = await withOne({ Subtype: 'Link', Border: [0, 0, 9], A: { S: 'URI', URI: PDFString.of('https://example.com/') } })
+      expect(lines).toHaveLength(3)
+      expect(left).toHaveLength(1)
+      expect(left[0].has(name('AP'))).toBe(false)
+      expect(String(left[0].get(name('Border')))).toBe('[ 0 0 0 ]')
+      expect(String(left[0].lookup(name('A')))).toContain('https://example.com/')
+    })
+  })
+
   it('says what it is, in any script', async () => {
     const { pdf } = await write(await source(), [{ ...stamp, says: 'Zoë 署名' }])
     expect(drawnOn((await read(pdf)).getPage(0)).lines.at(-1)).toContain('/ActualText <FEFF005A006F00EB00207F72540D>')
@@ -158,7 +244,7 @@ describe('what is left out', () => {
       catalog.set(name('Names'), context.obj({ EmbeddedFiles: { Names: [PDFString.of('a'), file()] } }))
       catalog.set(name('AF'), context.obj([file()]))
       catalog.set(name('Perms'), context.obj({ DocMDP: sig }))
-      const annotation = (Subtype: string) => context.register(context.obj({ Type: 'Annot', Subtype, FS: file(), T: PDFString.of('GONE') }))
+      const annotation = (Subtype: string) => context.register(context.obj({ Type: 'Annot', Subtype, Rect: [0, 0, 9, 9], FS: file(), T: PDFString.of('GONE') }))
       page.node.set(name('Annots'), context.obj(['RichMedia', '3D', 'Screen', 'Movie', 'Sound', 'FileAttachment', 'Text'].map(annotation)))
     })
     expect(latin1(pdf)).toContain('ATTACHED') // it was there to be taken out
@@ -196,8 +282,81 @@ describe('what is left out', () => {
     expect(resources.lookup(name('ExtGState'), PDFDict).keys().map(String)).toEqual(['/AA'])
   })
 
+  it('takes names that every object has for what they are: names', async () => {
+    const pdf = await source(({ context }, page) => {
+      const annotation = { Type: 'Annot', Subtype: 'constructor', Rect: [0, 0, 9, 9], A: { S: 'toString' } }
+      page.node.set(name('Annots'), context.obj([annotation] as never))
+    })
+    const written = await write(pdf)
+    expect(written.removed).toEqual([])
+    expect(structuredClone(written).removed).toEqual([]) // or it could not leave the worker
+  })
+
   it('reports nothing for a plain PDF', async () => {
     expect((await write(await source())).removed).toEqual([])
+  })
+})
+
+describe('reading a PDF', () => {
+  /** Puts something no reader can make sense of where the PDF says GARBLED. */
+  const garbled = async (reached: boolean) => {
+    const pdf = await source(({ context, catalog }) => {
+      const ref = context.register(PDFString.of('GARBLED'))
+      if (reached) catalog.set(name('OpenAction'), ref)
+    })
+    return new Uint8Array(Buffer.from(latin1(pdf).replace('(GARBLED)', '<</S /JavaScript /JS (SECRET) ?'), 'latin1'))
+  }
+  it('refuses one that uses something it cannot read, which would be passed on unchecked', async () => {
+    await expect(readPdf(await garbled(true))).rejects.toThrow('cannot be read')
+  })
+  it('leaves out something unreadable that nothing uses', async () => {
+    const { pdf } = await readPdf(await garbled(false))
+    expect(latin1(pdf)).not.toMatch(/SECRET|JavaScript/)
+  })
+  it('opens one that only limits what may be done with it, without asking', async () => {
+    const doc = await PDFDocument.create()
+    doc.addPage([612, 792])
+    doc.encrypt({ ownerPassword: 'owner', userPassword: '' })
+    const locked = await doc.save()
+    expect(latin1(locked)).toContain('/Encrypt')
+    expect(latin1((await readPdf(locked)).pdf)).not.toContain('/Encrypt')
+  })
+  it('refuses a picture too large to show, which would be missing on screen and there in the copy', async () => {
+    const withPicture = (Width: number) =>
+      source(({ context }, page) => {
+        const Subtype = context.register(name('Image'))
+        const picture = context.stream('', { Type: 'XObject', Subtype, Width, Height: context.register(context.obj(8192)) } as never)
+        page.node.set(name('Resources'), context.obj({ XObject: { a: context.register(picture) } }))
+      })
+    await expect(readPdf(await withPicture(8193))).rejects.toThrow(PictureTooLarge)
+    expect((await readPdf(await withPicture(8192))).signed).toBe(false)
+  })
+  it('says whether it is signed', async () => {
+    const signed = await source(({ context, catalog }) => {
+      const V = context.register(context.obj({ Type: 'Sig', Contents: PDFHexString.of('00') }))
+      catalog.set(name('AcroForm'), context.obj({ Fields: [context.register(context.obj({ FT: 'Sig', V }))] }))
+    })
+    expect((await readPdf(signed)).signed).toBe(true)
+    expect((await readPdf(await source())).signed).toBe(false)
+  })
+})
+
+describe('the writer', () => {
+  it('always answers, and tells a password from anything else', async () => {
+    const said: unknown[] = []
+    let ask: (event: { data: unknown }) => Promise<void> = async () => {}
+    vi.stubGlobal('self', { addEventListener: (_: string, listen: typeof ask) => (ask = listen), postMessage: (answer: unknown) => said.push(answer) })
+    try {
+      await import('../src/lib/writer/worker')
+      const locked = readFileSync(path.join(repoRoot, 'test', 'fixtures', 'encrypted', 'aes-256.pdf'))
+      await ask({ data: { read: locked } })
+      await ask({ data: { read: locked, password: 'not it' } })
+      await ask({ data: { read: new Uint8Array(9) } })
+      await ask({ data: { read: locked, password: 'openink-user' } })
+      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), signed: false }])
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
 

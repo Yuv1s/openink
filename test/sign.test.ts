@@ -378,7 +378,7 @@ describe('password-protected PDFs (D4)', { timeout: 120_000 }, () => {
     const encrypted = readFileSync(path.join(repoRoot, 'test', 'fixtures', 'encrypted', `${scheme}.pdf`))
     const { certificate, privateKey } = await signer('p-256')
     const options = { privateKey, certificateChain: [certificate], sessionId: createSessionId(), signingTime: new Date() }
-    await expect(signPdf(encrypted, options)).rejects.toThrow('is encrypted') // never signs what it cannot read
+    await expect(signPdf(encrypted, options)).rejects.toThrow('NEEDS PASSWORD') // never signs what it cannot read
     await expect(PDFDocument.load(encrypted, { password: 'not the password' })).rejects.toThrow('Password incorrect')
 
     const doc = await PDFDocument.load(encrypted, { password: USER_PASSWORD, updateMetadata: false })

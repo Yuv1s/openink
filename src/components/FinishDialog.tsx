@@ -25,6 +25,7 @@ const LEFT_OUT: Record<Removed, string> = {
   media: 'media (video, sound or 3D)',
   files: 'attached files',
   signatures: 'earlier digital signatures (any change breaks them)',
+  notes: 'notes or filled-in fields that would cover what you added',
 }
 
 const list = (parts: string[]) => new Intl.ListFormat('en').format(parts)

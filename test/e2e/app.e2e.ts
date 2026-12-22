@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { degrees, PDFDocument, PDFName, StandardFonts } from '@cantoo/pdf-lib'
+import { degrees, PDFDocument, PDFHexString, PDFName, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
 
@@ -223,10 +223,10 @@ test('warns that a signed PDF is signed, and not one that only mentions it', asy
   await expect(warning).toHaveCount(0)
 })
 
-test("says so when it can't tell whether a PDF is signed", async ({ page }) => {
-  // Its one signature field is there, but the xref points at nothing where the signature should be.
+test('warns of a signature that the file points past', async ({ page }) => {
+  // The xref points at nothing where the signature should be, which a reader could take for no signature.
   const doc = await PDFDocument.load(await pdf(1))
-  const signature = doc.context.register(doc.context.obj({ Type: 'Sig' }))
+  const signature = doc.context.register(doc.context.obj({ Type: 'Sig', Contents: PDFHexString.of('00') }))
   const field = doc.context.register(doc.context.obj({ FT: 'Sig', Rect: [0, 0, 0, 0], V: signature }))
   doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ SigFlags: 1, Fields: [field] }))
   const bytes = Buffer.from(await doc.save({ useObjectStreams: false }))
@@ -239,7 +239,7 @@ test("says so when it can't tell whether a PDF is signed", async ({ page }) => {
   await page.goto('/')
   await choose(page, 'Unclear.pdf', bytes)
   await expect(pageOne(page)).toBeVisible()
-  await expect(page.getByText("OpenInk couldn't check whether this PDF is already signed.")).toBeVisible()
+  await expect(page.getByText('This PDF is already signed. Changing it here will break those signatures.')).toBeVisible()
 })
 
 test('says after an import that the browser may clear it, once, and only when it refused to keep it', async ({ page }) => {
