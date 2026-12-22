@@ -44,7 +44,7 @@ import { snapBy } from '@/lib/edit/guides'
 import { NAMES, passNext, type Item } from '@/lib/edit/items'
 import { layOut } from '@/lib/edit/parts'
 import { roomBelow, textOf } from '@/lib/edit/text'
-import { align, dropBy, nudge, onSheets, sheetsOf, type Side } from '@/lib/edit/together'
+import { align, dropBy, nudge, onSheets, sheetsOf, type Places, type Sheet, type Side } from '@/lib/edit/together'
 import type { PdfView } from '@/lib/render'
 import type { Box, Point } from '@/lib/render/layout'
 import type { PageRecord } from '@/lib/store'
@@ -95,6 +95,8 @@ interface Drag {
   free: boolean
   /** Alt was down as it began: the originals stay, and copies move. */
   copy: boolean
+  /** Where what it moves lands if it is let go now, which is where it is shown. None for a corner. */
+  places?: Places
   /** The lines it snaps to, in the column. */
   lines?: Box[]
 }
@@ -154,12 +156,14 @@ export function PlacedItems(props: PlacedItemsProps) {
     // Alt held turns snapping off (D55). As it was at the last move, so letting go lands where it was shown.
     if (event.type === 'pointermove') now.loose = event.altKey
     if (event.altKey) altUsed.current = true
-    if (now.corner || now.loose) return drag
+    if (now.corner) return drag
     const all = sheets()
     const moving = onSheets(chosen.filter((item) => moves(item, drag)), all)
+    if (now.loose) return { ...drag, places: dropBy(moving, by, all) }
     // A copy doesn't snap to its originals either, or it could land exactly on top of them and print twice (D54).
     const still = items.filter((item) => !moving.some((one) => one.item === item))
-    return { ...drag, ...snapBy(now.id, moving, by, all, still, (page) => view.textLines(page.index)) }
+    const snapped = snapBy(now.id, moving, by, all, still, (page) => view.textLines(page.index))
+    return { ...drag, ...snapped, places: dropBy(moving, snapped.by, all) }
   }
   const letGo = () => {
     grab.current = undefined
@@ -192,14 +196,13 @@ export function PlacedItems(props: PlacedItemsProps) {
     letGo()
     if (!end) return
     ignoreClick.current = true
-    const all = sheets()
-    if (end.corner) {
+    if (!end.places) {
       const item = items.find(({ id }) => id === end.id)
-      const page = item && all.find(({ pageId }) => pageId === item.pageId)
+      const page = item && sheets().find(({ pageId }) => pageId === item.pageId)
       return void (page && editor.change({ [item.id]: upright(resized(item, page, end), page) }))
     }
-    const places = dropBy(onSheets(chosen.filter((item) => moves(item, end)), all), end.by, all)
-    flushSync(() => (end.copy ? editor.duplicate(places) : editor.change(places)))
+    const { copy, places } = end
+    flushSync(() => (copy ? editor.duplicate(places) : editor.change(places)))
     // A new page moves it among the items, which drops the focus.
     if (!document.activeElement?.matches('[data-selected]')) focusItem()
   }
@@ -330,6 +333,7 @@ export function PlacedItems(props: PlacedItemsProps) {
     </Bar>
   )
 
+  const under = drag?.places && sheets() // the page a drag is over may not be one that is drawn
   const one = chosen.length === 1 && !chosen[0].locked ? chosen[0] : undefined
   const forward = one && passNext(items, one.id, 1)
   const back = one && passNext(items, one.id, -1)
@@ -376,6 +380,7 @@ export function PlacedItems(props: PlacedItemsProps) {
                   chosen={selected.includes(item.id)}
                   handles={one?.id === item.id}
                   drag={drag && moves(item, drag) ? drag : undefined}
+                  over={under?.find(({ pageId }) => pageId === drag?.places?.[item.id]?.pageId)}
                   bar={owner?.item === item && bar}
                   on={{
                     take,
@@ -443,6 +448,8 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   handles: boolean
   /** The drag that moves it or one of its corners. */
   drag?: Drag
+  /** The page it would land on. */
+  over?: Sheet
   /** Not while something is placed, or the menu is open. */
   live: boolean
   keys: string
@@ -458,11 +465,16 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   }
 }
 
-function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag, live, keys, scroller, bar, on }: PlacedItemProps) {
+function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag, over, live, keys, scroller, bar, on }: PlacedItemProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   useFocusBack(wrapper, scroller) // it may be deleted, or its page scrolled far away
-  const parts = layOut(item, drag ? resized(item, page, drag) : toShown(item, page), page, signer)
+  const place = drag?.places?.[item.id]
+  const parts =
+    place && over
+      ? layOut(item, toShown(place, over), over, signer)
+      : layOut(item, drag ? resized(item, page, drag) : toShown(item, page), page, signer)
+  const left = drag?.copy ? layOut(item, toShown(item, page), page, signer) : undefined // what a copy leaves behind
   const { frame, own } = parts
   const moving = drag && !drag.corner
   // Round what a corner resizes, so only down to the line under it. Text is short, so its handles stand clear of it.
@@ -472,16 +484,16 @@ function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag,
 
   return (
     <>
-      {moving && drag.copy && (
-        <div aria-hidden className="absolute select-none" style={frame}>
-          <Face content={item} parts={parts} picture={picture} />
+      {left && (
+        <div aria-hidden className="absolute select-none" style={left.frame}>
+          <Face content={item} parts={left} picture={picture} />
         </div>
       )}
       <div
         ref={wrapper}
         data-chosen={chosen || undefined}
         className={cn('absolute', drag && 'z-10')}
-        style={{ ...frame, translate: moving ? `${drag.by.left}px ${drag.by.top}px` : undefined }}
+        style={frame}
         onKeyDown={(event) => on.keyDown(event, item, wrapper.current!)}
         onPointerDownCapture={note}
         onContextMenuCapture={note}

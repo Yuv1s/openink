@@ -550,6 +550,35 @@ test('drags a signature to the next page, and lets it go off no page', async ({ 
   await expect.poll(async () => (await ink(placed(page, 2)).boundingBox())!.x).toBeCloseTo(second.x, 0)
 })
 
+test('a drag shows where it will land: stopped at the edge of the page, and at the size it has on a smaller one', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  for (const size of [[612, 792], [612, 60]] as [number, number][]) doc.addPage(size)
+  await open(page, 'Sizes', Buffer.from(await doc.save()))
+  await region(page).evaluate((element) => (element.scrollTop = 900))
+  await drawSignature(page)
+  const second = await boxOf(page.locator('canvas[data-page="2"]'))
+  await page.mouse.click(600, second.y - 100)
+  const item = page.locator('[data-selected]')
+  await expect(item).toBeFocused()
+  const settled = async (scale = 1) => {
+    await item.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)))
+    const { width, height } = await boxOf(ink(item))
+    return [...(await middle(ink(item))), width / scale, height / scale]
+  }
+  const before = await settled()
+
+  for (const [x, y] of [[second.x + 2, second.y - 100], [600, second.y + second.height / 2]]) {
+    await page.mouse.move(...((await middle(item)) as [number, number]))
+    await page.mouse.down()
+    await page.mouse.move(x, y, { steps: 5 })
+    const held = await settled(1.03) // it is lifted while it is held
+    expect(held[0] - held[2] / 2).toBeGreaterThan(second.x - 1)
+    await page.mouse.up()
+    expect(await settled()).toEqual(held.map((value) => expect.closeTo(value, 0)))
+  }
+  expect((await settled())[3]).toBeLessThan(before[3] - 5) // the low page shrank it
+})
+
 test('a signature reads upright on a page that is turned', async ({ page }) => {
   const doc = await PDFDocument.create()
   doc.addPage([612, 792]).setRotation(degrees(90))
