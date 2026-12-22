@@ -754,6 +754,7 @@ test('asks for a name once, writes it and its initials, and places the default f
   await expect(initials.getByLabel('Your initials')).toHaveValue('ZI')
   await initials.getByRole('button', { name: 'Use initials' }).click()
   await expect(initials).toBeHidden()
+  await expect(region(page)).toBeFocused() // the dialog hands it over a moment after it goes
   await page.mouse.click(600, 500)
   await expect(page.getByRole('button', { name: 'Initials, page 1' })).toBeFocused()
   await saved(page)
@@ -765,6 +766,7 @@ test('a signature that is not saved is used once, and a skipped name is not aske
   await pad(page).getByRole('checkbox', { name: 'Save to my signatures' }).uncheck()
   await pad(page).getByRole('button', { name: 'Use signature' }).click()
   await expect(pad(page)).toBeHidden()
+  await expect(region(page)).toBeFocused() // the dialog hands it over a moment after it goes
   await page.mouse.click(600, 400)
   await expect(placed(page)).toBeFocused()
   await saved(page)
@@ -843,6 +845,7 @@ test('takes the ink from a photo, and says when there is none', async ({ page })
   await expect.poll(async () => (await after()).middle).toEqual([31, 61, 153, 255])
   await use.click()
   await expect(pad(page)).toBeHidden()
+  await expect(region(page)).toBeFocused() // the dialog hands it over a moment after it goes
   await page.mouse.click(600, 400)
   await expect(placed(page)).toBeFocused()
 })
@@ -1245,6 +1248,7 @@ test('an email is asked for once, and Change asks again', async ({ page }) => {
   await answer.fill('ink@example.com')
   await asked.getByRole('button', { name: 'Continue' }).click()
   await expect(asked).toBeHidden()
+  await expect(region(page)).toBeFocused() // the dialog hands it over a moment after it goes
   await page.mouse.click(500, 400)
   await expect(named(page, 'Email, page 1: ink@example.com')).toBeFocused()
   await expect(named(page, 'Email, page 1: zoe@example.com')).toBeVisible() // what is placed already stays as it is
