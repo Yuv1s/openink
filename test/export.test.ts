@@ -183,7 +183,10 @@ describe('what is placed', () => {
     })
     it('and a note each reader draws its own way goes, and is named, wherever its strokes reach', async () => {
       const far = { Subtype: 'Ink', Rect: [0, 0, 9, 9], InkList: [[1, 1, 150, 720]] }
-      for (const over of [{ AP: {} }, { AP: {}, Rect: [1] }, { AP: {}, ...far }]) {
+      const aside = { AP: {}, Subtype: 'Line', Rect: [110, 100, 210, 130] }
+      const wide = [{ BS: { W: 80 } }, { Border: [0, 0, 80] }, { LL: 900 }].map((over) => ({ ...aside, ...over }))
+      expect((await withOne(aside)).removed).toEqual([])
+      for (const over of [{ AP: {} }, { AP: {}, Rect: [1] }, { AP: {}, ...far }, ...wide]) {
         const { lines, left, removed } = await withOne(over)
         expect(lines).toHaveLength(2)
         expect(left).toEqual([])
@@ -394,7 +397,7 @@ describe('waiting for something', () => {
     const start = (signal: AbortSignal) => {
       const doc = { getPage } as unknown as PDFDocumentProxy
       const pages = [{ pageId: 'a', sourceId: 's', sourceIndex: 0 }] as never
-      return finish({ doc, source: new Uint8Array(), pages, items: [], pictures: [], signer: '', signal })
+      return finish({ doc, source: new Uint8Array(), pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), signal })
     }
     try {
       const control = new AbortController()

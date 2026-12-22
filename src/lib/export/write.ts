@@ -204,6 +204,7 @@ const cornersOf = ([a, b, c, d]: number[]): Corners => [Math.min(a, c), Math.min
 const NOT_SHOWN = 1 | 2 | 32 // Invisible, Hidden, NoView
 const IDENTITY = [1, 0, 0, 1, 0, 0]
 const SHAPES = ['QuadPoints', 'InkList', 'Vertices', 'L', 'CL'] // what a reader draws without a picture, which can leave the Rect
+const LEADERS = ['LL', 'LLE', 'LLO', 'CO'] // how far the parts of a measured line stand off it
 
 /**
  * Takes off a page the annotations that would be drawn over what is placed, and says how to draw what they show as part
@@ -245,6 +246,7 @@ function takeUnder({ node, doc: { context, catalog } }: PDFPage, places: Corners
   const extentOf = (annotation: PDFDict, rect: number[] | undefined): Corners => {
     if (!rect) return [-Infinity, -Infinity, Infinity, Infinity]
     let [x0, y0, x1, y1] = cornersOf(rect)
+    if (String(annotation.get(name('Subtype'))) === '/Widget') return [x0, y0, x1, y1] // a field stays inside its own
     const seen = new Set<PDFObject>() // a list can hold itself
     const reach = (value: PDFObject | undefined) => {
       if (!(value instanceof PDFArray) || seen.has(value)) return
@@ -258,7 +260,16 @@ function takeUnder({ node, doc: { context, catalog } }: PDFPage, places: Corners
       })
     }
     for (const key of SHAPES) reach(context.lookup(annotation.get(name(key))))
-    return [x0, y0, x1, y1]
+    if (shownOf(annotation)) return [x0, y0, x1, y1]
+    // Without a picture it is an icon, or strokes whose corners, arrows and clouds reach many times their width.
+    const sizes = (dict: PDFObject | undefined, key: string) => {
+      const value = dict instanceof PDFDict ? context.lookup(dict.get(name(key))) : undefined
+      const held = value instanceof PDFArray ? value.asArray().map((entry) => context.lookup(entry)) : [value]
+      return held.flatMap((size) => (size instanceof PDFNumber ? [Math.abs(size.asNumber())] : []))
+    }
+    const width = Math.max(1, ...sizes(context.lookup(annotation.get(name('BS'))), 'W'), ...sizes(annotation, 'Border'))
+    const spare = 24 + 12 * width + LEADERS.flatMap((key) => sizes(annotation, key)).reduce((sum, size) => sum + size, 0)
+    return [x0 - spare, y0 - spare, x1 + spare, y1 + spare]
   }
 
   const taken = new Set<PDFObject>()
