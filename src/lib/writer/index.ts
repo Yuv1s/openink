@@ -1,13 +1,14 @@
 import type { Job as Writing, Read, Written } from '../export/write'
 import type { SignPdfOptions } from '../sign/pdf'
+import type { Checked } from '../sign/verify'
 import { until } from './until'
 import workerUrl from './worker?worker&url'
 
 export { until }
 
-/** Reads a PDF into the one form that is shown and signed (D58), or writes the finished copy and seals it. */
-export type Job = { read: Uint8Array; password?: string } | { write: Writing; seal?: SignPdfOptions }
-export type Answer = Read | Written | { failed: WriterError['reason'] }
+/** Reads a PDF into the one form that is shown and signed (D58), writes the finished copy and seals it, or checks signatures. */
+export type Job = { read: Uint8Array; password?: string } | { write: Writing; seal?: SignPdfOptions } | { verify: Uint8Array }
+export type Answer = Read | Written | Checked | { failed: WriterError['reason'] }
 
 /** Why the writer couldn't do a job, as far as the file is to blame. */
 export class WriterError extends Error {
@@ -40,13 +41,14 @@ export const writerScript = () => workerScript(workerUrl)
 /** Does a job in a worker of its own, ended whatever happens (D25). */
 export async function askWriter(job: { read: Uint8Array; password?: string }, signal: AbortSignal): Promise<Read>
 export async function askWriter(job: { write: Writing; seal?: SignPdfOptions }, signal: AbortSignal): Promise<Written>
-export async function askWriter(job: Job, signal: AbortSignal): Promise<Read | Written> {
+export async function askWriter(job: { verify: Uint8Array }, signal: AbortSignal): Promise<Checked>
+export async function askWriter(job: Job, signal: AbortSignal): Promise<Read | Written | Checked> {
   const url = URL.createObjectURL(await until(signal, writerScript()))
   let worker: Worker | undefined
   try {
     signal.throwIfAborted()
     const writer = (worker = new Worker(url, { type: 'module' }))
-    const answer = new Promise<Read | Written>((resolve, reject) => {
+    const answer = new Promise<Read | Written | Checked>((resolve, reject) => {
       writer.addEventListener('error', () => reject(new Error('The writer stopped')))
       writer.addEventListener('message', ({ data }: MessageEvent<Answer>) =>
         'failed' in data ? reject(new WriterError(data.failed)) : resolve(data),

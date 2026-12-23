@@ -16,6 +16,7 @@ import {
   type PDFPage,
 } from '@cantoo/pdf-lib'
 import type { Rect, Rotation } from '../edit/geometry'
+import { readable } from '../outside'
 import { formOf, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
@@ -467,11 +468,7 @@ function attachedTo({ context }: PDFDocument) {
     if (!(text instanceof PDFString || text instanceof PDFHexString)) return ''
     let shown = read.get(text)
     if (shown === undefined) {
-      const said = text.decodeText()
-      // What doesn't show can make a name read as another. Two joiners are left, as Hindi and emoji need them.
-      const letters = said.trim() ? [...said.replace(/(?![\u200c\u200d])\p{C}/gu, '\ufffd')] : []
-      // No device takes a name longer than this.
-      shown = letters.length > 255 ? `${letters.slice(0, 200).join('')}… (${letters.length} characters)` : letters.join('')
+      shown = readable(text.decodeText())
       read.set(text, shown)
     }
     return shown

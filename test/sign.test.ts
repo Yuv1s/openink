@@ -20,6 +20,7 @@ import { AltName, AttributeTypeAndValue, BasicConstraints, Certificate, ContentI
 import { describe, expect, it } from 'vitest'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf, type KeyType } from '../src/lib/sign'
 import { sign, signatureAlgorithm } from '../src/lib/sign/signature'
+import { verifyPdf } from '../src/lib/sign/verify'
 import { checkSignedPdf, outDir, pdfsigLines, repoRoot, runPdfTool } from './helpers/pdftools'
 
 mkdirSync(outDir, { recursive: true })
@@ -61,6 +62,7 @@ async function signAndCheck(name: string, pdf: Uint8Array, privateKey: CryptoKey
   const file = path.join(outDir, `${name}.pdf`)
   writeFileSync(file, signed)
   checkSignedPdf(file)
+  expect((await verifyPdf(signed)).signatures.map(({ status }) => status)).toEqual(['valid'])
   // qpdf follows the cross-reference chain, so this proves the update's xref reaches the new field and page.
   const { acroform } = JSON.parse(runPdfTool('qpdf', ['--json', '--json-key=acroform', file]).stdout)
   expect(acroform.fields.filter((field: { fieldtype: string }) => field.fieldtype === '/Sig')).toMatchObject([

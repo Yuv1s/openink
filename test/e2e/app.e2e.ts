@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFTextField, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
+import { bytesOf, catalog, content, field, makeSigner, seal, signatureDict, signedObjects, update } from '../helpers/forge'
 import { checkSignedPdf, outDir } from '../helpers/pdftools'
 
 // The app itself, as built for production: opening a PDF, reading it, and finding it again on Home.
@@ -69,7 +70,10 @@ test('opens a PDF, and keeps it in Recent across a reload', async ({ page }) => 
     .poll(() =>
       strip.locator('canvas').evaluateAll((canvases) =>
         (canvases as HTMLCanvasElement[]).map((canvas) => {
-          const { data } = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height)
+          // From a copy: Chromium warns when a canvas is read more than once, and this may look again.
+          const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d', { willReadFrequently: true })!
+          copy.drawImage(canvas, 0, 0)
+          const { data } = copy.getImageData(0, 0, canvas.width, canvas.height)
           return canvas.width > 3 && data.some((value, index) => index % 4 === 0 && value > 0 && value < 200)
         }),
       ),
@@ -2081,6 +2085,77 @@ test('two tabs use one certificate, and a different name is pointed out', async 
   await expect(pageOne(page)).toBeVisible()
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
   await expect(finishDialog(page)).toContainText('The seal will say “Jane Doe”, not “Janet Roe”.')
+})
+
+test('Verify says who signed a PDF, and whether it changed since', async ({ page }) => {
+  const [jane, omar] = [await makeSigner('Jane Doe', 'P-256', { issuer: 'Some Bank' }), await makeSigner('Omar \u202eevil')]
+  const signed = await seal(update('', signedObjects(undefined, signatureDict('/Location (Pune)'))), jane)
+  const again = await seal(update(signed, { 1: catalog('6 0 R 8 0 R'), 8: field('Signature2', 9), 9: signatureDict() }), omar)
+  const buffer = (pdf: string) => Buffer.from(bytesOf(pdf))
+  const cards = page.getByRole('article')
+
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Verify a PDF' }).click()
+  await expect(page).toHaveTitle('Verify a PDF · OpenInk')
+  await choose(page, 'Lease.pdf', buffer(signed))
+  await expect(page.getByRole('heading', { name: 'Lease.pdf' })).toBeFocused()
+  await expect(cards).toHaveCount(1)
+  await expect(cards.getByRole('heading', { name: 'Valid, unchanged' })).toBeVisible()
+  for (const text of ['Jane Doe', 'Issued by Some Bank, not checked by OpenInk.', 'Pune', 'Claimed by the signer.', 'Not checked (offline)']) {
+    await expect(cards.getByText(text).first()).toBeVisible()
+  }
+
+  expect(await give(page, 'drop', 'Signed twice.pdf', buffer(again))).toBe(false)
+  await expect(page.getByRole('heading', { name: 'Signed twice.pdf' })).toBeVisible()
+  await expect(cards.getByRole('heading')).toHaveText(['Changed after signing', 'Valid, unchanged'])
+  await expect(cards.first()).toContainText("OpenInk doesn't check what else the later signers changed.")
+  await expect(cards.last()).toContainText('Omar \ufffdevil')
+  await expect(cards.last()).toContainText("Self-declared. OpenInk can't confirm who this is.")
+
+  for (const [name, pdf, says] of [
+    ['altered', signed.replace('Pay 100', 'Pay 900'), 'Changed after signing'],
+    ['added to', update(signed, { 4: content('Pay 900') }), 'Changed after signing'],
+    ['wrong key', await seal(update('', signedObjects()), { ...jane, privateKey: omar.privateKey }), 'Invalid signature'],
+    ['broken', signed.replace('/Contents <308', '/Contents <318'), "Couldn't check"],
+    ['junk', `${signed}startxref\n5\n%%EOF\n`, "Couldn't check"],
+  ]) {
+    await give(page, 'paste', name, buffer(pdf))
+    await expect(page.getByRole('heading', { name })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 3 })).toHaveText([says])
+  }
+  await choose(page, 'locked.pdf', readFileSync('test/fixtures/encrypted/aes-256.pdf'))
+  await expect(page.getByText('protected with a password')).toBeVisible()
+  await choose(page, 'plain.pdf', await pdf())
+  await expect(page.getByRole('heading', { level: 3, name: 'No digital signatures' })).toBeVisible()
+  await choose(page, 'notes.pdf', Buffer.from('hello'))
+  await expect(page.getByRole('alert')).toHaveText("That isn't a PDF.")
+  await expect(page.getByRole('heading', { level: 3, name: 'No digital signatures' })).toHaveCount(0)
+})
+
+test('Verify says it could not check when the check stops or takes too long', async ({ page }) => {
+  await page.clock.install()
+  await page.goto('/#/verify')
+  await expect(page.getByRole('heading', { name: 'Verify a PDF' })).toBeVisible()
+  for (const [name, stops] of [['stops.pdf', true], ['hangs.pdf', false]] as const) {
+    await page.evaluate((stops) => {
+      window.Worker = class extends EventTarget {
+        postMessage() {
+          document.title = 'asked'
+          if (stops) this.dispatchEvent(new Event('error'))
+        }
+        terminate() {}
+      } as unknown as typeof Worker
+    }, stops)
+    await choose(page, name, await pdf())
+    if (!stops) {
+      await expect(page).toHaveTitle('asked')
+      await expect(page.getByText('Checking…').first()).toBeVisible()
+      await page.clock.fastForward(20_000)
+    }
+    await expect(page.getByRole('heading', { name })).toHaveText(`${name}: Couldn't check`)
+    await expect(page.getByText("OpenInk couldn't finish checking this PDF.")).toBeVisible()
+    await page.evaluate(() => (document.title = ''))
+  }
 })
 
 test.describe('on a phone', () => {

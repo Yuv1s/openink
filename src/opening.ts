@@ -2,10 +2,12 @@ import { ownCertificate } from '@/certificate'
 import { finish, type Removed } from '@/lib/export'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { createSessionId } from '@/lib/sign/session'
+import type { Checked } from '@/lib/sign/verify'
 import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type SignedCopy } from '@/lib/store'
-import { until } from '@/lib/writer'
+import { askWriter, until } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
+const VERIFY_TIMEOUT_MS = 20_000
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
@@ -57,14 +59,33 @@ async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: 
   }
 }
 
+/** Reads a dropped, chosen or pasted file, if it can be a PDF. */
+async function bytesOf(file: File) {
+  if (file.size > MAX_BYTES) throw new PdfError('too-large')
+  if (!(await looksLikePdf(file))) throw new OpenError('not-pdf')
+  return new Uint8Array(await file.arrayBuffer())
+}
+
+/** Checks the digital signatures in a file, which isn't kept. */
+export async function verifyFile(file: File): Promise<Omit<Checked, 'problem'> & { problem?: Checked['problem'] | 'unfinished' }> {
+  const verify = await bytesOf(file)
+  const control = new AbortController()
+  const timer = setTimeout(() => control.abort(new PdfError('timeout')), VERIFY_TIMEOUT_MS)
+  try {
+    return await askWriter({ verify }, control.signal)
+  } catch {
+    return { signatures: [], problem: 'unfinished' } // out of time or memory: that says nothing of the signatures
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Checks a dropped, chosen or pasted file, opens it and keeps it on this device. Returns the new document's id, or
  * undefined when the person cancelled the password.
  */
 export async function importFile(file: File, ask: AskPassword): Promise<string | undefined> {
-  if (file.size > MAX_BYTES) throw new PdfError('too-large')
-  if (!(await looksLikePdf(file))) throw new OpenError('not-pdf')
-  const bytes = new Uint8Array(await file.arrayBuffer())
+  const bytes = await bytesOf(file)
   const opened = await openWithPassword(bytes, ask)
   if (!opened) return undefined
   try {

@@ -1,6 +1,7 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import { Download, FileText, FileUp, Trash2 } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { Download, FileText, ShieldCheck, Trash2 } from 'lucide-react'
 import { BlobImage } from '@/components/BlobImage'
+import { DropZone } from '@/components/DropZone'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import {
   AlertDialog,
@@ -19,7 +20,7 @@ import { download } from '@/lib/download'
 import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getDocument, getSources, isPersisted, isSigned, listDocuments, type DocumentRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, forget, hasFiles, importFile, OpenError, signedName } from '@/opening'
+import { explain, forget, importFile, OpenError, signedName } from '@/opening'
 
 /** The signed copy, if it is of the document as it is now and was kept. */
 const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.signed?.pdf : undefined)
@@ -42,7 +43,6 @@ export function Home() {
   const [documents, setDocuments] = useState<DocumentRecord[]>([])
   const [atRisk, setAtRisk] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [dragging, setDragging] = useState(false)
   const [openError, setOpenError] = useState<string>()
   const [recentError, setRecentError] = useState<string>()
   const here = useRef(false)
@@ -57,8 +57,7 @@ export function Home() {
     return () => void (here.current = false)
   }, [])
 
-  const open = async (file?: File) => {
-    if (!file || busy) return
+  const open = async (file: File) => {
     setOpenError(undefined)
     setBusy(true)
     try {
@@ -72,27 +71,6 @@ export function Home() {
       setBusy(false)
     }
   }
-
-  // A PDF dropped or pasted anywhere in the window opens.
-  const onDrag = useEffectEvent((event: DragEvent) => {
-    if (!hasFiles(event)) return
-    event.preventDefault() // or the browser opens the file itself
-    setDragging(event.type === 'dragover')
-    if (event.type === 'drop') void open(event.dataTransfer?.files[0])
-  })
-  const onDragLeave = useEffectEvent((event: DragEvent) => {
-    if (!event.relatedTarget) setDragging(false) // it left the window, not just one element for another
-  })
-  const onPaste = useEffectEvent((event: ClipboardEvent) => void open(event.clipboardData?.files[0]))
-  useEffect(() => {
-    const events = new AbortController()
-    const { signal } = events
-    window.addEventListener('dragover', (event) => onDrag(event), { signal })
-    window.addEventListener('drop', (event) => onDrag(event), { signal })
-    window.addEventListener('dragleave', (event) => onDragLeave(event), { signal })
-    window.addEventListener('paste', (event) => onPaste(event), { signal })
-    return () => events.abort()
-  }, [])
 
   const tryRecent = async (action: () => Promise<void>) => {
     setRecentError(undefined)
@@ -114,46 +92,24 @@ export function Home() {
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 sm:px-8">
-      <header className="flex h-16 shrink-0 items-center">
+      <header className="flex h-16 shrink-0 items-center justify-between">
         <h1 className="text-lg font-semibold">OpenInk</h1>
+        <a href="#/verify" className={cn(buttonVariants({ variant: 'ghost' }), '-mr-2')}>
+          <ShieldCheck className="size-5" strokeWidth={1.5} aria-hidden />
+          Verify a PDF
+        </a>
       </header>
 
       <main className="flex flex-1 flex-col gap-12 pt-2 pb-12 sm:pt-6">
-        <div className="grid gap-3">
-          <label
-            aria-busy={busy}
-            className="flex min-h-80 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-foreground/20 bg-card px-6 py-12 text-center shadow-[0_24px_64px_-32px_rgb(0_0_0/0.12)] transition-[border-color,box-shadow] duration-200 ease-out hover:border-primary/50 has-focus-visible:border-ring has-focus-visible:ring-3 has-focus-visible:ring-ring/50 aria-busy:pointer-events-none sm:min-h-96"
-          >
-            <span className="grid size-14 place-items-center rounded-lg bg-primary/8 text-primary dark:bg-primary/15">
-              <FileUp className="size-6" strokeWidth={1.5} aria-hidden />
-            </span>
-            <span className="mt-6 text-2xl font-semibold text-balance pointer-coarse:hidden">Drop a PDF here</span>
-            <span className="mt-6 hidden text-2xl font-semibold text-balance pointer-coarse:block">Open a PDF</span>
-            <span className={cn(buttonVariants({ size: 'lg' }), 'mt-6')}>
-              {busy ? 'Opening…' : 'Choose a file'}
-            </span>
-            <span className="mt-4 text-sm text-muted-foreground pointer-coarse:hidden">or paste one</span>
-            <input
-              ref={fileInput}
-              type="file"
-              accept="application/pdf,.pdf"
-              className="sr-only"
-              onChange={({ target }) => {
-                const file = target.files?.[0]
-                target.value = '' // so choosing the same file again counts as a change
-                void open(file)
-              }}
-            />
-          </label>
-          <p role="status" className="sr-only">
-            {busy && 'Opening…'}
-          </p>
-          {openError && (
-            <p role="alert" className="text-center text-sm text-pretty text-destructive">
-              {openError}
-            </p>
-          )}
-        </div>
+        <DropZone
+          drop="Drop a PDF here"
+          tap="Open a PDF"
+          busy={busy ? 'Opening…' : undefined}
+          release="Drop it to open"
+          error={openError}
+          inputRef={fileInput}
+          onFile={(file) => void open(file)}
+        />
 
         {documents.length > 0 && (
           <section aria-labelledby="recent" className="grid gap-4">
@@ -193,13 +149,6 @@ export function Home() {
 
       <footer className="pb-6 text-center text-sm text-muted-foreground">Your files never leave this device.</footer>
 
-      {dragging && (
-        <div className="pointer-events-none fixed inset-0 z-50 animate-in bg-background/80 p-4 backdrop-blur-sm duration-150 ease-out fade-in-0">
-          <div className="grid h-full place-items-center rounded-lg border-2 border-dashed border-primary text-2xl font-semibold text-primary">
-            Drop it to open
-          </div>
-        </div>
-      )}
       {dialog}
     </div>
   )
