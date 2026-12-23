@@ -12,7 +12,7 @@ import {
   type SignerInfo,
 } from 'pkijs'
 import { readable } from '../outside'
-import { charsOf, isCount, isName, need, Ref, StrictPdf, Text, Unclear, type Dict, type Value } from './strict'
+import { charsOf, isCount, isName, namedIndexes, need, Ref, StrictPdf, Text, Unclear, type Dict, type Value } from './strict'
 
 export type Status = 'valid' | 'changed' | 'invalid' | 'unknown'
 
@@ -77,27 +77,37 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
       }
       need(found.length <= MAX_SIGNATURES)
     }
+    // A new index can also skip the save that was signed. The end of that save is still in the file, and names its index.
+    for (const index of namedIndexes(bytes)) {
+      if (updates.includes(index)) continue
+      // One that can't be read was never a save of this file, such as the end of a PDF attached to it.
+      const skipped = await StrictPdf.open(bytes, index).then(placedSignatures).catch(() => [])
+      for (const placed of skipped) if (!found.some(({ at }) => at?.start === placed.at?.start)) found.push({ ...placed, removed: true })
+      need(found.length <= MAX_SIGNATURES)
+    }
   } catch (error) {
     return { signatures: [], problem: error instanceof Unclear ? error.reason : 'unclear' }
   }
-  const checks: { signature: CheckedSignature; end?: number; removed?: boolean }[] = []
+  const checks: { signature: CheckedSignature; end?: number; kept?: boolean; removed?: boolean }[] = []
   for (const placed of found) {
     const signature: CheckedSignature = { status: 'unknown' }
     try {
-      const { covered, cms, end } = await rangeOf(bytes, placed)
+      const { covered, cms, end, index } = await rangeOf(bytes, placed)
       signature.status = await checkCms(cms, covered, placed.dict, signature)
       if (signature.status === 'valid') Object.assign(signature, said(placed.dict))
-      checks.push({ signature, end, removed: placed.removed })
+      // The state it covers must be one that the file was built on. An index hidden in it could have taken its place.
+      const kept = updates.find((at) => at < end) === index
+      checks.push({ signature, end, kept, removed: placed.removed })
     } catch (error) {
       if (error instanceof Unsupported) signature.why = error.why
       checks.push({ signature })
     }
   }
 
-  const ends = checks.flatMap(({ signature, end }) => (signature.status === 'valid' && end ? [end] : [])).sort((a, b) => a - b)
-  for (const { signature, end, removed } of checks) {
+  const ends = checks.flatMap(({ signature, end, kept }) => (signature.status === 'valid' && kept ? [end!] : [])).sort((a, b) => a - b)
+  for (const { signature, end, kept, removed } of checks) {
     if (end === undefined) continue
-    signature.covers = { state: updates.filter((at) => at < end).length, of: updates.length }
+    if (kept) signature.covers = { state: updates.filter((at) => at < end).length, of: updates.length }
     if (signature.status !== 'valid' || end === bytes.length) continue
     signature.status = 'changed'
     if (removed) {
@@ -107,7 +117,7 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
     const after = ends.filter((other) => other > end)
     const between = [end, ...after].map((from, i) => updates.filter((at) => at >= from && at < (after[i] ?? Infinity)).length)
     // One update for each later signature, and none after the last, which covers the file to its end.
-    signature.later = after.at(-1) === bytes.length && between.every((count, i) => count === (i < after.length ? 1 : 0)) ? 'signed' : 'unsigned'
+    signature.later = kept && after.at(-1) === bytes.length && between.every((count, i) => count === (i < after.length ? 1 : 0)) ? 'signed' : 'unsigned'
   }
   return { signatures: checks.map(({ signature }) => signature) }
 }
@@ -168,7 +178,8 @@ async function rangeOf(bytes: Uint8Array, { dict, at, removed }: Placed & { remo
 
   // It ends where a state of the file does, and that state has this signature in it.
   const state = bytes.subarray(0, end)
-  need(/startxref[\r\n ]+\d+[\r\n ]+%%EOF(\r\n|\r|\n)?$/.test(charsOf(state.subarray(-64))))
+  const index = /startxref[\r\n ]+(\d+)[\r\n ]+%%EOF(\r\n|\r|\n)?$/.exec(charsOf(state.subarray(-64)))?.[1]
+  need(index)
   if (end === bytes.length) need(!removed)
   else {
     const then = await placedSignatures(await StrictPdf.open(state))
@@ -182,7 +193,7 @@ async function rangeOf(bytes: Uint8Array, { dict, at, removed }: Placed & { remo
   const covered = new Uint8Array(start + length)
   covered.set(bytes.subarray(0, start))
   covered.set(bytes.subarray(from, end), start)
-  return { covered, cms, end }
+  return { covered, cms, end, index: Number(index) }
 }
 
 const HASHES = new Map([

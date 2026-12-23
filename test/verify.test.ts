@@ -49,6 +49,32 @@ const hybrid = (entries = '') => {
   return `${body}xref\n0 1\n0000000000 65535 f \n${entries}trailer\n<< /Size 100 /Root 1 0 R /XRefStm ${startOf(pdf)} >>\nstartxref\n${body.length}\n%%EOF\n`
 }
 
+/**
+ * Signed with a second index hidden before the signature, which a new end then switches to. The hidden index has the
+ * signature on its list, or takes it off and leads elsewhere.
+ */
+const switched = async (hides: 'keeps' | 'to the signed' | 'to the first' | 'to nothing' | 'to another') => {
+  const first = update('', unsigned)
+  const { 7: _, ...objects } = signedObjects('Pay 900')
+  let before = hides === 'to nothing' ? first.slice(0, first.lastIndexOf('startxref')) : first
+  if (hides === 'to another') before += `xref\n0 0\ntrailer\n<< /Size 100 /Root 1 0 R /Prev ${startOf(first)} >>\n`
+  const hidden = update(
+    before,
+    hides === 'keeps' ? objects : { ...objects, 1: catalog('') },
+    {
+      keeps: { prev: startOf(first), entries: '7 1\n@@@@@@@@@@ 00000 n \n' },
+      'to the signed': { prev: '@@@@@@@@@@' },
+      'to the first': { prev: startOf(first) },
+      'to nothing': {},
+      'to another': { prev: first.length },
+    }[hides],
+  )
+  const pdf = update(hidden.slice(0, hidden.lastIndexOf('startxref')), signedObjects(), { prev: startOf(first) })
+  const place = hides === 'keeps' ? pdf.lastIndexOf('7 0 obj') : startOf(pdf)
+  const filled = pdf.includes('@@@@@@@@@@') ? once(pdf, '@@@@@@@@@@', String(place).padStart(10, '0')) : pdf
+  return `${await seal(filled, jane)}startxref\n${startOf(hidden)}\n%%EOF\n`
+}
+
 /** Each file, then what OpenInk and pdfsig say of it. */
 const corpus: Record<string, [() => Promise<string> | string, openink: string | string[], pdfsig: string[]]> = {
   // Good files, as different tools write them.
@@ -134,6 +160,24 @@ const corpus: Record<string, [() => Promise<string> | string, openink: string | 
     () => seal(update(signed, second), { ...omar, privateKey: jane.privateKey }),
     ['changed, unsigned', 'invalid'],
     ['Valid, in part', 'Invalid'],
+  ],
+
+  // Changed by a new end alone, to an index that was hidden in what was signed.
+  'a hidden index switched to': [() => switched('keeps'), ['changed, unsigned'], ['Valid, in part']],
+  'a hidden index switched to, then signed again': [async () => seal(update(await switched('keeps'), second), omar), ['changed, unsigned', 'valid'], ['Valid, in part', 'Valid']],
+  ...Object.fromEntries(
+    (['to the signed', 'to the first', 'to nothing', 'to another'] as const).flatMap((hides) => [
+      [`a hidden index that leads ${hides}`, [() => switched(hides), ['changed, removed'], ['Valid, in part']]],
+      [`a hidden index that leads ${hides}, then signed`, [async () => seal(update(await switched(hides), { ...second, 1: catalog('8 0 R') }), omar), ['valid', 'changed, removed'], ['Valid', 'Valid, in part']]],
+    ]),
+  ),
+  'a new index that skips the signed one': [
+    () => {
+      const first = update('', unsigned)
+      return seal(update(first, signedObjects()), jane).then((pdf) => update(pdf, { 4: content('Pay 900') }, { prev: startOf(first) }))
+    },
+    ['changed, removed'],
+    [],
   ],
 
   // A signature that isn't its signer's.

@@ -237,12 +237,11 @@ export class StrictPdf {
     this.bytes = bytes
   }
 
-  static async open(bytes: Uint8Array): Promise<StrictPdf> {
+  /** Reads the newest state, or the one that has its newest index at `from`. */
+  static async open(bytes: Uint8Array, from?: number): Promise<StrictPdf> {
     need(charsOf(bytes.subarray(0, 5)) === '%PDF-') // offsets count from here
     const pdf = new StrictPdf(bytes)
-    const parser = new Parser(bytes, lastIndexOf(bytes, 'startxref'))
-    need(parser.takes('startxref'))
-    let next: number | undefined = parser.count()
+    let next: number | undefined = from ?? newestIndex(bytes)
     const seen = new Set<number>()
     let entries = 0
     while (next !== undefined) {
@@ -465,6 +464,23 @@ export class StrictPdf {
 }
 
 export const isName = (value: Value | undefined, name: string) => value instanceof Name && value.name === name
+
+function newestIndex(bytes: Uint8Array): number {
+  const parser = new Parser(bytes, lastIndexOf(bytes, 'startxref'))
+  need(parser.takes('startxref'))
+  return parser.count()
+}
+
+/** Every index that some end in the file names, whether or not the file as it is now leads back to it. */
+export function namedIndexes(bytes: Uint8Array): Set<number> {
+  const named = new Set<number>()
+  for (let at = bytes.indexOf(0x73); at >= 0; at = bytes.indexOf(0x73, at + 1)) {
+    if (bytes[at + 1] !== 0x74 || bytes[at + 5] !== 0x78) continue // most of a file is packed, so few get past this
+    const index = /^startxref[\r\n ]+(\d+)/.exec(charsOf(bytes.subarray(at, at + 64)))?.[1]
+    if (index) named.add(Number(index))
+  }
+  return named
+}
 
 export function lastIndexOf(bytes: Uint8Array, word: string): number {
   const wanted = Uint8Array.from(word, (char) => char.charCodeAt(0))
