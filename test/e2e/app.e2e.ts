@@ -2087,6 +2087,45 @@ test('two tabs use one certificate, and a different name is pointed out', async 
   await expect(finishDialog(page)).toContainText('The seal will say “Jane Doe”, not “Janet Roe”.')
 })
 
+test("a PDF with a picture that can't be shown says so, and one whose pictures are fine doesn't", async ({ page }) => {
+  const withPicture = async (broken: boolean, on = [1]) => {
+    const doc = await PDFDocument.load(await pdf())
+    const photo = await page.evaluate(async () => {
+      const canvas = new OffscreenCanvas(300, 200)
+      canvas.getContext('2d')!.fillRect(0, 0, 300, 200)
+      return [...new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg' })).arrayBuffer())]
+    })
+    const image = await doc.embedJpg(new Uint8Array(photo))
+    for (const index of on) doc.getPage(index).drawImage(image, { x: 72, y: 300 })
+    await doc.flush()
+    if (broken) {
+      const { dict } = doc.context.lookup(image.ref) as PDFRawStream
+      doc.context.assign(image.ref, PDFRawStream.of(dict, new Uint8Array(500).fill(7)))
+    }
+    return Buffer.from(await doc.save())
+  }
+  const notice = page.getByText("OpenInk can't show everything in this PDF.")
+
+  await open(page, 'Fine', await withPicture(false))
+  await expect(page.locator('canvas[data-page="2"][data-drawn="worker"]')).toBeAttached()
+  await expect(page.locator('canvas[data-page="3"][data-drawn="worker"]')).toBeAttached()
+  await expect(notice).toHaveCount(0)
+
+  const broken = await withPicture(true)
+  await page.goto('/')
+  await choose(page, 'Broken.pdf', broken)
+  await expect(notice).toContainText('Something is missing from page 2, and maybe from others.')
+  await page.getByRole('button', { name: 'OK' }).click()
+  await expect(notice).toHaveCount(0)
+  await expect(region(page)).toBeFocused()
+
+  // A letterhead, which pdf.js keeps with the document and not with a page.
+  const letterhead = await withPicture(true, [0, 1, 2])
+  await page.goto('/')
+  await choose(page, 'Letterhead.pdf', letterhead)
+  await expect(notice).toBeVisible()
+})
+
 test('Verify says who signed a PDF, and whether it changed since', async ({ page }) => {
   const [jane, omar] = [await makeSigner('Jane Doe', 'P-256', { issuer: 'Some Bank' }), await makeSigner('Omar \u202eevil')]
   const signed = await seal(update('', signedObjects(undefined, signatureDict('/Location (Pune)'))), jane)

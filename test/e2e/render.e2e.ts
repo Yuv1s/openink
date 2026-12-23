@@ -251,6 +251,27 @@ test('a thumbnail is drawn in the renderer worker and stays readable', async ({ 
   await page.evaluate(() => window.harness.close())
 })
 
+test("a page that can't be drawn is told of once", async ({ page }) => {
+  await openHarness(page)
+  await page.evaluate(() => window.harness.generate(12))
+  expect(await page.evaluate(() => window.harness.incomplete(10))).toEqual([10, 10])
+  await page.evaluate(() => window.harness.close())
+})
+
+test("a picture on every page that can't be drawn is told of however late", async ({ page }) => {
+  const doc = await PDFDocument.create()
+  const dict = { Type: 'XObject', Subtype: 'Image', Width: 300, Height: 200, ColorSpace: 'DeviceRGB', BitsPerComponent: 8, Filter: 'DCTDecode' }
+  const image = doc.context.register(doc.context.stream(new Uint8Array(500).fill(7), dict))
+  for (let number = 0; number < 4; number++) {
+    const added = doc.addPage([300, 400])
+    added.node.setXObject(PDFName.of('Logo'), image)
+    added.node.addContentStream(doc.context.register(doc.context.stream('q 100 0 0 50 20 300 cm /Logo Do Q')))
+  }
+  await openHarness(page)
+  expect(await page.evaluate((data) => window.harness.incompleteAgain(data), [...(await doc.save())])).toBe('page unknown')
+  await page.evaluate(() => window.harness.close())
+})
+
 test('a thumbnail stays small whatever the shape of its page', async ({ page }) => {
   await openHarness(page)
   const { width, height } = await page.evaluate(() => window.harness.tallThumbnail())

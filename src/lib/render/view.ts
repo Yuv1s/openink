@@ -25,6 +25,8 @@ const TEXT_TIMEOUT_MS = 5_000 // a page's text is only a hint for snapping, so i
 export interface PdfViewOptions {
   /** Called once when the document can't be shown any more. The view has then ended itself and closed the document. */
   onError?: (error: PdfError) => void
+  /** Called once, when something couldn't be drawn, with the page (1-based) if it is known. */
+  onIncomplete?: (pageNumber?: number) => void
   /** How long the workers may take over any one page request before the document is ended (D25). */
   timeoutMs?: number
   /** The most CSS pixels per PDF point that fitting the width gives at zoom 1: 96/72 stops at a page's real size. */
@@ -62,6 +64,14 @@ const pageSize = (page: PDFPageProxy): KnownPage => {
   return { width, height, rotation: turn(page.rotate), read: true }
 }
 
+/**
+ * Whether a picture is missing. pdf.js leaves out one it can't decode, and only its object says so. A page has its own
+ * objects, and shares the ones that several pages use.
+ * shortcut: a stencil, one without a size, and a small one written into the page's own content leave no object, so they
+ * aren't noticed. That needs pdf.js to report them.
+ */
+const leftOut = (objects: PDFPageProxy['objs']) => [...objects].some(([, data]) => data === null)
+
 const sameSize = (a: Size, b: Size) => a.width === b.width && a.height === b.height
 
 /**
@@ -85,6 +95,7 @@ export class PdfView {
   readonly #sizes: KnownPage[]
   readonly #presenter?: Worker
   readonly #onError?: (error: PdfError) => void
+  #onIncomplete?: (pageNumber?: number) => void
   readonly #onPageChange?: (pageNumber: number) => void
   readonly #onPagesShown?: (pages: ShownPage[]) => void
   readonly #timeoutMs: number
@@ -104,6 +115,7 @@ export class PdfView {
     // A view changes how the document's pages reach their canvases (below), and destroy() changes it back.
     if (Object.hasOwn(pdf.doc.canvasFactory, 'getNoAlphaContext')) throw new Error('This document already has a view')
     this.#onError = options.onError
+    this.#onIncomplete = options.onIncomplete
     this.#onPageChange = options.onPageChange
     this.#onPagesShown = options.onPagesShown
     this.#timeoutMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS
@@ -263,7 +275,9 @@ export class PdfView {
       const task = page.render({ canvas, viewport })
       this.#thumbs.set(canvas, task)
       await this.#watched(task.promise)
+      this.#checkDrawn(page)
     } catch (error) {
+      this.#tellIncomplete(pageNumber)
       throw error instanceof PdfError ? error : new PdfError('broken') // pdf.js's errors can quote the file
     } finally {
       this.#thumbs.delete(canvas)
@@ -300,6 +314,17 @@ export class PdfView {
     this.destroy()
     void this.#pdf.close()
     this.#onError?.(new PdfError(reason))
+  }
+
+  #checkDrawn(page: PDFPageProxy) {
+    if (leftOut(page.objs)) this.#tellIncomplete(page.pageNumber)
+    else if (leftOut(page.commonObjs)) this.#tellIncomplete() // on some page, and maybe not on this one
+  }
+
+  #tellIncomplete(pageNumber?: number) {
+    if (this.#closed) return // which is why it wasn't drawn
+    this.#onIncomplete?.(pageNumber)
+    this.#onIncomplete = undefined
   }
 
   // A request the workers don't answer in time means a hostile or broken file, and ends the document (D25). It
@@ -446,6 +471,7 @@ export class PdfView {
       slot.task = page.render({ canvas: slot.canvas, viewport })
       await this.#watched(slot.task.promise)
       slot.state = 'done'
+      this.#checkDrawn(page)
       // #show marks what it hands over. A page drawn on the main thread despite the guard, or a worker drawing that got
       // past #show with a presenter there, means pdf.js changed: 'main' and 'error' make the e2e test fail.
       slot.canvas.dataset.drawn ??= !slot.task.isWorkerRendering ? 'main' : this.#presenter ? 'error' : 'worker'
@@ -454,6 +480,7 @@ export class PdfView {
       // A page pdf.js can't draw stays blank rather than being tried again on every scroll.
       slot.state = 'done'
       slot.canvas.dataset.drawn = 'error'
+      this.#tellIncomplete(index + 1)
     } finally {
       if (slot.stale && slot.state === 'done') this.#dropStale(slot)
       this.#drawing--

@@ -136,6 +136,7 @@ export function Viewer({ id }: { id: string }) {
   const [error, setError] = useState<string>()
   const [opening, setOpening] = useState(false)
   const [atRisk, setAtRisk] = useState(false)
+  const [incomplete, setIncomplete] = useState<{ page?: number }>() // something couldn't be shown, on this page if it is known
   const [page, setPage] = useState(1)
   const [percent, setPercent] = useState(100)
   const [stripOpen, setStripOpen] = useState(() => window.matchMedia('(min-width: 48rem)').matches)
@@ -159,6 +160,7 @@ export function Viewer({ id }: { id: string }) {
           onPageChange: setPage,
           onPagesShown: (pages) => shownPages.setState({ pages }),
           onError: (error) => setError(explain(error)),
+          onIncomplete: (page) => setIncomplete({ page }),
         })
         const editor = openEditor(id)
         end = () => {
@@ -505,6 +507,19 @@ export function Viewer({ id }: { id: string }) {
       <div role="status" className="shrink-0">
         {shown?.pdf.signed && !error && (
           <Notice>This PDF is already signed. Changing it here will break those signatures.</Notice>
+        )}
+        {incomplete && !error && (
+          <Notice
+            action="OK"
+            onAction={() => {
+              setIncomplete(undefined)
+              scroller.current?.focus()
+            }}
+          >
+            OpenInk can't show everything in this PDF. Something is missing from{' '}
+            {incomplete.page ? `page ${incomplete.page}, and maybe from others` : 'one or more pages'}. Check it in another app
+            before you sign.
+          </Notice>
         )}
         {shown && !error && <EditNotice editor={shown.editor} onDone={() => scroller.current?.focus()} />}
         {atRisk && !error && (

@@ -29,6 +29,8 @@ declare global {
       inked(pageNumber: number): number
       thumbnail(pageNumber: number): Promise<number>
       thumbnailFirst(): Promise<string>
+      incomplete(brokenPage: number): Promise<(number | undefined)[]>
+      incompleteAgain(data: number[]): Promise<string>
       tallThumbnail(): Promise<{ width: number; height: number }>
       mostDrawnAtOnce(): Promise<number>
       firstBox(data: number[]): Promise<number[]>
@@ -201,6 +203,37 @@ window.harness = {
       (error: unknown) => String(error),
     )
     return `${drawn}, ${failure}, ink ${ink(canvas)}`
+  },
+
+  // The pages the view says aren't all shown, when one far below the window can't be drawn and the strip asks for it.
+  async incomplete(brokenPage) {
+    pdf = await openPdf(bytes)
+    const getPage = pdf.doc.getPage.bind(pdf.doc)
+    pdf.doc.getPage = (number) => (number === brokenPage ? Promise.reject(new Error('broken')) : getPage(number))
+    const told: (number | undefined)[] = []
+    view = new PdfView(container, pdf, { onIncomplete: (pageNumber) => told.push(pageNumber) })
+    for (let i = 0; i < 2; i++) await view.thumbnail(brokenPage, document.createElement('canvas'), STRIP).catch(() => {})
+    if (told.length !== 1) throw new Error(`Told ${told.length} times`)
+    view.destroy()
+    // And in the column, by a view of its own.
+    view = new PdfView(container, pdf, { onIncomplete: (pageNumber) => told.push(pageNumber) })
+    view.scrollToPage(brokenPage)
+    while (!container.querySelector(`canvas[data-page="${brokenPage}"][data-drawn]`)) await frame()
+    return told
+  },
+
+  // Which page a view says isn't all shown, when pdf.js already drew every page once for something else.
+  async incompleteAgain(data) {
+    pdf = await openPdf(new Uint8Array(data))
+    for (let number = 1; number <= pdf.doc.numPages; number++) {
+      const page = await pdf.doc.getPage(number)
+      await page.render({ canvas: document.createElement('canvas'), viewport: page.getViewport({ scale: 0.1 }) }).promise
+      page.cleanup()
+    }
+    const drawn = pdf
+    return new Promise((resolve) => {
+      view = new PdfView(container, drawn, { onIncomplete: (pageNumber) => resolve(`page ${pageNumber ?? 'unknown'}`) })
+    })
   },
 
   // The canvas a page 700 times as tall as it is wide gets in the strip.
