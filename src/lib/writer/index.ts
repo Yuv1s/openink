@@ -1,11 +1,12 @@
 import type { Job as Writing, Read, Written } from '../export/write'
+import type { SignPdfOptions } from '../sign/pdf'
 import { until } from './until'
 import workerUrl from './worker?worker&url'
 
 export { until }
 
-/** Reads a PDF into the one form that is shown and signed (D58), or writes the finished copy. */
-export type Job = { read: Uint8Array; password?: string } | { write: Writing }
+/** Reads a PDF into the one form that is shown and signed (D58), or writes the finished copy and seals it. */
+export type Job = { read: Uint8Array; password?: string } | { write: Writing; seal?: SignPdfOptions }
 export type Answer = Read | Written | { failed: WriterError['reason'] }
 
 /** Why the writer couldn't do a job, as far as the file is to blame. */
@@ -38,7 +39,7 @@ export const writerScript = () => workerScript(workerUrl)
 
 /** Does a job in a worker of its own, ended whatever happens (D25). */
 export async function askWriter(job: { read: Uint8Array; password?: string }, signal: AbortSignal): Promise<Read>
-export async function askWriter(job: { write: Writing }, signal: AbortSignal): Promise<Written>
+export async function askWriter(job: { write: Writing; seal?: SignPdfOptions }, signal: AbortSignal): Promise<Written>
 export async function askWriter(job: Job, signal: AbortSignal): Promise<Read | Written> {
   const url = URL.createObjectURL(await until(signal, writerScript()))
   let worker: Worker | undefined

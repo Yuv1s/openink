@@ -51,5 +51,9 @@ export const ID_LINE = { height: 12, size: 6.5 }
 /** The room an item needs under its rectangle. */
 export const roomBelow = ({ props }: Content) => ('idLine' in props && props.idLine ? ID_LINE.height : 0)
 
+/** The part of a signing session's ID that is printed, to find the file by. The whole of it is in the signature (D22). */
+export const printedId = (sessionId: Uint8Array) =>
+  Array.from(sessionId.subarray(0, 4), (byte) => byte.toString(16).padStart(2, '0')).join('').toUpperCase().replace(/^.{4}/, '$&-')
+
 export const idLineText = (name: string, day: string, id?: string) =>
   `${name ? `Signed by ${name}` : 'Signed'} · ${formatDay(day, 'd MMM yyyy')}${id ? ` · ID ${id}` : ''}`

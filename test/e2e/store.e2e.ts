@@ -142,7 +142,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   await newer.evaluate(
     () =>
       new Promise<void>((resolve, reject) => {
-        const request = indexedDB.open('openink', 4)
+        const request = indexedDB.open('openink', 5)
         request.onblocked = () => reject(new Error('blocked'))
         request.onsuccess = () => {
           request.result.close()
@@ -156,7 +156,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
 })
 
-for (const version of [1, 2]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
+for (const version of [1, 2, 3]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
   await open(page)
   await page.evaluate(
     (version) =>
@@ -172,6 +172,9 @@ for (const version of [1, 2]) test(`brings a version ${version} database up to d
           if (version < 2) return
           db.createObjectStore('history', { keyPath: 'documentId' })
           db.createObjectStore('pictures', { keyPath: ['documentId', 'id'] })
+          if (version < 3) return
+          db.createObjectStore('signatures', { keyPath: 'id' })
+          db.createObjectStore('profile')
         }
         request.onsuccess = () => {
           request.result.close()
@@ -185,6 +188,47 @@ for (const version of [1, 2]) test(`brings a version ${version} database up to d
   expect(await keep(page, 'a')).toBe('none')
   expect(await kept(page)).toEqual(['a, default'])
   expect(await page.evaluate(() => window.store.getProfile())).toBeUndefined()
+  expect(await page.evaluate(() => window.store.getCertificate())).toBeUndefined()
+})
+
+test('a finished copy is kept only for the revision it was made from, and never brings a document back', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'a.pdf')
+  const keepFor = (id: string, revision: number) =>
+    page.evaluate(
+      ([id, revision]) => window.reasonOf(() => window.store.keepSigned(id, { revision, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', createdAt: 1 })),
+      [id, revision] as const,
+    )
+  const isSigned = () => page.evaluate(async (id) => window.store.isSigned((await window.store.getDocument(id))!), id)
+  expect(await keepFor(id, 1)).toBe('changed')
+  expect(await isSigned()).toBe(false)
+  expect(await keepFor(id, 0)).toBe('none')
+  expect(await isSigned()).toBe(true)
+  await page.evaluate((id) => window.store.saveEdit(id, 0, { items: [], undo: [], redo: [], pictures: [] }), id)
+  expect(await isSigned()).toBe(false)
+  await page.evaluate((id) => window.store.deleteDocument(id), id)
+  expect(await keepFor(id, 1)).toBe('gone')
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ documents: 0 })
+})
+
+test('a finished copy called off while it is being written is not kept', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'a.pdf')
+  const kept = await page.evaluate(async (id) => {
+    const calling = new AbortController()
+    const put = IDBObjectStore.prototype.put
+    // The write has been asked for, and hasn't been done.
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args)
+      calling.abort()
+      return request
+    }
+    const signed = { revision: 0, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', createdAt: 1 }
+    const failed = await window.store.keepSigned(id, signed, calling.signal).then(() => false, () => true)
+    IDBObjectStore.prototype.put = put
+    return { failed, signed: window.store.isSigned((await window.store.getDocument(id))!) }
+  }, id)
+  expect(kept).toEqual({ failed: true, signed: false })
 })
 
 // Saved signatures and initials.

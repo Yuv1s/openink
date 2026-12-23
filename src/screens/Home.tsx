@@ -15,20 +15,26 @@ import {
 } from '@/components/ui/alert-dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { ago } from '@/lib/ago'
+import { download } from '@/lib/download'
 import { saveLeft } from '@/lib/edit/editor'
-import { deleteDocument, getSources, isPersisted, listDocuments, type DocumentRecord } from '@/lib/store'
+import { deleteDocument, getDocument, getSources, isPersisted, isSigned, listDocuments, type DocumentRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, forget, hasFiles, importFile, OpenError } from '@/opening'
+import { explain, forget, hasFiles, importFile, OpenError, signedName } from '@/opening'
 
-// Until Finish exists (Phase 3), what there is to download is the file as it came.
-async function download({ id, title }: DocumentRecord) {
+/** The signed copy, if it is of the document as it is now and was kept. */
+const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.signed?.pdf : undefined)
+
+// Without a signed copy, what there is to download is the file as it came.
+async function save(shown: DocumentRecord) {
+  const document = await getDocument(shown.id) // another tab may have changed or deleted it
+  if (!document) throw new OpenError('gone')
+  const { id, title } = document
+  const copy = signedCopy(document)
+  if (!copy !== !signedCopy(shown)) throw new OpenError('moved-on')
+  if (copy) return download(copy, signedName(title))
   const [source] = await getSources(id)
   if (!source) throw new OpenError('gone')
-  const link = document.createElement('a')
-  link.href = URL.createObjectURL(source.bytes)
-  link.download = `${title}.pdf`
-  link.click()
-  setTimeout(() => URL.revokeObjectURL(link.href), 60_000) // the browser reads it after the click
+  download(source.bytes, `${title}.pdf`)
 }
 
 /** S1: open a PDF, or go back to a recent one. */
@@ -169,7 +175,14 @@ export function Home() {
                 <RecentCard
                   key={document.id}
                   document={document}
-                  onDownload={() => void tryRecent(() => download(document))}
+                  onDownload={() =>
+                    void tryRecent(() =>
+                      save(document).catch(async (error: unknown) => {
+                        setDocuments(await listDocuments())
+                        throw error
+                      }),
+                    )
+                  }
                   onDelete={() => void remove(document.id)}
                 />
               ))}
@@ -200,7 +213,8 @@ interface RecentCardProps {
 
 // A row on a phone, a card with a bigger picture from sm up. The link covers it all; the buttons sit above it.
 function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
-  const { id, title, thumbnail, updatedAt } = document
+  const { id, title, thumbnail, updatedAt, signed } = document
+  const what = signedCopy(document) ? 'Download signed copy' : 'Download original'
   return (
     <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
       <div className="h-16 w-14 shrink-0 overflow-hidden rounded-md bg-muted px-1.5 pt-1.5 sm:h-40 sm:w-full sm:rounded-none sm:px-8 sm:pt-6">
@@ -214,10 +228,12 @@ function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
         <a href={`#/doc/${id}`} title={title} className="block truncate text-sm font-medium outline-none after:absolute after:inset-0">
           {title}
         </a>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">Draft · {ago(updatedAt)}</p>
+        <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
+          {signed && isSigned(document) ? `Signed · ${ago(signed.createdAt)}` : `Draft · ${ago(updatedAt)}`}
+        </p>
       </div>
       <div className="relative flex shrink-0 sm:absolute sm:top-2 sm:right-2 sm:gap-1 sm:transition-opacity sm:duration-150 sm:ease-out sm:pointer-fine:opacity-0 sm:pointer-fine:group-focus-within:opacity-100 sm:pointer-fine:group-hover:opacity-100">
-        <Button variant="secondary" size="icon" className="max-sm:bg-transparent sm:shadow-sm" aria-label={`Download ${title}`} title="Download" onClick={onDownload}>
+        <Button variant="secondary" size="icon" className="max-sm:bg-transparent sm:shadow-sm" aria-label={`${what}: ${title}`} title={what} onClick={onDownload}>
           <Download className="size-5" strokeWidth={1.5} />
         </Button>
         <AlertDialog>

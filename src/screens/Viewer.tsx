@@ -684,7 +684,9 @@ export function Viewer({ id }: { id: string }) {
           pages={shown.record.pages}
           title={shown.record.title}
           locked={shown.locked}
-          finish={(signal) => finishDocument(shown.record, shown.pdf, profile?.name ?? '', signal)}
+          profile={profile}
+          onProfile={keepProfile}
+          finish={(choices, signal) => finishDocument(shown.record, shown.pdf, choices, signal)}
           onClose={() => setFinishOpen(false)}
           onClosed={() => finishButton.current?.focus()}
         />

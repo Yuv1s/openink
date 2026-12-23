@@ -1,8 +1,10 @@
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { degrees, PDFDocument, PDFHexString, PDFName, StandardFonts } from '@cantoo/pdf-lib'
+import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
+import { checkSignedPdf, outDir } from '../helpers/pdftools'
 
 // The app itself, as built for production: opening a PDF, reading it, and finding it again on Home.
 
@@ -322,7 +324,7 @@ test('downloads a document as it came, and deletes it once confirmed', async ({ 
   await page.getByRole('link', { name: 'Home' }).click()
 
   const downloading = page.waitForEvent('download')
-  await page.getByRole('button', { name: 'Download Keep' }).click()
+  await page.getByRole('button', { name: 'Download original: Keep' }).click()
   const download = await downloading
   expect(download.suggestedFilename()).toBe('Keep.pdf')
   expect(readFileSync(await download.path()).equals(bytes)).toBe(true)
@@ -1651,8 +1653,15 @@ const finishDialog = (page: Page) => page.getByRole('dialog', { name: 'Finish an
 /** Finishes the open document and gives back the file it downloads. */
 async function finish(page: Page) {
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  const submit = finishDialog(page).getByRole('button', { name: 'Finish and download' })
+  await expect(submit).toHaveAttribute('aria-disabled', 'false')
+  const email = finishDialog(page).getByLabel('Email')
+  if (await email.isVisible()) {
+    await finishDialog(page).getByLabel('Full name').fill('Jane Doe')
+    await email.fill('jane@example.com')
+  }
   const downloading = page.waitForEvent('download')
-  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  await submit.click()
   const download = await downloading
   return { name: download.suggestedFilename(), buffer: readFileSync(await download.path()) }
 }
@@ -1705,18 +1714,8 @@ test('the finished PDF shows what was on screen, on turned, cropped, scaled and 
     await placeDate(page, x + width * 0.7, y + height * 0.8)
   }
   await saved(page)
-  // Finishing doesn't give out an ID until a signature in the file holds it.
   await page.keyboard.press('Escape')
   await region(page).click({ position: { x: 5, y: 5 } })
-  await page.evaluate(() => {
-    const change = () => {
-      for (const line of document.querySelectorAll('[data-id-line]')) {
-        if (line.textContent!.includes(' · ID')) line.textContent = line.textContent!.replace(/ · ID.*/, '')
-      }
-    }
-    change()
-    new MutationObserver(change).observe(document.body, { childList: true, subtree: true, characterData: true })
-  })
   const before: number[][] = []
   for (const number of pages) before.push(await darkness(page, number))
 
@@ -1785,9 +1784,204 @@ test('the finished copy of a locked PDF opens without its password, and says so 
   await expect(finishDialog(page)).toContainText("This PDF has a password. The signed copy won't have one.")
   await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
   const { name, buffer } = await finish(page)
+  await page.getByRole('button', { name: 'Done' }).click()
+  expect((await finish(page)).buffer.equals(buffer)).toBe(true) // not a second signature, as long as this page is open
   await page.goto('/')
+  // Signed, but nothing readable from it is kept: what there is to download is the locked original.
+  await expect(card(page, 'Locked')).toContainText('Signed')
+  const downloading = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download original: Locked' }).click()
+  expect(readFileSync(await (await downloading).path()).equals(locked)).toBe(true)
   await choose(page, name, buffer)
   await expect(pageOne(page)).toBeVisible()
+})
+
+const lineIn = async (buffer: Buffer) => {
+  const { context } = await PDFDocument.load(buffer)
+  const said = context.enumerateIndirectObjects().flatMap(([, object]) => {
+    const bytes = object instanceof PDFRawStream ? decodePDFRawStream(object).decode() : new Uint8Array()
+    return [...Buffer.from(bytes).toString('latin1').matchAll(/ActualText <([0-9A-F]+)>/gi)].map(([, hex]) => PDFHexString.of(hex).decodeText())
+  })
+  return said.find((text) => text.includes(' · ID '))
+}
+const certificates = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<unknown[]>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const all = opening.result.transaction('certificate').objectStore('certificate').getAll()
+          all.onsuccess = async () => {
+            opening.result.close()
+            const kept = all.result.map(async ({ name, fingerprint, signingKey, deviceKey }) => ({
+              name,
+              fingerprint,
+              // Neither key can be read out, by this page or any script in it.
+              readable: await Promise.all([signingKey, deviceKey].map((key) => crypto.subtle.exportKey(key === signingKey ? 'pkcs8' : 'raw', key).then(() => true, () => false))),
+            }))
+            resolve(await Promise.all(kept))
+          }
+        }
+      }),
+  )
+
+test('the first Finish makes a certificate and seals the copy, and Recent says Signed until something changes', async ({ page }) => {
+  await open(page, 'Lease', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  const dialog = finishDialog(page)
+  await expect(dialog.getByRole('checkbox', { name: 'Seal with a digital signature' })).toBeChecked()
+  const submit = dialog.getByRole('button', { name: 'Finish and download' })
+  await expect(submit).toHaveAttribute('aria-disabled', 'false')
+  await dialog.getByLabel('Full name').fill('  ')
+  await dialog.getByLabel('Email').fill('jane@')
+  await submit.click()
+  await expect(dialog).toContainText('Enter your name.')
+  await expect(dialog).toContainText('Enter an email like name@example.com.')
+  await expect(dialog.getByLabel('Full name')).toBeFocused()
+  await dialog.getByLabel('Full name').fill('Jane Doe')
+  await dialog.getByLabel('Email').fill('jane@example.com')
+  await dialog.getByLabel('Signed at').fill('Mumbai, India')
+  const downloading = page.waitForEvent('download')
+  await dialog.getByLabel('Signed at').press('Enter')
+  const first = readFileSync(await (await downloading).path())
+  await page.getByRole('button', { name: 'Done' }).click()
+
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, 'app-sealed.pdf')
+  writeFileSync(at, first)
+  expect(checkSignedPdf(at).pdfsig).toContain('Jane Doe')
+  const { context } = await PDFDocument.load(first)
+  const signature = context.enumerateIndirectObjects().map(([, object]) => object).find((object) => object instanceof PDFDict && object.has(PDFName.of('ByteRange'))) as PDFDict
+  expect((signature.get(PDFName.of('Location')) as PDFHexString).decodeText()).toBe('Mumbai, India')
+  expect(await lineIn(first)).toMatch(/^Signed by Jane Doe · .+ · ID [0-9A-F]{4}-[0-9A-F]{4}$/)
+  const [made] = (await certificates(page)) as { name: string }[]
+  expect(made).toMatchObject({ name: 'Jane Doe', readable: [false, false] })
+
+  // Nothing is asked again, and nothing changed: the same copy, not a second signature. Another place makes another one.
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await dialog.getByLabel('Signed at').fill('Mumbai, India')
+  await expect(dialog.getByLabel('Email')).toBeHidden()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  const finishAt = async (place: string) => {
+    await page.getByRole('button', { name: 'Finish', exact: true }).click()
+    await expect(submit).toHaveAttribute('aria-disabled', 'false')
+    await dialog.getByLabel('Signed at').fill(place)
+    const downloading = page.waitForEvent('download')
+    await submit.click()
+    const buffer = readFileSync(await (await downloading).path())
+    await page.getByRole('button', { name: 'Done' }).click()
+    return buffer
+  }
+  expect((await finishAt('Mumbai, India')).equals(first)).toBe(true)
+  const second = await finishAt('')
+  expect(await lineIn(second)).not.toBe(await lineIn(first))
+  expect(await certificates(page)).toEqual([made])
+
+  await page.getByRole('link', { name: 'Home' }).click()
+  await expect(card(page, 'Lease')).toContainText('Signed')
+  const again = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download signed copy: Lease' }).click()
+  const kept = await again
+  expect(kept.suggestedFilename()).toBe('Lease - signed.pdf')
+  expect(readFileSync(await kept.path()).equals(second)).toBe(true)
+
+  // Changed in another tab: this one doesn't give out the old copy, and says what is there now.
+  const other = await page.context().newPage()
+  await other.goto('/')
+  await card(other, 'Lease').getByRole('link').click()
+  await expect(pageOne(other)).toBeVisible()
+  await placeDate(other, 600, 500)
+  await saved(other)
+  await other.close()
+  await page.getByRole('button', { name: 'Download signed copy: Lease' }).click()
+  await expect(page.getByText('This document changed in another tab.')).toBeVisible()
+  await expect(card(page, 'Lease')).toContainText('Draft')
+  await expect(page.getByRole('button', { name: 'Download original: Lease' })).toBeVisible()
+})
+
+test('a Finish that is called off makes no certificate', async ({ page }) => {
+  await open(page, 'Off', await pdf(1))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  // Holds the certificate back until the dialog has closed.
+  await page.evaluate(() => {
+    const digest = SubtleCrypto.prototype.digest
+    SubtleCrypto.prototype.digest = async function (...args) {
+      const made = await digest.apply(this, args)
+      await new Promise<void>((resolve) => Object.assign(window, { letGo: resolve }))
+      return made
+    }
+  })
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(page).getByLabel('Full name').fill('Jnae Doe')
+  await finishDialog(page).getByLabel('Email').fill('jane@example.com')
+  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  await page.waitForFunction(() => 'letGo' in window)
+  await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await page.evaluate(() => (window as unknown as { letGo(): void }).letGo())
+  await page.waitForTimeout(500)
+  expect(await certificates(page)).toEqual([])
+})
+
+test('a copy without the seal has no digital signature and makes no certificate', async ({ page }) => {
+  await open(page, 'Plain', await pdf(1))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(page).getByRole('checkbox', { name: 'Seal with a digital signature' }).click()
+  await expect(finishDialog(page).getByLabel('Email')).toBeHidden()
+  await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(page).getByRole('checkbox', { name: 'Seal with a digital signature' }).click()
+  const downloading = page.waitForEvent('download')
+  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  const buffer = readFileSync(await (await downloading).path())
+  expect(buffer.toString('latin1')).not.toContain('/ByteRange')
+  expect(await certificates(page)).toEqual([])
+})
+
+test('two tabs use one certificate, and a different name is pointed out', async ({ page, context }) => {
+  await open(page, 'One', await pdf(1))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  const other = await context.newPage()
+  await open(other, 'Two', await pdf(1))
+  await placeDate(other, 600, 500)
+  await saved(other)
+  // Both ask who is signing. The first to finish makes the certificate; the other is told whose it is before it signs.
+  await other.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(other).getByLabel('Full name').fill('Bob Roe')
+  await finishDialog(other).getByLabel('Email').fill('bob@example.com')
+  await finish(page)
+  const submit = finishDialog(other).getByRole('button', { name: 'Finish and download' })
+  await submit.click()
+  await expect(finishDialog(other)).toContainText('Another tab has just set up the seal for “Jane Doe” (jane@example.com).')
+  await expect(finishDialog(other).getByLabel('Email')).toBeHidden()
+  const downloading = other.waitForEvent('download')
+  await submit.click()
+  await downloading
+  expect(await certificates(page)).toHaveLength(1)
+  await other.close()
+
+  await page.getByRole('button', { name: 'Done' }).click()
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('profile', 'readwrite')
+          tx.objectStore('profile').put({ name: 'Janet Roe' }, 'me')
+          tx.oncomplete = () => (opening.result.close(), resolve())
+        }
+      }),
+  )
+  await page.reload()
+  await expect(pageOne(page)).toBeVisible()
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText('The seal will say “Jane Doe”, not “Janet Roe”.')
 })
 
 test.describe('on a phone', () => {

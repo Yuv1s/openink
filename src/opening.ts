@@ -1,12 +1,15 @@
-import { finish } from '@/lib/export'
+import { ownCertificate } from '@/certificate'
+import { finish, type Removed } from '@/lib/export'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
-import { addDocument, getDocument, getEdit, getSources, StoreError, type DocumentRecord } from '@/lib/store'
+import { createSessionId } from '@/lib/sign/session'
+import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type SignedCopy } from '@/lib/store'
+import { until } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'other-certificate'
 
   constructor(reason: OpenError['reason']) {
     super(`Can't open: ${reason}`)
@@ -29,6 +32,8 @@ export interface Opened {
 // Passwords live in this page's memory only, never in storage, and are asked again after a reload (D32).
 // shortcut: one password per document, as a document has one source until merging; key by source then.
 const passwords = new Map<string, string>()
+// Finished copies that aren't stored, as D32 or a full device won't have it: finishing again gives the same one.
+const unkept = new Map<string, SignedCopy>()
 // A PDF opened from a dropped file, handed to the viewer so it isn't opened twice.
 const handed = new Map<string, Omit<Opened, 'record'>>()
 
@@ -89,20 +94,85 @@ export async function openDocument(id: string, ask: AskPassword): Promise<Opened
   return { record, pdf: opened.pdf, isNew: false, locked: opened.password !== undefined }
 }
 
-/** Makes the finished copy of an open document, from what is saved of it. */
-export async function finishDocument({ id, pages }: DocumentRecord, { doc }: OpenPdf, signer: string, signal: AbortSignal) {
-  const [edit, [source]] = await Promise.all([getEdit(id), getSources(id)])
-  if (!edit || !source) throw new OpenError('gone')
-  const { items, pictures } = edit
-  const bytes = new Uint8Array(await source.bytes.arrayBuffer())
-  return finish({ doc, source: bytes, password: passwords.get(id), pages, items, pictures, signer, signal })
+/** What the finished copy of a document is called. */
+export const signedName = (title: string) => `${title} - signed.pdf`
+
+export interface FinishChoices {
+  /** The name the line under a signature gives. */
+  signer: string
+  /** Seals it with this device's certificate, which is made for this person if there is none yet. */
+  seal?: { name: string; email: string; location: string }
 }
 
-/** Drops what this page holds for a document: its password, and the PDF an import opened that no viewer took. */
+export interface Finished {
+  pdf: Blob
+  removed: readonly Removed[]
+  /** False when this device had no room to keep it too. */
+  kept: boolean
+}
+
+const noSpace = (error: unknown) => error instanceof StoreError && error.reason === 'no-space'
+
+/**
+ * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12).
+ * Finishing again with nothing changed gives the same copy, not a second signature.
+ */
+export async function finishDocument({ id, pages }: DocumentRecord, { doc }: OpenPdf, choices: FinishChoices, signal: AbortSignal): Promise<Finished> {
+  const { signer, seal } = choices
+  const [stored, edit, [source], certificate] = await until(
+    signal,
+    Promise.all([getDocument(id), getEdit(id), getSources(id), seal && ownCertificate(seal, signal)]),
+  )
+  if (!stored || !edit || !source) throw new OpenError('gone')
+  // Made in another tab meanwhile, for someone else than the dialog says.
+  if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
+  const { items, pictures, revision } = edit
+  const made = { revision, signer, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
+  const password = passwords.get(id)
+  for (const signed of [stored.signed, unkept.get(id)]) {
+    if (signed?.pdf && (Object.keys(made) as (keyof typeof made)[]).every((key) => signed[key] === made[key])) {
+      return { pdf: signed.pdf, removed: signed.removed as Removed[], kept: signed === stored.signed || password !== undefined }
+    }
+  }
+
+  const sessionId = createSessionId()
+  const bytes = new Uint8Array(await source.bytes.arrayBuffer())
+  const { pdf: written, removed } = await finish({
+    doc,
+    source: bytes,
+    password,
+    pages,
+    items,
+    pictures,
+    signer,
+    sessionId,
+    seal: seal && certificate && { certificate, location: seal.location },
+    signal,
+  })
+  const pdf = new Blob([written as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+  const record = { ...made, sessionId, removed, createdAt: Date.now() }
+  try {
+    // The copy of a locked PDF has no password, so it is only handed over (D32).
+    await keepSigned(id, password === undefined ? { ...record, pdf } : record, signal)
+    if (password !== undefined) unkept.set(id, { ...record, pdf })
+    return { pdf, removed, kept: true }
+  } catch (error) {
+    // Without room it is still finished. A document that changed meanwhile isn't what was signed.
+    if (!noSpace(error)) throw error
+    await keepSigned(id, record, signal).catch((error: unknown) => {
+      if (!noSpace(error)) throw error // that it is signed may still fit
+    })
+    unkept.set(id, { ...record, pdf })
+    return { pdf, removed, kept: false }
+  }
+}
+
+/** Drops what this page holds for a document: its password, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
 export function forget(id: string) {
   void handed.get(id)?.pdf.close()
   handed.delete(id)
   passwords.delete(id)
+  unkept.delete(id)
 }
 
 /** Plain words for why something failed. Never the error's own message, which can quote the file. */
@@ -113,6 +183,8 @@ export function explain(error: unknown): string {
       return "That isn't a PDF."
     case 'gone':
       return "This document isn't on this device anymore."
+    case 'moved-on':
+      return 'This document changed in another tab. Look at it again below, then download it.'
     case 'too-large':
       return 'This PDF is over 100 MB, the largest OpenInk can open.'
     case 'too-many-pages':

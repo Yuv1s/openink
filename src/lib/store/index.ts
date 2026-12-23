@@ -3,7 +3,7 @@ import type { Item, ProfileField, SignatureKind, Step } from '../edit/items'
 import type { DateFormat } from '../edit/text'
 
 // The local data model (§8, D11): sources are the files as they came, never changed; a document is what the
-// person sees and edits, built from them. Phase 3 adds the signed copy.
+// person sees and edits, built from them, and the signed copy is made from that.
 
 /** One page in display order (D10). */
 export interface PageRecord {
@@ -33,6 +33,43 @@ export interface DocumentRecord {
   updatedAt: number
   /** A small picture of page 1 for Recent, made the first time the document is shown. */
   thumbnail?: Blob
+  /** The last finished copy. The document is signed as long as nothing changed since: see isSigned. */
+  signed?: SignedCopy
+}
+
+export interface SignedCopy {
+  /** The document's revision that it was made from. */
+  revision: number
+  /** 16 random bytes: the ID its lines start with, whole in its digital signature (D22). */
+  sessionId: Uint8Array
+  /** Left out when the source has a password, as the copy hasn't (D32). */
+  pdf?: Blob
+  /** What the copy leaves out. */
+  removed: readonly string[]
+  /** What the person chose, which finishing again has to match to give the same copy. */
+  signer: string
+  location: string
+  /** The certificate that sealed it, if one did. */
+  fingerprint?: string
+  createdAt: number
+}
+
+/** Whether the finished copy is of the document as it is now (D11). */
+export const isSigned = ({ revision, signed }: DocumentRecord) => signed?.revision === revision
+
+/** The certificate this device signs with (D3, D6). */
+export interface CertificateRecord {
+  kind: 'self'
+  name: string
+  email: string
+  /** DER. */
+  certificate: Uint8Array
+  /** SHA-256 of the certificate, in hex. */
+  fingerprint: string
+  signingKey: CryptoKey
+  /** Opens `encryptedKey`, the PKCS#8 private key, which is only for making a backup. */
+  deviceKey: CryptoKey
+  encryptedKey: { nonce: Uint8Array; ciphertext: ArrayBuffer }
 }
 
 /** A picture placed in a document, never changed. The document has its own copy, so it needs nothing from elsewhere. */
@@ -87,6 +124,7 @@ interface Schema extends DBSchema {
   pictures: { key: [documentId: string, id: string]; value: PictureRecord }
   signatures: { key: string; value: SignatureRecord }
   profile: { key: 'me'; value: Profile }
+  certificate: { key: 'me'; value: CertificateRecord }
 }
 
 /** Why something couldn't be stored or read. The UI chooses the words. */
@@ -101,7 +139,7 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-const VERSION = 3
+const VERSION = 4
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
@@ -129,6 +167,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
         db.createObjectStore('signatures', { keyPath: 'id' })
         db.createObjectStore('profile')
       }
+      if (oldVersion < 4) db.createObjectStore('certificate')
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, _blocked, event) {
@@ -157,17 +196,25 @@ async function checkSpace(bytes: number) {
 }
 
 // All of a transaction's writes or none: one that is refused as it is asked for doesn't take back the others by itself.
-async function commit(tx: { abort(): void; done: Promise<void> }, writes: (() => Promise<unknown>)[]) {
-  try {
-    await Promise.all([...writes.map(async (write) => write()), tx.done])
-  } catch (error) {
+// Called off before they are all in, it is none.
+async function commit(tx: { abort(): void; done: Promise<void> }, writes: (() => Promise<unknown>)[], signal?: AbortSignal) {
+  const undo = () => {
     try {
       tx.abort()
     } catch {
-      // The browser has already.
+      // The browser has already, or it is all in.
     }
+  }
+  signal?.addEventListener('abort', undo)
+  try {
+    signal?.throwIfAborted()
+    await Promise.all([...writes.map(async (write) => write()), tx.done])
+  } catch (error) {
+    undo()
     await tx.done.catch(() => {})
     throw isQuotaError(error) ? new StoreError('no-space', { cause: error }) : error
+  } finally {
+    signal?.removeEventListener('abort', undo)
   }
 }
 
@@ -261,6 +308,21 @@ export async function setThumbnail(id: string, thumbnail: Blob): Promise<void> {
   await tx.done
 }
 
+/**
+ * Keeps the finished copy with its document, as long as the document is still at the revision it was made from (D12).
+ * It isn't a change to the document, so the revision and the time stay as they are.
+ */
+export async function keepSigned(id: string, signed: SignedCopy, signal?: AbortSignal): Promise<void> {
+  if (signed.pdf) await checkSpace(signed.pdf.size)
+  const tx = (await database()).transaction('documents', 'readwrite')
+  const document = await tx.store.get(id)
+  if (document?.revision !== signed.revision) {
+    await tx.done
+    throw new StoreError(document ? 'changed' : 'gone')
+  }
+  await commit(tx, [() => tx.store.put({ ...document, signed })], signal)
+}
+
 /** Deletes a document together with its sources, its history and its pictures. */
 export async function deleteDocument(id: string): Promise<void> {
   const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures'], 'readwrite')
@@ -327,6 +389,18 @@ export async function updateProfile(change: Profile): Promise<void> {
   const tx = (await database()).transaction('profile', 'readwrite')
   const profile = await tx.store.get('me')
   await commit(tx, [() => tx.store.put({ ...profile, ...change }, 'me')])
+}
+
+export async function getCertificate(): Promise<CertificateRecord | undefined> {
+  return (await database()).get('certificate', 'me')
+}
+
+/** Keeps a new certificate unless there is one already, as from another tab, and returns the one that is kept. Called off, it keeps none. */
+export async function addCertificate(made: CertificateRecord, signal?: AbortSignal): Promise<CertificateRecord> {
+  const tx = (await database()).transaction('certificate', 'readwrite')
+  const known = await tx.store.get('me')
+  await commit(tx, known ? [] : [() => tx.store.put(made, 'me')], signal)
+  return known ?? made
 }
 
 /**

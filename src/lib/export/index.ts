@@ -2,8 +2,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geometry'
 import type { Item } from '../edit/items'
 import { lineOf } from '../edit/parts'
-import { idLineText, loadTextFont, roomBelow, textOf, today } from '../edit/text'
-import type { PageRecord, PictureRecord } from '../store'
+import { idLineText, loadTextFont, printedId, roomBelow, textOf, today } from '../edit/text'
+import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
 import type { Job, Stamp, Written } from './write'
@@ -22,20 +22,30 @@ export interface Finishing {
   pictures: readonly PictureRecord[]
   /** The name the line under a signature gives. */
   signer: string
+  /** 16 random bytes, new for every finished copy (D22). */
+  sessionId: Uint8Array
+  /** Seals it with a digital signature. */
+  seal?: { certificate: CertificateRecord; location: string }
   signal: AbortSignal
 }
 
 /** Makes the finished copy of a document. Rejects when it can't, when it takes too long and when it is called off. */
-export function finish({ signal, ...rest }: Finishing): Promise<Written> {
+export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
   const over = AbortSignal.any([signal, AbortSignal.timeout(TIME_LIMIT_MS)])
   return until(
     over,
-    prepare(rest, over).then((write) => askWriter({ write }, over)),
+    prepare(rest, over).then((write) => {
+      if (!seal) return askWriter({ write }, over)
+      const { signingKey: privateKey, certificate } = seal.certificate
+      const { sessionId } = rest
+      const signing = { privateKey, certificateChain: [certificate], sessionId, signingTime: new Date(), location: seal.location || undefined }
+      return askWriter({ write, seal: signing }, over)
+    }),
   )
 }
 
 /** Paints everything placed. */
-async function prepare({ doc, source, password, pages, items, pictures, signer }: Omit<Finishing, 'signal'>, signal: AbortSignal): Promise<Job> {
+async function prepare({ doc, source, password, pages, items, pictures, signer, sessionId }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
   await loadTextFont()
   const shown = await Promise.all(pages.map(({ sourceIndex }) => doc.getPage(sourceIndex + 1)))
   const pngs: Uint8Array[] = []
@@ -65,7 +75,7 @@ async function prepare({ doc, source, password, pages, items, pictures, signer }
     if (!roomBelow(item)) continue
     const { width, height, rotation } = shown[at].getViewport({ scale: 1 })
     const paper = { width, height, rotation: turn(rotation) }
-    const text = idLineText(signer, today())
+    const text = idLineText(signer, today(), printedId(sessionId))
     const line = lineOf(toShown(item, paper), text, paper)
     await stamp(page, upright(line, paper), text, JSON.stringify([text, line.w]), () => paintLine(text, line.w))
   }
