@@ -41,6 +41,10 @@ export interface OpenPdf {
   readonly first: PDFPageProxy
   /** Whether it already carries a digital signature, which the finished copy will leave out. */
   readonly signed: boolean
+  /** What the files attached to it are called. */
+  readonly files: readonly string[]
+  /** Whether its form has each reader draw the fields itself. */
+  readonly redraws: boolean
   /** Ends the workers and frees what the document held. */
   close(): Promise<void>
 }
@@ -63,8 +67,8 @@ export async function openPdf(
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
   try {
-    const { pdf, signed } = await askWriter({ read: bytes, password }, control.signal)
-    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), signed }
+    const { pdf, signed, files, redraws } = await askWriter({ read: bytes, password }, control.signal)
+    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), signed, files, redraws }
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
     if (error.reason === 'password') throw new PdfError(password === undefined ? 'needs-password' : 'wrong-password')
@@ -75,7 +79,7 @@ export async function openPdf(
 }
 
 /** Opens what the writer read, which has no password. */
-async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'signed'>> {
+async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'signed' | 'files' | 'redraws'>> {
   // Whatever was started is ended on every way out, including a worker that fails to start.
   const urls: string[] = []
   const workers: Worker[] = []

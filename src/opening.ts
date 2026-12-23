@@ -100,6 +100,10 @@ export const signedName = (title: string) => `${title} - signed.pdf`
 export interface FinishChoices {
   /** The name the line under a signature gives. */
   signer: string
+  /** Makes text part of the page, not form fields (D15). */
+  flatten: boolean
+  /** Leaves in the files attached to the original (D34). */
+  keepFiles: boolean
   /** Seals it with this device's certificate, which is made for this person if there is none yet. */
   seal?: { name: string; email: string; location: string }
 }
@@ -118,7 +122,7 @@ const noSpace = (error: unknown) => error instanceof StoreError && error.reason 
  * Finishing again with nothing changed gives the same copy, not a second signature.
  */
 export async function finishDocument({ id, pages }: DocumentRecord, { doc }: OpenPdf, choices: FinishChoices, signal: AbortSignal): Promise<Finished> {
-  const { signer, seal } = choices
+  const { signer, flatten, keepFiles, seal } = choices
   const [stored, edit, [source], certificate] = await until(
     signal,
     Promise.all([getDocument(id), getEdit(id), getSources(id), seal && ownCertificate(seal, signal)]),
@@ -127,7 +131,7 @@ export async function finishDocument({ id, pages }: DocumentRecord, { doc }: Ope
   // Made in another tab meanwhile, for someone else than the dialog says.
   if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
   const { items, pictures, revision } = edit
-  const made = { revision, signer, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
+  const made = { revision, signer, flatten, keepFiles, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
   const password = passwords.get(id)
   for (const signed of [stored.signed, unkept.get(id)]) {
     if (signed?.pdf && (Object.keys(made) as (keyof typeof made)[]).every((key) => signed[key] === made[key])) {
@@ -146,6 +150,8 @@ export async function finishDocument({ id, pages }: DocumentRecord, { doc }: Ope
     pictures,
     signer,
     sessionId,
+    flatten,
+    keepFiles,
     seal: seal && certificate && { certificate, location: seal.location },
     signal,
   })

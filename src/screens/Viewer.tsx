@@ -684,6 +684,7 @@ export function Viewer({ id }: { id: string }) {
           pages={shown.record.pages}
           title={shown.record.title}
           locked={shown.locked}
+          pdf={shown.pdf}
           profile={profile}
           onProfile={keepProfile}
           finish={(choices, signal) => finishDocument(shown.record, shown.pdf, choices, signal)}

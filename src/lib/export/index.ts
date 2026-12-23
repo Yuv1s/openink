@@ -1,8 +1,8 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geometry'
-import type { Item } from '../edit/items'
+import { NAMES, type Item } from '../edit/items'
 import { lineOf } from '../edit/parts'
-import { idLineText, loadTextFont, printedId, roomBelow, textOf, today } from '../edit/text'
+import { idLineText, LINE_HEIGHT, loadTextFont, printedId, roomBelow, textOf, today } from '../edit/text'
 import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
@@ -24,6 +24,10 @@ export interface Finishing {
   signer: string
   /** 16 random bytes, new for every finished copy (D22). */
   sessionId: Uint8Array
+  /** Makes text part of the page. Without it, it goes in form fields that other apps can change (D15). */
+  flatten: boolean
+  /** Leaves in the files attached to the source (D34). */
+  keepFiles: boolean
   /** Seals it with a digital signature. */
   seal?: { certificate: CertificateRecord; location: string }
   signal: AbortSignal
@@ -45,13 +49,13 @@ export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
 }
 
 /** Paints everything placed. */
-async function prepare({ doc, source, password, pages, items, pictures, signer, sessionId }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
+async function prepare({ doc, source, password, pages, items, pictures, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
   await loadTextFont()
   const shown = await Promise.all(pages.map(({ sourceIndex }) => doc.getPage(sourceIndex + 1)))
   const pngs: Uint8Array[] = []
   const stamps: Stamp[] = []
   const painted = new Map<string, number>() // the same initials on every page go into the file once
-  const stamp = async (page: number, place: Rect & { rotation: Rotation }, says: string, key: string, paint: () => Promise<Blob>) => {
+  const stamp = async (page: number, place: Rect & { rotation: Rotation }, says: string, key: string, paint: () => Promise<Blob>, field?: Stamp['field']) => {
     signal.throwIfAborted()
     let picture = painted.get(key)
     if (picture === undefined) {
@@ -59,7 +63,7 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
       painted.set(key, picture)
     }
     const { x, y, w, h, rotation } = place
-    stamps.push({ page, x, y, w, h, rotation, picture, says })
+    stamps.push({ page, x, y, w, h, rotation, picture, says, field })
   }
 
   for (const item of items) {
@@ -70,17 +74,19 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
     const picture = 'pictureId' in props ? pictures.find(({ id }) => id === props.pictureId)?.png : undefined
     // It is painted upright, so on a turned page its sides change places.
     const [across, down] = item.rotation % 180 ? [h, w] : [w, h]
-    const says = textOf(item) ?? (item.type === 'initials' ? 'Initials' : 'Signature')
-    await stamp(page, item, says, JSON.stringify([props, across, down]), () => paintItem(item, across, down, picture))
+    const text = textOf(item)
+    const says = text ?? (item.type === 'initials' ? 'Initials' : 'Signature')
+    const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: down / LINE_HEIGHT, ink: props.ink }
+    await stamp(page, item, says, JSON.stringify([props, across, down]), () => paintItem(item, across, down, picture), field)
     if (!roomBelow(item)) continue
     const { width, height, rotation } = shown[at].getViewport({ scale: 1 })
     const paper = { width, height, rotation: turn(rotation) }
-    const text = idLineText(signer, today(), printedId(sessionId))
-    const line = lineOf(toShown(item, paper), text, paper)
-    await stamp(page, upright(line, paper), text, JSON.stringify([text, line.w]), () => paintLine(text, line.w))
+    const under = idLineText(signer, today(), printedId(sessionId))
+    const line = lineOf(toShown(item, paper), under, paper)
+    await stamp(page, upright(line, paper), under, JSON.stringify([under, line.w]), () => paintLine(under, line.w))
   }
 
   const boxes = shown.map(({ view, userUnit }) => ({ view, userUnit }))
-  return { source, password, pages: boxes, pictures: pngs, stamps }
+  return { source, password, pages: boxes, pictures: pngs, stamps, keepFiles }
 }
 

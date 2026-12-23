@@ -49,6 +49,8 @@ export interface SignedCopy {
   /** What the person chose, which finishing again has to match to give the same copy. */
   signer: string
   location: string
+  flatten: boolean
+  keepFiles: boolean
   /** The certificate that sealed it, if one did. */
   fingerprint?: string
   createdAt: number

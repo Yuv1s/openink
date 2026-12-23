@@ -196,7 +196,7 @@ test('a finished copy is kept only for the revision it was made from, and never 
   const id = await add(page, 'a.pdf')
   const keepFor = (id: string, revision: number) =>
     page.evaluate(
-      ([id, revision]) => window.reasonOf(() => window.store.keepSigned(id, { revision, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', createdAt: 1 })),
+      ([id, revision]) => window.reasonOf(() => window.store.keepSigned(id, { revision, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 })),
       [id, revision] as const,
     )
   const isSigned = () => page.evaluate(async (id) => window.store.isSigned((await window.store.getDocument(id))!), id)
@@ -223,7 +223,7 @@ test('a finished copy called off while it is being written is not kept', async (
       calling.abort()
       return request
     }
-    const signed = { revision: 0, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', createdAt: 1 }
+    const signed = { revision: 0, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 }
     const failed = await window.store.keepSigned(id, signed, calling.signal).then(() => false, () => true)
     IDBObjectStore.prototype.put = put
     return { failed, signed: window.store.isSigned((await window.store.getDocument(id))!) }

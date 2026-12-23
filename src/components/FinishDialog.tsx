@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { problemWith } from '@/certificate'
 import { PickerFooter } from '@/components/SignatureDialog'
@@ -8,7 +8,9 @@ import { Input } from '@/components/ui/input'
 import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
 import { emptyPages, type Item, type ItemType } from '@/lib/edit/items'
+import { textOf } from '@/lib/edit/text'
 import type { Removed } from '@/lib/export'
+import type { OpenPdf } from '@/lib/render'
 import { getCertificate, StoreError, type CertificateRecord, type PageRecord, type Profile } from '@/lib/store'
 import { explain, OpenError, signedName, type FinishChoices, type Finished } from '@/opening'
 
@@ -30,9 +32,12 @@ const LEFT_OUT: Record<Removed, string> = {
   files: 'attached files',
   signatures: 'earlier digital signatures (any change breaks them)',
   notes: 'notes or filled-in fields that would cover what you added',
+  'covered-files': 'attached files whose icons were where you added something',
 }
 
 const list = (parts: string[]) => new Intl.ListFormat('en').format(parts)
+
+const MOST_LISTED = 100 // attached files: a PDF can have a million
 
 /** What is on how many pages, in words. */
 function summary(items: readonly Item[]) {
@@ -59,6 +64,7 @@ interface FinishDialogProps {
   title: string
   /** It took a password to open. */
   locked: boolean
+  pdf: Pick<OpenPdf, 'files' | 'redraws'>
   profile?: Profile
   onProfile: (change: Profile) => void
   finish: (choices: FinishChoices, signal: AbortSignal) => Promise<Finished>
@@ -84,12 +90,14 @@ export function FinishDialog({ open, onClose, onClosed, ...rest }: FinishDialogP
   )
 }
 
-function Finish({ open, editor, pages, title, locked, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
+function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
   const { items, saved, problem } = useStore(editor.state)
   const [state, setState] = useState<'ready' | 'working' | Finished>('ready')
   const [failure, setFailure] = useState('')
   const [certificate, setCertificate] = useState<CertificateRecord | 'none'>() // undefined until it is known
   const [seal, setSeal] = useState(true)
+  const [flatten, setFlatten] = useState(true)
+  const [keepFiles, setKeepFiles] = useState(false)
   const [owner, setOwner] = useState({ name: profile?.name ?? '', email: profile?.email ?? '' })
   const [location, setLocation] = useState('')
   const [wrong, setWrong] = useState<ReturnType<typeof problemWith>>({})
@@ -128,7 +136,7 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
     setState('working')
     setFailure('')
     try {
-      const written = await finish({ signer, seal: sealing }, signal)
+      const written = await finish({ signer, flatten, keepFiles, seal: sealing }, signal)
       if (signal.aborted) return
       download(written.pdf, name)
       setState(written)
@@ -142,6 +150,15 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
   }
 
   if (typeof state === 'object') {
+    const file = new File([state.pdf], name, { type: 'application/pdf' })
+    const share = () => {
+      setFailure('')
+      navigator.share({ files: [file] }).catch((error: unknown) => {
+        // Closing the share sheet, or asking for a second one, is no failure.
+        if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) return
+        setFailure("Sharing didn't work. Send the file from your downloads instead.")
+      })
+    }
     return (
       <>
         <DialogHeader id={id}>
@@ -152,7 +169,15 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
           <p className="text-pretty">The copy leaves out {list(state.removed.map((what) => LEFT_OUT[what]))}.</p>
         )}
         {!state.kept && <p className="text-pretty">There wasn't room to save a copy in OpenInk, so keep the downloaded file safe.</p>}
+        <p role="status" className="text-pretty empty:absolute">
+          {failure}
+        </p>
         <PickerFooter>
+          {navigator.canShare?.({ files: [file] }) && (
+            <Button variant="outline" onClick={share}>
+              Share…
+            </Button>
+          )}
           <Button variant="outline" onClick={() => download(state.pdf, name)}>
             Download again
           </Button>
@@ -181,21 +206,9 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
             </p>
           )}
           {locked && <p>This PDF has a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}
-          <div className="grid gap-1">
-            <label className="flex items-center gap-2.5 font-medium pointer-coarse:min-h-11">
-              <input
-                type="checkbox"
-                checked={seal}
-                onChange={(event) => setSeal(event.target.checked)}
-                aria-describedby={`${id}-seal`}
-                className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-              />
-              Seal with a digital signature
-            </label>
-            <p id={`${id}-seal`} className="text-muted-foreground">
-              Many PDF apps can then tell if the file was changed after you signed it.
-            </p>
-          </div>
+          <Choice label="Seal with a digital signature" checked={seal} onChecked={setSeal}>
+            Many PDF apps can then tell if the file was changed after you signed it.
+          </Choice>
           {asks && (
             <>
               <p>Your name and email go into the seal, and anyone with the file can read them. OpenInk remembers them on this device.</p>
@@ -232,6 +245,28 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
               The seal will say “{certificate.name}”, not “{profile.name}”. It keeps the name it was first made with.
             </p>
           )}
+          {/* A form that is drawn anew would lose any script Helvetica hasn't got. */}
+          {!redraws && items.some((item) => textOf(item) !== undefined) && (
+            <Choice label="Flatten" checked={flatten} onChecked={setFlatten}>
+              Makes everything you added a permanent part of the page. If you turn this off, text and dates you added can still be changed in other apps, unless something covers them.
+            </Choice>
+          )}
+          {files.length > MOST_LISTED && <p>This PDF has {files.length.toLocaleString('en')} files attached, too many to list here, so the copy leaves them out.</p>}
+          {files.length > 0 && files.length <= MOST_LISTED && (
+            <div className="grid gap-1">
+              <Choice label="Keep attached files" checked={keepFiles} onChecked={setKeepFiles}>
+                {files.length === 1 ? 'The PDF has this file attached. ' : `The PDF has these ${files.length} files attached. `}
+                OpenInk can't check what's inside, so the copy leaves {files.length === 1 ? 'it' : 'them'} out unless you tick this box.
+              </Choice>
+              <ul aria-label="Attached files" tabIndex={0} className="max-h-28 list-disc overflow-y-auto rounded-sm pl-5 outline-none [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50">
+                {files.map((file, index) => (
+                  <li key={index}>
+                    <bdi className="whitespace-pre-wrap">{file}</bdi>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           <p className="text-muted-foreground">By finishing, you agree this is your legal electronic signature.</p>
         </div>
       )}
@@ -251,6 +286,35 @@ function Finish({ open, editor, pages, title, locked, profile, onProfile, finish
         )}
       </PickerFooter>
     </form>
+  )
+}
+
+interface ChoiceProps {
+  label: string
+  checked: boolean
+  onChecked: (checked: boolean) => void
+  /** What it does. */
+  children: ReactNode
+}
+
+function Choice({ label, checked, onChecked, children }: ChoiceProps) {
+  const id = useId()
+  return (
+    <div className="grid gap-1">
+      <label className="flex items-center gap-2.5 font-medium pointer-coarse:min-h-11">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={(event) => onChecked(event.target.checked)}
+          aria-describedby={id}
+          className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+        />
+        {label}
+      </label>
+      <p id={id} className="text-muted-foreground [overflow-wrap:anywhere]">
+        {children}
+      </p>
+    </div>
   )
 }
 

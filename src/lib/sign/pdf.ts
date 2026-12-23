@@ -78,6 +78,34 @@ export function sweep({ context }: PDFDocument) {
   for (const [ref] of context.enumerateIndirectObjects()) if (!kept.has(ref)) context.delete(ref)
 }
 
+/**
+ * The document's form, made if it has none, and names for new fields that none of its own have. Read by hand, as pdf-lib
+ * throws at a form that is broken in ways readers put up with.
+ */
+export function formOf({ context, catalog }: PDFDocument) {
+  const [FORM, FIELDS] = [PDFName.of('AcroForm'), PDFName.of('Fields')]
+  const held = context.lookup(catalog.get(FORM))
+  const dict = held instanceof PDFDict ? held : context.obj({})
+  if (dict !== held) catalog.set(FORM, context.register(dict))
+  const listed = context.lookup(dict.get(FIELDS))
+  const fields = listed instanceof PDFArray ? listed : context.obj([])
+  if (fields !== listed) dict.set(FIELDS, fields)
+  const taken = new Set(
+    fields.asArray().map((entry) => {
+      const field = context.lookup(entry)
+      const called = field instanceof PDFDict && context.lookup(field.get(PDFName.of('T')))
+      return called instanceof PDFString || called instanceof PDFHexString ? called.decodeText() : ''
+    }),
+  )
+  const newName = (start: string) => {
+    let n = 1
+    while (taken.has(start + n)) n++
+    taken.add(start + n)
+    return start + n
+  }
+  return { dict, fields, newName }
+}
+
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i])
 
 /** Signs `pdf`, which must be a normalizePdf result, in one incremental update after its untouched bytes (D5, D28). */
@@ -113,23 +141,20 @@ async function signWithRoom(pdf: Uint8Array, options: SignPdfOptions, room: numb
       OpenInkSessionID: PDFHexString.of(hex(options.sessionId)),
     }),
   )
-  const form = doc.catalog.getOrCreateAcroForm()
-  const taken = new Set(form.getFields().map(([field]) => field.getPartialName()))
-  let n = 1
-  while (taken.has(`Signature${n}`)) n++
+  const form = formOf(doc)
   const widget = context.register(
     context.obj({
       Type: 'Annot',
       Subtype: 'Widget',
       FT: 'Sig',
-      T: PDFString.of(`Signature${n}`),
+      T: PDFString.of(form.newName('Signature')),
       V: sig,
       Rect: [0, 0, 0, 0],
       F: 132,
       P: page.ref,
     }),
   )
-  form.addField(widget)
+  form.fields.push(widget)
   form.dict.set(PDFName.of('SigFlags'), PDFNumber.of(3))
   // Not page.node.addAnnot(): it also rewrites the page's content streams and resources.
   const annots = page.node.Annots()

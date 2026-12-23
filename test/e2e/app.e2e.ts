@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, StandardFonts } from '@cantoo/pdf-lib'
+import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFTextField, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
 import { checkSignedPdf, outDir } from '../helpers/pdftools'
@@ -1651,8 +1651,9 @@ test('initials go on every page once, at the same place, and one undo takes them
 
 const finishDialog = (page: Page) => page.getByRole('dialog', { name: 'Finish and download' })
 /** Finishes the open document and gives back the file it downloads. */
-async function finish(page: Page) {
+async function finish(page: Page, choose?: (dialog: Locator) => Promise<void>) {
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await choose?.(finishDialog(page))
   const submit = finishDialog(page).getByRole('button', { name: 'Finish and download' })
   await expect(submit).toHaveAttribute('aria-disabled', 'false')
   const email = finishDialog(page).getByLabel('Email')
@@ -1687,7 +1688,7 @@ async function darkness(page: Page, number: number) {
   }, shot.toString('base64'))
 }
 
-test('the finished PDF shows what was on screen, on turned, cropped, scaled and hostile pages', async ({ page }) => {
+for (const flatten of [true, false]) test(`the finished PDF shows what was on screen, on turned, cropped, scaled and hostile pages${flatten ? '' : ', with form fields'}`, async ({ page }) => {
   await page.setViewportSize({ width: 1500, height: 1400 })
   const doc = await PDFDocument.create()
   for (const turn of [0, 90, 180, 270]) {
@@ -1719,8 +1720,18 @@ test('the finished PDF shows what was on screen, on turned, cropped, scaled and 
   const before: number[][] = []
   for (const number of pages) before.push(await darkness(page, number))
 
-  const { name, buffer } = await finish(page)
+  const { name, buffer } = await finish(page, async (dialog) => {
+    if (!flatten) await dialog.getByRole('checkbox', { name: 'Flatten' }).uncheck()
+  })
   expect(name).toBe('All ways - signed.pdf')
+  const texts = (await PDFDocument.load(buffer)).getForm().getFields().filter((field) => field instanceof PDFTextField)
+  expect(texts).toHaveLength(flatten ? 0 : 6)
+  if (!flatten) {
+    mkdirSync(outDir, { recursive: true })
+    const at = path.join(outDir, 'app-fields.pdf')
+    writeFileSync(at, buffer)
+    checkSignedPdf(at)
+  }
   await page.goto('/')
   await choose(page, name, buffer)
   await expect(pageOne(page)).toBeVisible()
@@ -1733,6 +1744,94 @@ test('the finished PDF shows what was on screen, on turned, cropped, scaled and 
     const apart = now.reduce((sum, value, i) => sum + Math.abs(value - was[i]), 0) / total
     expect(apart, `page ${number}`).toBeLessThan(0.4) // up to 0.21 when right, 0.7 or more when 5 pixels off
   }
+})
+
+test('attached files are named, and stay only when that is chosen, and so is a new copy', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  doc.addPage([612, 792])
+  await doc.attach(new TextEncoder().encode('a,b'), 'prices.csv', { mimeType: 'text/csv' })
+  await open(page, 'Offer', Buffer.from(await doc.save()))
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await saved(page)
+  const done = page.getByRole('dialog', { name: 'Your signed PDF is ready' })
+  const attached = async (buffer: Buffer) => (await PDFDocument.load(buffer)).getAttachments().map(({ name }) => name)
+
+  const without = await finish(page, async (dialog) => {
+    await expect(dialog.getByRole('list', { name: 'Attached files' }).getByRole('listitem')).toHaveText(['prices.csv'])
+    await expect(dialog.getByRole('checkbox', { name: 'Keep attached files' })).not.toBeChecked()
+    await expect(dialog.getByRole('checkbox', { name: 'Flatten' })).toBeHidden() // there is no text
+  })
+  await expect(done).toContainText('The copy leaves out attached files.')
+  expect(await attached(without.buffer)).toEqual([])
+  await done.getByRole('button', { name: 'Done' }).click()
+
+  const kept = await finish(page, (dialog) => dialog.getByRole('checkbox', { name: 'Keep attached files' }).check())
+  await expect(done).toBeVisible()
+  await expect(done).not.toContainText('leaves out')
+  expect(await attached(kept.buffer)).toEqual(['prices.csv'])
+})
+
+test('text always goes on the page when the form is drawn anew, and too many files to list are not offered', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  doc.addPage([612, 792])
+  doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ Fields: [], NeedAppearances: true }))
+  for (let n = 0; n <= 100; n++) await doc.attach(new Uint8Array([n]), `${n}.txt`)
+  await open(page, 'Form', Buffer.from(await doc.save()))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  const { buffer } = await finish(page, async (dialog) => {
+    await expect(dialog).toContainText('This PDF has 101 files attached, too many to list here')
+    await expect(dialog.getByRole('checkbox')).toHaveCount(1) // the seal
+  })
+  const copy = await PDFDocument.load(buffer)
+  expect(copy.getAttachments()).toEqual([])
+  expect(copy.getForm().getFields().filter((field) => field instanceof PDFTextField)).toEqual([])
+})
+
+test('Share hands the finished file to the device, where it can, and says when that fails', async ({ page }) => {
+  await page.addInitScript(() => {
+    const shared: { name: string; type: string; size: number }[] = []
+    const answers = ['AbortError', 'NotAllowedError', '']
+    Object.assign(window, { shared })
+    Object.assign(navigator, {
+      canShare: ({ files }: ShareData) => files?.[0]?.type === 'application/pdf',
+      share: async ({ files }: ShareData) => {
+        const [{ name, type, size }] = files!
+        shared.push({ name, type, size })
+        const answer = answers.shift()
+        if (answer) throw new DOMException('', answer)
+      },
+    })
+  })
+  await open(page, 'Offer', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await saved(page)
+  const { buffer } = await finish(page)
+  const done = page.getByRole('dialog', { name: 'Your signed PDF is ready' })
+  const share = done.getByRole('button', { name: 'Share…' })
+  const failed = done.getByText("Sharing didn't work.")
+  const times = () => page.evaluate(() => (window as unknown as { shared: object[] }).shared)
+  await share.click()
+  await expect.poll(times).toEqual([{ name: 'Offer - signed.pdf', type: 'application/pdf', size: buffer.length }])
+  await expect(failed).toBeHidden() // it was closed
+  await share.click()
+  await expect(failed).toBeVisible()
+  await share.click()
+  await expect(failed).toBeHidden()
+})
+
+test('without a way to share files there is no Share button', async ({ page }) => {
+  await page.addInitScript(() => Object.assign(navigator, { canShare: undefined }))
+  await open(page, 'Offer', await pdf(1))
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await saved(page)
+  await finish(page)
+  const done = page.getByRole('dialog', { name: 'Your signed PDF is ready' })
+  await expect(done.getByRole('button', { name: 'Download again' })).toBeVisible()
+  await expect(done.getByRole('button', { name: 'Share…' })).toBeHidden()
 })
 
 test('Finish says what is there and what is not, and what the copy leaves out', async ({ page }) => {

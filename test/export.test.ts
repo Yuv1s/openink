@@ -217,6 +217,156 @@ describe('what is placed', () => {
   })
 })
 
+describe('form fields', () => {
+  const field = { called: 'Date', size: 12, ink: '#ff0000' }
+  const added = async (pdf: Uint8Array) => {
+    const doc = await read(pdf)
+    return { doc, fields: doc.catalog.getAcroForm()!.getAllFields().map(([{ dict }]) => dict) }
+  }
+
+  it('hold the text in place of the page, and show the same picture until it is changed', async () => {
+    const { pdf } = await write(await source(), [stamp, { ...stamp, y: 200, says: 'दिसंबर', field }, { ...stamp, y: 300, rotation: 90, field }])
+    const { doc, fields } = await added(pdf)
+    expect(drawnOn(doc.getPage(0)).lines).toHaveLength(2) // its own content, and the one that isn't a field
+    expect(doc.getForm().getFields().map((one) => one.getName())).toEqual(['Date 1', 'Date 2'])
+    expect(doc.getForm().getTextField('Date 1').getText()).toBe('दिसंबर')
+    expect(fields[0].lookup(name('Rect'), PDFArray).asRectangle()).toEqual({ x: 100, y: 552, width: 200, height: 40 })
+    expect(fields.map((one) => String(one.lookup(name('MK'), PDFDict).get(name('R'))))).toEqual(['0', '270'])
+    const looks = fields.map((one) => decoded(one.lookup(name('AP'), PDFDict).lookup(name('N'))))
+    expect(looks).toEqual(['q 200 0 0 40 0 0 cm /Picture Do Q', 'q 0 -40 200 0 0 40 cm /Picture Do Q'])
+    const [, font] = fields[0].lookup(name('DA'), PDFString).asString().match(/^\/(\S+) 12 Tf 1 0 0 rg$/)!
+    const fonts = doc.catalog.getAcroForm()!.dict.lookup(name('DR'), PDFDict).lookup(name('Font'), PDFDict)
+    expect(String(fonts.lookup(name(font), PDFDict).get(name('BaseFont')))).toBe('/Helvetica')
+  })
+
+  it('become part of the page where something placed later covers them, even by way of another', async () => {
+    const at = (x: number, y: number, more = {}) => ({ ...stamp, x, y, w: 100, h: 40, ...more })
+    // The first is under the second, which is under the third. The fourth only touches the third, and the last is over it.
+    const { pdf } = await write(await source(), [at(0, 0, { field }), at(80, 0, { field }), at(160, 0), at(260, 0, { field }), at(200, 20, { field })])
+    const { doc, fields } = await added(pdf)
+    const placed = drawnOn(doc.getPage(0)).lines.slice(1).map((line) => line.match(/ q 100 0 0 40 (\d+) /)![1])
+    expect(placed).toEqual(['0', '80', '160'])
+    expect(fields.map((one) => one.lookup(name('Rect'), PDFArray).asRectangle().x)).toEqual([260, 200])
+  })
+
+  it('go into a form that is broken in ways readers put up with', async () => {
+    const forms = [3, { Fields: 3 }, { Fields: [null, 3, { T: 3 }, { T: PDFString.of('Date 1') }] }]
+    for (const form of forms) {
+      const pdf = await source(({ context, catalog }) => {
+        const missing = context.nextRef()
+        catalog.set(name('AcroForm'), context.obj(form as never))
+        if (typeof form === 'object' && Array.isArray(form.Fields)) catalog.lookup(name('AcroForm'), PDFDict).lookup(name('Fields'), PDFArray).push(missing)
+      })
+      const doc = await read((await write(pdf, [{ ...stamp, field }])).pdf)
+      const held = doc.catalog.lookup(name('AcroForm'), PDFDict).lookup(name('Fields'), PDFArray)
+      const last = held.lookup(held.size() - 1, PDFDict)
+      expect(last.lookup(name('T'), PDFString).asString()).toBe(form === forms[2] ? 'Date 2' : 'Date 1')
+    }
+  })
+
+  it('go beside those the source has, each on its own page only', async () => {
+    const pdf = await source((doc, page) => {
+      const { context, catalog } = doc
+      const own = context.register(context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of('Date 1'), Rect: [0, 0, 9, 9] }))
+      catalog.set(name('AcroForm'), context.obj({ Fields: [own], DR: 3 }))
+      const shared = context.register(context.obj([own]))
+      page.node.set(name('Annots'), shared)
+      doc.addPage([612, 792]).node.set(name('Annots'), shared)
+    })
+    const { doc, fields } = await added((await write(pdf, [{ ...stamp, field }], [letter, letter])).pdf)
+    expect(fields.map((one) => one.lookup(name('T'), PDFString).asString())).toEqual(['Date 1', 'Date 2'])
+    expect(doc.getPages().map(({ node }) => node.Annots()!.size())).toEqual([2, 1])
+  })
+})
+
+describe('attached files', () => {
+  const attach = (doc: PDFDocument, page: PDFPage) => {
+    const { context, catalog } = doc
+    const stream = (text: string) => context.register(context.stream(text))
+    const file = (F: string, EF: object, more = {}) => context.register(context.obj({ Type: 'Filespec', F: PDFString.of(F), EF, ...more } as never))
+    const plain = file('old.txt', { F: stream('ATTACHED1') }, { UF: PDFHexString.fromText('Zahlen \u202Efdp.exe') })
+    const both = file('', { F: stream('ATTACHED2'), Unix: stream('ATTACHED3') })
+    catalog.set(name('Names'), context.obj({ EmbeddedFiles: { Names: [PDFString.of('a'), plain, PDFString.of('b'), both] } }))
+    catalog.set(name('Collection'), context.obj({ View: 'D' }))
+    const pin = { Type: 'Annot', Subtype: 'FileAttachment', FS: file('pinned.csv', { F: stream('ATTACHED4') }) }
+    const film = { Type: 'Annot', Subtype: 'RichMedia', Rect: [0, 0, 9, 9], FS: file('film.swf', { F: stream('ATTACHED5') }) }
+    page.node.set(name('Annots'), context.obj([{ ...pin, Rect: [500, 10, 520, 30] }, film] as never))
+  }
+
+  it('are named, every one that would be kept, without what makes a name read as another', async () => {
+    const { files } = await readPdf(await source(attach))
+    expect(files.toSorted()).toEqual(['Zahlen \ufffdfdp.exe (also named old.txt)', 'a file without a name', 'a file without a name', 'pinned.csv'])
+  })
+
+  it('keep their whole names, spaces and all, unless no device could take them', async () => {
+    const names = [' report.pdf', 'report.pdf', '😀'.repeat(200), '😀'.repeat(256)]
+    const pdf = await source(({ context }) => {
+      for (const called of names) {
+        const EF = { F: context.register(context.stream('ATTACHED')) }
+        context.register(context.obj({ Type: 'Filespec', UF: PDFHexString.fromText(called), EF }))
+      }
+      const held = context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFDict && object.has(name('EF')))
+      context.lookup(context.trailerInfo.Root, PDFDict).set(name('AF'), context.obj(held.map(([ref]) => ref)))
+    })
+    const { files } = await readPdf(pdf)
+    expect(files.toSorted()).toEqual([...names.slice(0, 3), `${'😀'.repeat(200)}… (256 characters)`].toSorted())
+  })
+
+  it('are left out unless they are asked for, and then the pages still open first', async () => {
+    const pdf = await source(attach)
+    const without = await write(pdf)
+    expect(without.removed.toSorted()).toEqual(['files', 'media'])
+    expect(latin1(without.pdf)).not.toContain('ATTACHED')
+    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    expect(kept.removed).toEqual(['media'])
+    expect([...new Set(latin1(kept.pdf).match(/ATTACHED\d/g))].toSorted()).toEqual(['ATTACHED1', 'ATTACHED2', 'ATTACHED3', 'ATTACHED4'])
+    expect(latin1(kept.pdf)).not.toContain('/Collection')
+    expect((await readPdf(kept.pdf)).files).toHaveLength(4)
+  })
+
+  it('are kept without anything that opens one in place of the pages', async () => {
+    const pdf = await source((doc, page) => {
+      attach(doc, page)
+      const { context, catalog } = doc
+      const open = { S: 'GoToE', T: { R: 'C', N: PDFString.of('a') }, D: [0, 'Fit'] }
+      catalog.set(name('OpenAction'), context.obj(open as never))
+      page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], A: context.register(context.obj(open as never)) }] as never))
+    })
+    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    expect(kept.removed).toEqual(['actions'])
+    expect(latin1(kept.pdf)).not.toContain('GoToE')
+    expect(latin1(kept.pdf)).toContain('ATTACHED1')
+  })
+
+  it('are not said to be gone while the document still lists them', async () => {
+    const pdf = await source((doc, page) => {
+      const { context, catalog } = doc
+      const file = context.register(context.obj({ Type: 'Filespec', F: PDFString.of('a'), EF: { F: context.register(context.stream('ATTACHED')) } }))
+      catalog.set(name('Names'), context.obj({ EmbeddedFiles: { Names: [PDFString.of('a'), file] } }))
+      page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'FileAttachment', FS: file, Rect: [150, 710, 170, 730] }] as never))
+    })
+    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    expect(kept.removed).toEqual([])
+    expect((await readPdf(kept.pdf)).files).toEqual(['a'])
+    expect((await read(kept.pdf)).getPage(0).node.Annots()!.size()).toBe(0)
+  })
+
+  it('say so when one goes because its pin is where something was placed', async () => {
+    const over = { ...stamp, x: 480, y: 750 }
+    const { pdf, removed } = await writePdf({ source: await source(attach), pages: [letter], pictures: [png], stamps: [over], keepFiles: true })
+    expect(removed.toSorted()).toEqual(['covered-files', 'media'])
+    expect(latin1(pdf)).not.toContain('ATTACHED4')
+  })
+
+  it('are not seen in a font that is named like them', async () => {
+    const pdf = await source(({ context }, page) => {
+      const font = { Type: 'Font', Subtype: 'Type0', ToUnicode: context.register(context.stream('x')) }
+      page.node.set(name('Resources'), context.obj({ Font: { EF: font } }))
+    })
+    expect((await readPdf(pdf)).files).toEqual([])
+  })
+})
+
 describe('what is left out', () => {
   const active = (S: string) => ({ Type: 'Action', S, JS: PDFString.of('SECRET') })
 
@@ -334,6 +484,11 @@ describe('reading a PDF', () => {
     await expect(readPdf(await withPicture(8193))).rejects.toThrow(PictureTooLarge)
     expect((await readPdf(await withPicture(8192))).signed).toBe(false)
   })
+  it('says whether its form has each reader draw the fields', async () => {
+    const form = (NeedAppearances: boolean) => source(({ context, catalog }) => catalog.set(name('AcroForm'), context.obj({ Fields: [], NeedAppearances })))
+    expect((await readPdf(await form(true))).redraws).toBe(true)
+    expect((await readPdf(await form(false))).redraws).toBe(false)
+  })
   it('says whether it is signed', async () => {
     const signed = await source(({ context, catalog }) => {
       const V = context.register(context.obj({ Type: 'Sig', Contents: PDFHexString.of('00') }))
@@ -356,7 +511,7 @@ describe('the writer', () => {
       await ask({ data: { read: locked, password: 'not it' } })
       await ask({ data: { read: new Uint8Array(9) } })
       await ask({ data: { read: locked, password: 'openink-user' } })
-      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), signed: false }])
+      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), signed: false, files: [], redraws: false }])
     } finally {
       vi.unstubAllGlobals()
     }
@@ -397,7 +552,7 @@ describe('waiting for something', () => {
     const start = (signal: AbortSignal) => {
       const doc = { getPage } as unknown as PDFDocumentProxy
       const pages = [{ pageId: 'a', sourceId: 's', sourceIndex: 0 }] as never
-      return finish({ doc, source: new Uint8Array(), pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), signal })
+      return finish({ doc, source: new Uint8Array(), pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
     }
     try {
       const control = new AbortController()

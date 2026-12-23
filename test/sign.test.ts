@@ -2,6 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import {
   PDFArray,
+  type PDFContext,
   PDFDict,
   PDFDocument,
   PDFHexString,
@@ -317,6 +318,19 @@ describe('signPdf', { timeout: 120_000 }, () => {
     await expect(signPdf(twoCopies, options)).rejects.toThrow('Only a normalizePdf result can be signed')
     const { signed } = await signAndCheck('two-copies-normalized', await normalizePdf(twoCopies), privateKey, [certificate])
     expect(await widths(signed)).toEqual([900, 900])
+  })
+
+  it('signs a PDF whose form is broken in ways readers put up with', async () => {
+    const { certificate, privateKey } = await signer('p-256')
+    const forms: ((context: PDFContext) => unknown)[] = [
+      () => 3,
+      () => ({ Fields: 3 }),
+      (context) => ({ Fields: [context.register(context.obj({ FT: 'Tx', T: 3 }))] }),
+    ]
+    for (const [at, form] of forms.entries()) {
+      const pdf = await basePdf(false, ({ context, catalog }) => catalog.set(PDFName.of('AcroForm'), context.obj(form(context) as never)))
+      await signAndCheck(`broken-form-${at}`, await normalizePdf(pdf), privateKey, [certificate])
+    }
   })
 
   it('reports a changed byte in a signed range as invalid', async () => {
