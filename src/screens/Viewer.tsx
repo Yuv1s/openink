@@ -505,7 +505,7 @@ export function Viewer({ id }: { id: string }) {
 
       {/* Always here, like the status below, so a notice is read out as it arrives. */}
       <div role="status" className="shrink-0">
-        {shown?.pdf.signed && !error && (
+        {shown?.pdf.removes.includes('signatures') && !error && (
           <Notice>This PDF is already signed. Changing it here will break those signatures.</Notice>
         )}
         {incomplete && !error && (
@@ -702,7 +702,7 @@ export function Viewer({ id }: { id: string }) {
           pdf={shown.pdf}
           profile={profile}
           onProfile={keepProfile}
-          finish={(choices, signal) => finishDocument(shown.record, shown.pdf, choices, signal)}
+          finish={(choices, signal) => finishDocument(shown.record, shown.pdf, shown.editor.revision, choices, signal)}
           onClose={() => setFinishOpen(false)}
           onClosed={() => finishButton.current?.focus()}
         />

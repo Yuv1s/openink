@@ -11,7 +11,7 @@ const VERIFY_TIMEOUT_MS = 20_000
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'other-certificate'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate'
 
   constructor(reason: OpenError['reason']) {
     super(`Can't open: ${reason}`)
@@ -137,21 +137,30 @@ export interface Finished {
 }
 
 const noSpace = (error: unknown) => error instanceof StoreError && error.reason === 'no-space'
+const notShown = (error: unknown) => (error instanceof StoreError && error.reason === 'changed' ? new OpenError('not-shown') : error)
 
 /**
- * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12).
+ * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12). Only
+ * at the revision that is on the screen, as another tab can have saved more since (D63).
  * Finishing again with nothing changed gives the same copy, not a second signature.
  */
-export async function finishDocument({ id, pages }: DocumentRecord, { doc }: OpenPdf, choices: FinishChoices, signal: AbortSignal): Promise<Finished> {
+export async function finishDocument(
+  { id, pages }: DocumentRecord,
+  { doc }: OpenPdf,
+  revision: number,
+  choices: FinishChoices,
+  signal: AbortSignal,
+): Promise<Finished> {
   const { signer, flatten, keepFiles, seal } = choices
   const [stored, edit, [source], certificate] = await until(
     signal,
     Promise.all([getDocument(id), getEdit(id), getSources(id), seal && ownCertificate(seal, signal)]),
   )
   if (!stored || !edit || !source) throw new OpenError('gone')
+  if (edit.revision !== revision) throw new OpenError('not-shown')
   // Made in another tab meanwhile, for someone else than the dialog says.
   if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
-  const { items, pictures, revision } = edit
+  const { items, pictures } = edit
   const made = { revision, signer, flatten, keepFiles, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
   const password = passwords.get(id)
   for (const signed of [stored.signed, unkept.get(id)]) {
@@ -185,9 +194,9 @@ export async function finishDocument({ id, pages }: DocumentRecord, { doc }: Ope
     return { pdf, removed, kept: true }
   } catch (error) {
     // Without room it is still finished. A document that changed meanwhile isn't what was signed.
-    if (!noSpace(error)) throw error
+    if (!noSpace(error)) throw notShown(error)
     await keepSigned(id, record, signal).catch((error: unknown) => {
-      if (!noSpace(error)) throw error // that it is signed may still fit
+      if (!noSpace(error)) throw notShown(error) // that it is signed may still fit
     })
     unkept.set(id, { ...record, pdf })
     return { pdf, removed, kept: false }
@@ -212,6 +221,8 @@ export function explain(error: unknown): string {
       return "This document isn't on this device anymore."
     case 'moved-on':
       return 'This document changed in another tab. Look at it again below, then download it.'
+    case 'not-shown':
+      return 'This document changed in another tab. Go back to Home and open it again to see it as it is now, then finish.'
     case 'too-large':
       return 'This PDF is over 100 MB, the largest OpenInk can open.'
     case 'too-many-pages':

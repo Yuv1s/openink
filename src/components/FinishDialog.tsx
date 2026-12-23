@@ -31,9 +31,12 @@ const LEFT_OUT: Record<Removed, string> = {
   media: 'media (video, sound or 3D)',
   files: 'attached files',
   signatures: 'earlier digital signatures (any change breaks them)',
+  portfolio: 'the portfolio view that lists its files',
   notes: 'notes or filled-in fields that would cover what you added',
   'covered-files': 'attached files whose icons were where you added something',
 }
+
+const leavesOut = (what: readonly Removed[]) => `The copy leaves out ${list(what.map((one) => LEFT_OUT[one]))}.`
 
 const list = (parts: string[]) => new Intl.ListFormat('en').format(parts)
 
@@ -64,7 +67,7 @@ interface FinishDialogProps {
   title: string
   /** It took a password to open. */
   locked: boolean
-  pdf: Pick<OpenPdf, 'files' | 'redraws'>
+  pdf: Pick<OpenPdf, 'files' | 'redraws' | 'removes'>
   profile?: Profile
   onProfile: (change: Profile) => void
   finish: (choices: FinishChoices, signal: AbortSignal) => Promise<Finished>
@@ -90,7 +93,7 @@ export function FinishDialog({ open, onClose, onClosed, ...rest }: FinishDialogP
   )
 }
 
-function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
+function Finish({ open, editor, pages, title, locked, pdf: { files, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
   const { items, saved, problem } = useStore(editor.state)
   const [state, setState] = useState<'ready' | 'working' | Finished>('ready')
   const [failure, setFailure] = useState('')
@@ -102,6 +105,7 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
   const [location, setLocation] = useState('')
   const [wrong, setWrong] = useState<ReturnType<typeof problemWith>>({})
   const working = useRef<AbortController>(undefined)
+  const submit = useRef<HTMLButtonElement>(null)
   const done = useRef<HTMLButtonElement>(null)
   const id = useId()
   const name = signedName(title)
@@ -133,6 +137,7 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
       sealing = { name, email, location: location.trim() }
     }
     const { signal } = (working.current = new AbortController())
+    submit.current?.focus() // the choices can't be changed now, so none can keep the focus
     setState('working')
     setFailure('')
     try {
@@ -163,10 +168,10 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
       <>
         <DialogHeader id={id}>
           <DialogTitle>Your signed PDF is ready</DialogTitle>
-          <DialogDescription className="text-pretty [overflow-wrap:anywhere]">“{name}” is in your downloads.</DialogDescription>
+          <DialogDescription className="text-pretty [overflow-wrap:anywhere]">OpenInk sent “{name}” to your downloads. If it isn't there, choose Download again.</DialogDescription>
         </DialogHeader>
         {state.removed.length > 0 && (
-          <p className="text-pretty">The copy leaves out {list(state.removed.map((what) => LEFT_OUT[what]))}.</p>
+          <p className="text-pretty">{leavesOut(state.removed)}</p>
         )}
         {!state.kept && <p className="text-pretty">There wasn't room to save a copy in OpenInk, so keep the downloaded file safe.</p>}
         <p role="status" className="text-pretty empty:absolute">
@@ -199,13 +204,14 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
         </DialogDescription>
       </DialogHeader>
       {items.length > 0 && (
-        <div className="grid gap-3 text-pretty">
+        <fieldset disabled={state === 'working'} className="grid min-w-0 gap-3 text-pretty">
           {empty && (
             <p>
               Nothing is on {/[,–]/.test(empty) ? 'pages' : 'page'} {empty}.
             </p>
           )}
           {locked && <p>This PDF has a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}
+          {removes.length > 0 && <p>{leavesOut(removes)}</p>}
           <Choice label="Seal with a digital signature" checked={seal} onChecked={setSeal}>
             Many PDF apps can then tell if the file was changed after you signed it.
           </Choice>
@@ -268,7 +274,7 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
             </div>
           )}
           <p className="text-muted-foreground">By finishing, you agree this is your legal electronic signature.</p>
-        </div>
+        </fieldset>
       )}
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
         {state === 'working' && <span className="sr-only">Making your PDF…</span>}
@@ -280,7 +286,7 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws }, p
           {items.length ? 'Cancel' : 'Close'}
         </Button>
         {items.length > 0 && (
-          <Button type="submit" aria-disabled={state === 'working' || !saved || !certificate}>
+          <Button ref={submit} type="submit" aria-disabled={state === 'working' || !saved || !certificate}>
             {state === 'working' ? 'Making your PDF…' : 'Finish and download'}
           </Button>
         )}

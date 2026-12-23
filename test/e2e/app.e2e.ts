@@ -1856,12 +1856,13 @@ test('Finish says what is there and what is not, and what the copy leaves out', 
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
   await expect(finishDialog(page)).toContainText('1 signature and 1 date on 1 page.')
   await expect(finishDialog(page)).toContainText('Nothing is on pages 2–5.')
+  await expect(finishDialog(page)).toContainText('The copy leaves out scripts.')
   await expect(finishDialog(page)).toContainText('By finishing, you agree this is your legal electronic signature.')
   await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
 
   const { buffer } = await finish(page)
   const done = page.getByRole('dialog', { name: 'Your signed PDF is ready' })
-  await expect(done).toContainText('“Contract - signed.pdf” is in your downloads.')
+  await expect(done).toContainText('OpenInk sent “Contract - signed.pdf” to your downloads.')
   await expect(done).toContainText('The copy leaves out scripts.')
   expect(buffer.toString('latin1')).not.toContain('app.alert')
   const again = page.waitForEvent('download')
@@ -2005,6 +2006,43 @@ test('the first Finish makes a certificate and seals the copy, and Recent says S
   await expect(page.getByRole('button', { name: 'Download original: Lease' })).toBeVisible()
 })
 
+test('only what is on the screen is signed, not what another tab saved since', async ({ page, context }) => {
+  // Both tabs can edit, as where the browser has no Web Locks.
+  await context.addInitScript(() => {
+    const request = LockManager.prototype.request as (...args: unknown[]) => Promise<unknown>
+    LockManager.prototype.request = function (this: LockManager, name: string, ...rest: unknown[]) {
+      return name.startsWith('openink-document-') ? (rest.at(-1) as (lock: object) => Promise<unknown>)({}) : request.call(this, name, ...rest)
+    } as typeof LockManager.prototype.request
+  })
+  await open(page, 'Shared', await pdf(1))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  const other = await context.newPage()
+  await other.goto(page.url())
+  await expect(tool(other)).toBeEnabled()
+  await placeDate(page, 600, 300) // which the other tab doesn't show
+  await saved(page)
+
+  let downloads = 0
+  other.on('download', () => downloads++)
+  await other.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(other)).toContainText('1 date on 1 page.')
+  await finishDialog(other).getByRole('checkbox', { name: 'Seal with' }).uncheck()
+  const submit = finishDialog(other).getByRole('button', { name: 'Finish and download' })
+  await submit.click()
+  await expect(finishDialog(other)).toContainText('This document changed in another tab. Go back to Home and open it again to see it as it is now, then finish.')
+  expect(downloads).toBe(0)
+
+  await finishDialog(other).getByRole('button', { name: 'Cancel' }).click()
+  await other.getByRole('link', { name: 'Home' }).click()
+  await other.getByRole('link', { name: 'Shared' }).click()
+  await expect(tool(other)).toBeEnabled()
+  await finish(other, async (dialog) => {
+    await expect(dialog).toContainText('2 dates on 1 page.')
+    await dialog.getByRole('checkbox', { name: 'Seal with' }).uncheck()
+  })
+})
+
 test('a Finish that is called off makes no certificate', async ({ page }) => {
   await open(page, 'Off', await pdf(1))
   await placeDate(page, 600, 500)
@@ -2021,8 +2059,12 @@ test('a Finish that is called off makes no certificate', async ({ page }) => {
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
   await finishDialog(page).getByLabel('Full name').fill('Jnae Doe')
   await finishDialog(page).getByLabel('Email').fill('jane@example.com')
-  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  await finishDialog(page).getByLabel('Signed at').press('Enter')
   await page.waitForFunction(() => 'letGo' in window)
+  // What was chosen is what is being made, so it can't be changed meanwhile.
+  await expect(finishDialog(page).getByRole('checkbox', { name: 'Seal with' })).toBeDisabled()
+  await expect(finishDialog(page).getByLabel('Signed at')).toBeDisabled()
+  await expect(finishDialog(page).getByRole('button', { name: 'Making your PDF…' })).toBeFocused()
   await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
   await page.evaluate(() => (window as unknown as { letGo(): void }).letGo())
   await page.waitForTimeout(500)

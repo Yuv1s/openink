@@ -54,8 +54,8 @@ export interface Job {
 export interface Read {
   /** The one form that is shown and signed (D58), with no password. */
   pdf: Uint8Array
-  /** Whether it carries a digital signature. */
-  signed: boolean
+  /** What any finished copy leaves out, whatever is placed: not the attached files, which are a choice. */
+  removes: Removed[]
   /** What the files attached to it are called, as text from outside: one for each that `keepFiles` would leave in. */
   files: string[]
   /** Whether its form has each reader draw the fields itself, from their text and not from the picture they have. */
@@ -81,12 +81,12 @@ export async function readPdf(source: Uint8Array, password?: string): Promise<Re
       }))
     if (side('Width', 'W') * side('Height', 'H') > MOST_PIXELS) throw new PictureTooLarge()
   }
-  const signed = clean(doc, true).has('signatures')
-  return { pdf, signed, files: attachedTo(doc), redraws: redraws(doc) }
+  const removes = [...clean(doc, true)]
+  return { pdf, removes, files: attachedTo(doc), redraws: redraws(doc) }
 }
 
 /** What the finished copy leaves out (D16, D21, D34, D58). `covered-files` are kept ones whose pin was where something was placed. */
-export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures' | 'notes' | 'covered-files'
+export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures' | 'portfolio' | 'notes' | 'covered-files'
 
 export interface Written {
   pdf: Uint8Array
@@ -442,6 +442,7 @@ function fieldsOf(doc: PDFDocument) {
 const ACTIONS = new Map<string, Removed>([
   ['JavaScript', 'scripts'],
   ['Launch', 'actions'],
+  ['GoToE', 'actions'], // it opens an attached file in place of the pages
   ['SubmitForm', 'actions'],
   ['ImportData', 'actions'],
   ['Rendition', 'media'],
@@ -555,15 +556,15 @@ function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
       drop(object, 'RF', 'files', holdsFiles)
     }
     drop(object, 'V', 'signatures', isSignature) // whichever field above it says it is one
+    for (const value of object.values()) visit(value) // what is in it directly; the rest is visited on its own
     const does = nameIn(object, 'S')
-    const action = keepFiles && does === 'GoToE' ? 'actions' : ACTIONS.get(does)
+    const action = ACTIONS.get(does)
     if (action) {
       // Emptied where it is, as anything can point at it.
       for (const key of object.keys()) object.delete(key)
       emptied.add(object)
       removed.add(action)
     }
-    for (const value of object.values()) visit(value) // what is in it directly; the rest is visited on its own
   }
   for (const [, object] of context.enumerateIndirectObjects()) visit(object)
 
@@ -571,8 +572,7 @@ function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
   drop(names, 'JavaScript', 'scripts')
   if (!keepFiles) drop(names, 'EmbeddedFiles', 'files')
   drop(context.lookup(catalog.get(name('AcroForm'))), 'XFA', 'xfa')
-  if (keepFiles) catalog.delete(name('Collection')) // it opens the files in place of the pages that were signed
-  else drop(catalog, 'Collection', 'files')
+  drop(catalog, 'Collection', 'portfolio') // it opens the files in place of the pages that were signed
   drop(catalog, 'Perms', 'signatures')
   catalog.delete(name('NeedsRendering')) // only XFA's
   sweep(doc)

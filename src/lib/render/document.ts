@@ -9,6 +9,7 @@ import {
 // Bundled (not copied) so the build minifies them like the app and strips their console calls (D43).
 import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
+import type { Removed } from '../export/write'
 import { askWriter, until, workerScript, WriterError, writerScript } from '../writer'
 
 // Limits on untrusted input (§9, D25).
@@ -39,8 +40,8 @@ export interface OpenPdf {
   readonly doc: PDFDocumentProxy
   /** Page 1, already read, so the first paint waits for no other page. */
   readonly first: PDFPageProxy
-  /** Whether it already carries a digital signature, which the finished copy will leave out. */
-  readonly signed: boolean
+  /** What any finished copy leaves out, such as scripts and the digital signatures it already carries. */
+  readonly removes: readonly Removed[]
   /** What the files attached to it are called. */
   readonly files: readonly string[]
   /** Whether its form has each reader draw the fields itself. */
@@ -67,8 +68,8 @@ export async function openPdf(
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
   try {
-    const { pdf, signed, files, redraws } = await askWriter({ read: bytes, password }, control.signal)
-    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), signed, files, redraws }
+    const { pdf, removes, files, redraws } = await askWriter({ read: bytes, password }, control.signal)
+    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), removes, files, redraws }
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
     if (error.reason === 'password') throw new PdfError(password === undefined ? 'needs-password' : 'wrong-password')
@@ -79,7 +80,7 @@ export async function openPdf(
 }
 
 /** Opens what the writer read, which has no password. */
-async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'signed' | 'files' | 'redraws'>> {
+async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'removes' | 'files' | 'redraws'>> {
   // Whatever was started is ended on every way out, including a worker that fails to start.
   const urls: string[] = []
   const workers: Worker[] = []

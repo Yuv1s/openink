@@ -315,10 +315,11 @@ describe('attached files', () => {
   it('are left out unless they are asked for, and then the pages still open first', async () => {
     const pdf = await source(attach)
     const without = await write(pdf)
-    expect(without.removed.toSorted()).toEqual(['files', 'media'])
+    expect(without.removed.toSorted()).toEqual(['files', 'media', 'portfolio'])
     expect(latin1(without.pdf)).not.toContain('ATTACHED')
     const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
-    expect(kept.removed).toEqual(['media'])
+    expect(kept.removed.toSorted()).toEqual(['media', 'portfolio'])
+    expect((await readPdf(pdf)).removes.toSorted()).toEqual(['media', 'portfolio']) // said before finishing, whatever is chosen
     expect([...new Set(latin1(kept.pdf).match(/ATTACHED\d/g))].toSorted()).toEqual(['ATTACHED1', 'ATTACHED2', 'ATTACHED3', 'ATTACHED4'])
     expect(latin1(kept.pdf)).not.toContain('/Collection')
     expect((await readPdf(kept.pdf)).files).toHaveLength(4)
@@ -333,8 +334,12 @@ describe('attached files', () => {
       page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], A: context.register(context.obj(open as never)) }] as never))
     })
     const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
-    expect(kept.removed).toEqual(['actions'])
+    expect(kept.removed.toSorted()).toEqual(['actions', 'portfolio'])
     expect(latin1(kept.pdf)).not.toContain('GoToE')
+    expect((await readPdf(pdf)).removes.toSorted()).toEqual(['actions', 'portfolio']) // said before finishing, so it has to go without them too
+    const without = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp] })
+    expect(without.removed).toContain('actions')
+    expect(latin1(without.pdf)).not.toContain('GoToE')
     expect(latin1(kept.pdf)).toContain('ATTACHED1')
   })
 
@@ -354,7 +359,7 @@ describe('attached files', () => {
   it('say so when one goes because its pin is where something was placed', async () => {
     const over = { ...stamp, x: 480, y: 750 }
     const { pdf, removed } = await writePdf({ source: await source(attach), pages: [letter], pictures: [png], stamps: [over], keepFiles: true })
-    expect(removed.toSorted()).toEqual(['covered-files', 'media'])
+    expect(removed.toSorted()).toEqual(['covered-files', 'media', 'portfolio'])
     expect(latin1(pdf)).not.toContain('ATTACHED4')
   })
 
@@ -418,7 +423,7 @@ describe('what is left out', () => {
       catalog.set(name('AcroForm'), context.obj({ Fields: [parent] }))
     })
     const { pdf: out, removed } = await write(pdf)
-    expect(removed.toSorted()).toEqual(['files', 'signatures'])
+    expect(removed.toSorted()).toEqual(['actions', 'files', 'signatures'])
     expect(latin1(out)).not.toMatch(/ATTACHED|RELATED|OLDSIG/)
   })
 
@@ -482,7 +487,7 @@ describe('reading a PDF', () => {
         page.node.set(name('Resources'), context.obj({ XObject: { a: context.register(picture) } }))
       })
     await expect(readPdf(await withPicture(8193))).rejects.toThrow(PictureTooLarge)
-    expect((await readPdf(await withPicture(8192))).signed).toBe(false)
+    expect((await readPdf(await withPicture(8192))).removes).toEqual([])
   })
   it('says whether its form has each reader draw the fields', async () => {
     const form = (NeedAppearances: boolean) => source(({ context, catalog }) => catalog.set(name('AcroForm'), context.obj({ Fields: [], NeedAppearances })))
@@ -494,8 +499,8 @@ describe('reading a PDF', () => {
       const V = context.register(context.obj({ Type: 'Sig', Contents: PDFHexString.of('00') }))
       catalog.set(name('AcroForm'), context.obj({ Fields: [context.register(context.obj({ FT: 'Sig', V }))] }))
     })
-    expect((await readPdf(signed)).signed).toBe(true)
-    expect((await readPdf(await source())).signed).toBe(false)
+    expect((await readPdf(signed)).removes).toEqual(['signatures'])
+    expect((await readPdf(await source())).removes).toEqual([])
   })
 })
 
@@ -511,7 +516,7 @@ describe('the writer', () => {
       await ask({ data: { read: locked, password: 'not it' } })
       await ask({ data: { read: new Uint8Array(9) } })
       await ask({ data: { read: locked, password: 'openink-user' } })
-      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), signed: false, files: [], redraws: false }])
+      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), removes: [], files: [], redraws: false }])
     } finally {
       vi.unstubAllGlobals()
     }

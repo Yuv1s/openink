@@ -24,12 +24,15 @@ export async function ownCertificate({ name, email }: { name: string; email: str
   const { subtle } = crypto
   const pkcs8 = await subtle.exportKey('pkcs8', keyPair.privateKey)
   const { algorithm } = keyPair.privateKey
-  const signingKey = await subtle.importKey('pkcs8', pkcs8, algorithm as RsaHashedKeyAlgorithm, false, ['sign'])
-  const deviceKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
-  const nonce = crypto.getRandomValues(new Uint8Array(12))
-  const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce }, deviceKey, pkcs8)
-  new Uint8Array(pkcs8).fill(0)
-  const fingerprint = hex(await subtle.digest('SHA-256', certificate as Uint8Array<ArrayBuffer>))
-  // Another tab may have made one meanwhile: the first one kept is the one both use.
-  return addCertificate({ kind: 'self', name, email, certificate, signingKey, deviceKey, encryptedKey: { nonce, ciphertext }, fingerprint }, signal)
+  try {
+    const signingKey = await subtle.importKey('pkcs8', pkcs8, algorithm as RsaHashedKeyAlgorithm, false, ['sign'])
+    const deviceKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+    const nonce = crypto.getRandomValues(new Uint8Array(12))
+    const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce }, deviceKey, pkcs8)
+    const fingerprint = hex(await subtle.digest('SHA-256', certificate as Uint8Array<ArrayBuffer>))
+    // Another tab may have made one meanwhile: the first one kept is the one both use.
+    return await addCertificate({ kind: 'self', name, email, certificate, signingKey, deviceKey, encryptedKey: { nonce, ciphertext }, fingerprint }, signal)
+  } finally {
+    new Uint8Array(pkcs8).fill(0)
+  }
 }

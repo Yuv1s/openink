@@ -184,6 +184,11 @@ function startEditor(documentId: string) {
   const editor = {
     state,
 
+    /** The stored revision that what is shown was read from, or last saved as. */
+    get revision() {
+      return revision
+    },
+
     select: (selected: string[]) => setState({ selected }),
 
     /** Adds something to a page, and selects it. `png` is the picture it shows, if it shows one. */
