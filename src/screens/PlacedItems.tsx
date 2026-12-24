@@ -23,6 +23,7 @@ import {
   LockOpen,
   Maximize2,
   Minimize2,
+  PenLine,
   SendToBack,
   SlidersHorizontal,
   Trash2,
@@ -41,9 +42,9 @@ import {
 import type { Editor } from '@/lib/edit/editor'
 import { resize, scaled, toColumn, toShown, upright, type Corner, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { snapBy } from '@/lib/edit/guides'
-import { NAMES, passNext, type Item } from '@/lib/edit/items'
+import { isWritten, NAMES, passNext, type Item } from '@/lib/edit/items'
 import { layOut } from '@/lib/edit/parts'
-import { roomBelow, textOf } from '@/lib/edit/text'
+import { roomBelow, sizeIn, textOf } from '@/lib/edit/text'
 import { align, dropBy, nudge, onSheets, sheetsOf, type Places, type Sheet, type Side } from '@/lib/edit/together'
 import type { PdfView } from '@/lib/render'
 import type { Box, Point } from '@/lib/render/layout'
@@ -51,6 +52,7 @@ import type { PageRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { Face } from '@/screens/ItemFace'
 import { useFocusBack } from '@/screens/useFocusBack'
+import { WriteText, type Writing } from '@/screens/WriteText'
 
 const ARROWS: Record<string, [x: number, y: number]> = {
   ArrowLeft: [-1, 0],
@@ -71,6 +73,10 @@ interface PlacedItemsProps {
   signer: string
   /** Something is about to be placed, so a press goes through to the page, even onto another item. */
   placing: boolean
+  writing?: Writing
+  /** Text is to be written. What it is for is at a point of the window. */
+  onWrite: (what: Writing, at: { x: number; y: number }) => void
+  onWritten: () => void
   /** The chosen items' properties, where they aren't always there. */
   propertiesOpen: boolean
   onProperties: () => void
@@ -115,7 +121,8 @@ const meets = (a: Box, b: Box) =>
 
 /** What has been placed on the pages that are drawn, over them. */
 export function PlacedItems(props: PlacedItemsProps) {
-  const { view, editor, shownPages, pages, signer, placing, propertiesOpen, onProperties, focusItem, onDuplicate, scroller } = props
+  const { view, editor, shownPages, pages, signer, placing, writing, propertiesOpen, scroller } = props
+  const { onWrite, onWritten, onProperties, focusItem, onDuplicate } = props
   const { mode, items, pictures, selected } = useStore(editor.state)
   const shown = useStore(shownPages, (state) => state.pages)
   const keys = useId()
@@ -237,6 +244,16 @@ export function PlacedItems(props: PlacedItemsProps) {
     if (was?.mouse) focusItem() // or the keys would still act on it
   }
 
+  /** Opens an item's text where it is. */
+  const write = (item: Item) => {
+    const page = sheets().find(({ pageId }) => pageId === item.pageId)
+    if (!page || item.locked || !isWritten(item)) return
+    const rect = toShown(item, page)
+    const [box, { top, left }] = [toColumn(rect, page), column.getBoundingClientRect()]
+    const { id, pageId } = item
+    onWrite({ id, pageId, content: item, x: rect.x, y: rect.y, size: sizeIn(rect.h, item.props.text) }, { x: left + box.left, y: top + box.top })
+  }
+
   const onKeyDown = (event: KeyboardEvent, item: Item, wrapper: HTMLElement) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return
     // What is chosen, even with the focus on one Shift+Enter just took out.
@@ -252,6 +269,9 @@ export function PlacedItems(props: PlacedItemsProps) {
     } else if (event.key === 'Delete' || event.key === 'Backspace') {
       event.preventDefault()
       editor.remove(those.map(({ id }) => id))
+    } else if (event.key === 'Enter' && !event.shiftKey && (event.target as Element).matches('[data-selected]') && chosen.length === 1 && isWritten(item)) {
+      event.preventDefault() // it is a click, and a new line in the text
+      write(item)
     } else if (event.key === 'Escape') {
       if (grab.current) return letGo()
       editor.select([])
@@ -296,7 +316,11 @@ export function PlacedItems(props: PlacedItemsProps) {
       setMarquee(undefined)
     },
     // Events in here don't reach the document's own handlers, which are outside this portal in React.
-    onClick: () => (ignoreClick.current ? void (ignoreClick.current = false) : editor.select([])),
+    onClick: () => {
+      if (ignoreClick.current) return void (ignoreClick.current = false)
+      if (writing) (document.activeElement as HTMLElement | null)?.blur() // iOS doesn't
+      editor.select([])
+    },
   }
 
   const alignTo = (side: Side) => editor.change(align(onSheets(chosen.filter(({ locked }) => !locked), sheets()), side))
@@ -306,7 +330,7 @@ export function PlacedItems(props: PlacedItemsProps) {
   const deletable = chosen.filter(({ locked }) => !locked) // what Delete takes away
 
   const owner = drawn.findLast(({ item }) => selected.includes(item.id)) // the bar goes with it
-  const bar = owner && live && !drag && (
+  const bar = owner && live && !drag && !writing && (
     <Bar label={chosen.length === 1 ? NAMES[chosen[0].type] : `${chosen.length} items`} {...{ column, scroller }}>
       {allLocked ? (
         <Button variant="ghost" onClick={lock}>
@@ -315,6 +339,7 @@ export function PlacedItems(props: PlacedItemsProps) {
         </Button>
       ) : (
         <>
+          {chosen.length === 1 && isWritten(owner.item) && <Tool label="Edit text" icon={PenLine} onClick={() => write(owner.item)} />}
           {chosen.length === 1 ? (
             <OneSize {...owner} editor={editor} />
           ) : (
@@ -335,13 +360,15 @@ export function PlacedItems(props: PlacedItemsProps) {
 
   const under = drag?.places && sheets() // the page a drag is over may not be one that is drawn
   const one = chosen.length === 1 && !chosen[0].locked ? chosen[0] : undefined
+  const writingOn = writing && sheets().find(({ pageId }) => pageId === writing.pageId)
   const forward = one && passNext(items, one.id, 1)
   const back = one && passNext(items, one.id, -1)
 
   return createPortal(
     <>
       <p id={keys} hidden>
-        Arrow keys move it, further with Shift. Delete removes it. Shift+Enter adds it to what is chosen, or takes it out.
+        Arrow keys move it, further with Shift. Delete removes it. Enter changes text. Shift+Enter adds it to what is chosen, or takes it
+        out.
       </p>
       <p role="status" className="sr-only">
         {mode === 'edit' && selected.length > 1 && `${selected.length} chosen`}
@@ -378,6 +405,7 @@ export function PlacedItems(props: PlacedItemsProps) {
                   label={labelOf(item, page)}
                   picture={'pictureId' in item.props ? pictures.get(item.props.pictureId) : undefined}
                   chosen={selected.includes(item.id)}
+                  written={writing?.id === item.id}
                   handles={one?.id === item.id}
                   drag={drag && moves(item, drag) ? drag : undefined}
                   over={under?.find(({ pageId }) => pageId === drag?.places?.[item.id]?.pageId)}
@@ -386,6 +414,7 @@ export function PlacedItems(props: PlacedItemsProps) {
                     take,
                     dragging,
                     click,
+                    write,
                     keyDown: onKeyDown,
                     note: (id) => (noted.current = id),
                     focus: (id) => selected.includes(id) || editor.select([id]),
@@ -426,6 +455,15 @@ export function PlacedItems(props: PlacedItemsProps) {
           </ContextMenuContent>
         </ContextMenu>
       )}
+      {mode === 'edit' && writing && writingOn && (
+        <WriteText
+          key={writing.id}
+          page={writingOn}
+          item={items.find(({ id }) => id === writing.id)}
+          onEnd={onWritten}
+          {...{ writing, editor, focusItem }}
+        />
+      )}
       {drag?.lines?.map((line, index) => <div key={index} aria-hidden data-guide className="absolute z-20 bg-pink-500" style={line} />)}
       {marquee && <div className="absolute rounded-xs border border-paper-accent bg-paper-accent/10" style={marquee} />}
     </>,
@@ -444,6 +482,8 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   label: string
   picture?: string
   chosen: boolean
+  /** It is open to be written in, which shows it. */
+  written: boolean
   /** It is the only one chosen, and isn't locked. */
   handles: boolean
   /** The drag that moves it or one of its corners. */
@@ -458,6 +498,7 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
     take: (event: PointerEvent<HTMLElement>, item: Item, corner?: Corner) => void
     dragging: Pick<HandleProps, 'onPointerMove' | 'onPointerUp' | 'onPointerCancel'>
     click: (event: MouseEvent<HTMLButtonElement>, item: Item) => void
+    write: (item: Item) => void
     keyDown: (event: KeyboardEvent, item: Item, wrapper: HTMLElement) => void
     /** What a menu that opens now is for. */
     note: (id: string) => void
@@ -465,7 +506,7 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   }
 }
 
-function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag, over, live, keys, scroller, bar, on }: PlacedItemProps) {
+function PlacedItem({ item, page, label, picture, signer, chosen, written, handles, drag, over, live, keys, scroller, bar, on }: PlacedItemProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   useFocusBack(wrapper, scroller) // it may be deleted, or its page scrolled far away
@@ -492,7 +533,7 @@ function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag,
       <div
         ref={wrapper}
         data-chosen={chosen || undefined}
-        className={cn('absolute', drag && 'z-10')}
+        className={cn('absolute', drag && 'z-10', written && 'invisible')}
         style={frame}
         onKeyDown={(event) => on.keyDown(event, item, wrapper.current!)}
         onPointerDownCapture={note}
@@ -509,6 +550,7 @@ function PlacedItem({ item, page, label, picture, signer, chosen, handles, drag,
           // Tabbing to another item chooses it alone; to one of those chosen keeps them.
           onFocus={(event) => event.currentTarget.matches(':focus-visible') && on.focus(item.id)}
           onClick={(event) => on.click(event, item)}
+          onDoubleClick={() => on.write(item)}
           onPointerDown={(event) => on.take(event, item)}
           {...on.dragging}
           className={cn(

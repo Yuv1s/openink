@@ -15,8 +15,11 @@ import {
   Plus,
   Redo2,
   Signature,
+  Type,
   Undo2,
   UserRound,
+  X,
+  type LucideIcon,
 } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
@@ -26,8 +29,8 @@ import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor } from '@/lib/edit/editor'
 import { dropAt, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
-import { NAMES, type Content, type ItemType } from '@/lib/edit/items'
-import { aspectOf, DATE_FORMATS, LINE_HEIGHT, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
+import { isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
+import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
 import { PdfView, type OpenPdf } from '@/lib/render'
@@ -47,11 +50,14 @@ import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
 import { Thumbnails } from '@/screens/Thumbnails'
+import type { Writing } from '@/screens/WriteText'
 
 const REAL_SIZE = 96 / 72 // CSS pixels per PDF point at 100%
 const STOPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400]
 
 const TEXT_SIZE = 12 // points, what most forms are set in
+const MARK_SIZE = 12 // about a checkbox
+const TOUCH_SIZE = 17 // CSS pixels: text a phone writes in smaller than 16 makes iOS zoom the whole app
 
 const percentOf = (view: PdfView) => (view.scale / REAL_SIZE) * 100
 
@@ -79,12 +85,23 @@ const signatureToPlace = ({ id, kind, ink, png, width, height }: NewSignature): 
 }
 
 const textToPlace = (content: Content): Placing => {
-  const height = TEXT_SIZE * LINE_HEIGHT
-  return { content, width: height * aspectOf(textOf(content) ?? ''), height }
+  const { w, h } = boxFor(textOf(content) ?? '', TEXT_SIZE)
+  return { content, width: w, height: h }
 }
 
-// What places each in the middle of the view (D54). T and X are kept for Text and Cross.
-const LETTERS: Record<string, ItemType> = { s: 'signature', i: 'initials', d: 'date', n: 'name', e: 'email', c: 'company', j: 'title' }
+// What places each in the middle of the view (D54).
+const LETTERS: Record<string, ItemType> = {
+  s: 'signature',
+  i: 'initials',
+  d: 'date',
+  n: 'name',
+  e: 'email',
+  c: 'company',
+  j: 'title',
+  t: 'text',
+  v: 'check',
+  x: 'cross',
+}
 const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<ItemType, string>
 
 /** Where the pointer is, for what follows it. */
@@ -99,6 +116,9 @@ const WHAT: Record<ItemType, string> = {
   email: 'your email goes',
   company: 'your company goes',
   title: 'your title goes',
+  text: 'your text goes',
+  check: 'the check goes',
+  cross: 'the cross goes',
 }
 
 // The picture Recent shows, made the first time a document opens.
@@ -131,6 +151,7 @@ export function Viewer({ id }: { id: string }) {
   const finishButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Profile>()
   const [placing, setPlacing] = useState<Placing>() // until the person says where
+  const [writing, setWriting] = useState<Writing>()
   const [propertiesOpen, setPropertiesOpen] = useState(false) // in a wide window they are always there
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<string>()
@@ -192,7 +213,14 @@ export function Viewer({ id }: { id: string }) {
 
   // With nothing chosen there is nothing to show in them.
   const state = shown?.editor.state
-  useEffect(() => state?.subscribe(({ selected }) => !selected.length && setPropertiesOpen(false)), [state])
+  useEffect(
+    () =>
+      state?.subscribe(({ selected, mode }) => {
+        if (!selected.length) setPropertiesOpen(false)
+        if (mode !== 'edit') setWriting(undefined)
+      }),
+    [state],
+  )
 
   // Only Home opens a dropped file. Here the browser would open it itself, in place of OpenInk.
   useEffect(() => {
@@ -251,6 +279,8 @@ export function Viewer({ id }: { id: string }) {
     setPropertiesOpen(false)
     const turn = ++choice.current
     const ink = INKS[0].color
+    if (type === 'text') return textToPlace({ type, props: { text: NAMES.text, ink } }) // what is typed takes its place
+    if (type === 'check' || type === 'cross') return { content: { type, props: { ink } }, width: MARK_SIZE, height: MARK_SIZE }
     const stored = await getProfile().catch(() => undefined) // another tab may have changed it
     if (turn !== choice.current) return // another tool was chosen meanwhile
     const known = { ...profile, ...stored, ...unkept.current }
@@ -283,6 +313,18 @@ export function Viewer({ id }: { id: string }) {
     ;(item ?? scroller.current)?.focus({ preventScroll: true })
   }
 
+  /** Opens a box to write in on the page. What it is for is at a point of the window. */
+  const write = (what: Writing, { x, y }: { x: number; y: number }) => {
+    const { top, left } = scroller.current!.getBoundingClientRect()
+    const readable = (TOUCH_SIZE / (what.size * REAL_SIZE)) * 100
+    const small = view && percentOf(view) < readable && window.matchMedia('(pointer: coarse)').matches
+    if (small) zoomTo(readable, { top: y - top, left: x - left })
+    flushSync(() => {
+      setPlacing(undefined)
+      setWriting(what)
+    })
+  }
+
   /** Puts something with its middle at a point of the window. */
   const place = (what: Placing, x: number, y: number) => {
     const { pages } = shownPages.getState()
@@ -297,6 +339,11 @@ export function Viewer({ id }: { id: string }) {
     const below = roomBelow(content)
     const { page, rect: dropped } = dropAt(pages, middle, { width, height }, below)
     const pageId = record.pages[page.index].pageId
+    if (content.type === 'text') {
+      editor.select([])
+      const blank = { ...content, props: { ...content.props, text: '' } }
+      return write({ id: crypto.randomUUID(), pageId, content: blank, x: dropped.x, y: dropped.y, size: TEXT_SIZE }, { x, y })
+    }
     // Exactly on top of another, it would look as if nothing happened, and print twice.
     const others = editor.state.getState().items.flatMap((item) => (item.pageId === pageId ? [toShown(item, page)] : []))
     const taken = (rect: Rect) => others.some(({ x, y }) => Math.abs(x - rect.x) < 0.5 && Math.abs(y - rect.y) < 0.5)
@@ -419,7 +466,8 @@ export function Viewer({ id }: { id: string }) {
     const editing = !pickerOpen && !askOpen && !finishOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
     const command = event.ctrlKey || event.metaKey
     // In the document, not in a field or a dialog (WCAG 2.1.4).
-    const letter = !command && !event.altKey && !event.repeat && editing && scroller.current?.contains(target ?? null)
+    const typing = target?.matches('input, textarea, select, [contenteditable]')
+    const letter = !command && !event.altKey && !event.repeat && editing && !typing && scroller.current?.contains(target ?? null)
     const type = letter && LETTERS[event.key.toLowerCase()]
     if (type) {
       event.preventDefault()
@@ -427,9 +475,9 @@ export function Viewer({ id }: { id: string }) {
       return void choose(type).then((what) => what && placeInMiddle(what))
     }
     if (!command || event.altKey) return
-    const { undo, redo } = (editing && shown?.editor) || {}
+    // Text being written has the browser's own undo.
+    const { undo, redo } = (editing && !target?.matches('[data-writing]') && shown?.editor) || {}
     const key = event.key.toLowerCase()
-    const typing = target?.matches('input, textarea, select, [contenteditable]')
     if (key === 'd' && !typing) event.preventDefault() // the browser would keep a bookmark
     const action = {
       '+': zoomIn,
@@ -572,6 +620,9 @@ export function Viewer({ id }: { id: string }) {
               pages={shown.record.pages}
               signer={profile?.name ?? ''}
               placing={(placing ?? carried) !== undefined} // its bar would be in the way
+              writing={writing}
+              onWrite={write}
+              onWritten={() => setWriting(undefined)}
               propertiesOpen={propertiesOpen}
               onProperties={toggleProperties}
               focusItem={focusItem}
@@ -598,7 +649,7 @@ export function Viewer({ id }: { id: string }) {
                   </span>
                   <span className="hidden pointer-coarse:inline">Tap where {WHAT[placing.content.type]}.</span>
                 </p>
-                {placing.content.type !== 'date' && (
+                {('pictureId' in placing.content.props || (isWritten(placing.content) && placing.content.type !== 'text')) && (
                   <Button variant="ghost" onClick={() => chooseToPlace(placing.content.type, true)}>
                     Change
                   </Button>
@@ -786,18 +837,20 @@ function EditNotice({ editor, onDone }: { editor: Editor; onDone: () => void }) 
   )
 }
 
-const TOOLS = [
-  ['signature', Signature],
-  ['initials', CaseUpper],
-  ['date', CalendarDays],
-] as const
-// On a phone, in a second row that More opens.
-const MORE = [
-  ['name', UserRound],
-  ['email', Mail],
-  ['company', Building2],
-  ['title', BriefcaseBusiness],
-] as const
+// `more` ones are in a second row on a phone, which More opens.
+const TOOLS: { type: ItemType; icon: LucideIcon; more?: boolean }[] = [
+  { type: 'signature', icon: Signature },
+  { type: 'initials', icon: CaseUpper },
+  { type: 'date', icon: CalendarDays },
+  { type: 'name', icon: UserRound, more: true },
+  { type: 'email', icon: Mail, more: true },
+  { type: 'company', icon: Building2, more: true },
+  { type: 'title', icon: BriefcaseBusiness, more: true },
+  { type: 'text', icon: Type },
+  { type: 'check', icon: Check },
+  { type: 'cross', icon: X, more: true },
+]
+const FIRST_MORE = TOOLS.findIndex(({ more }) => more)
 
 interface ToolsProps {
   editor: Editor
@@ -817,25 +870,27 @@ interface ToolsProps {
 function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   const [more, setMore] = useState(false)
-  const look = 'h-14 flex-col gap-1 px-1 text-xs max-sm:w-1/4'
-  const button = ([type, Icon]: (typeof TOOLS | typeof MORE)[number], className?: string) => (
+  const look = 'h-14 flex-col gap-1 px-1 text-xs max-sm:w-1/6 max-sm:px-0'
+  const button = ({ type, icon: Icon, more: hides }: (typeof TOOLS)[number]) => (
     <Button
       key={type}
       variant="ghost"
       disabled={mode !== 'edit'}
       title={`${NAMES[type]} (${LETTER[type]})`}
+      aria-label={NAMES[type]}
       aria-keyshortcuts={LETTER[type]}
       onClick={(event) => onChoose(type, event.currentTarget, event.detail === 0)}
       onPointerDown={(event) => onPointerDown(event, type)}
       {...dragging}
-      className={cn(look, className)}
+      className={cn(look, hides && 'max-sm:order-2', hides && !more && 'max-sm:hidden')}
     >
       <Icon className="size-5" strokeWidth={1.5} aria-hidden />
-      {NAMES[type]}
+      {/* The whole name is too wide for a phone. */}
+      {type === 'check' ? 'Check' : NAMES[type]}
     </Button>
   )
   return (
-    // The second row opens above the first, so More stays under the finger.
+    // The second row opens above the first, so More stays under the finger. It is before what it opens, to a screen reader too.
     <div
       role="group"
       aria-label="Tools"
@@ -844,12 +899,12 @@ function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...draggi
         covered && 'max-sm:hidden',
       )}
     >
-      {TOOLS.map((tool) => button(tool))}
-      <Button variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'sm:hidden')}>
+      {TOOLS.slice(0, FIRST_MORE).map(button)}
+      <Button variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'order-1 sm:hidden')}>
         <Ellipsis className="size-5" strokeWidth={1.5} aria-hidden />
         More
       </Button>
-      {MORE.map((tool) => button(tool, more ? undefined : 'max-sm:hidden'))}
+      {TOOLS.slice(FIRST_MORE).map(button)}
     </div>
   )
 }

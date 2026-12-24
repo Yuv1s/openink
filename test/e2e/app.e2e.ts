@@ -1558,6 +1558,309 @@ test('a letter places its item in the middle, but not while typing', async ({ pa
   await expect(dates(page)).toHaveCount(2)
 })
 
+// Text, checkmarks and crosses (D65).
+
+const writing = (page: Page) => page.locator('textarea[data-writing]')
+
+test('text is typed where it goes, saved as it is typed, and is one step to undo', async ({ page }) => {
+  await open(page, 'Notes', await pdf(1))
+  await chooseTool(page, 'Text')
+  await expect(page.getByText('Click where your text goes')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Change', exact: true })).toHaveCount(0)
+  await page.mouse.click(600, 300)
+  const box = writing(page)
+  await expect(box).toBeFocused()
+  await expect(box).toHaveAccessibleName('Text, page 1')
+
+  // Letters that place things, and keys that move or delete them, are only text here.
+  await box.pressSequentially('sdtvx')
+  await page.keyboard.press('ArrowLeft')
+  await page.keyboard.press('Delete')
+  await page.keyboard.press('End')
+  await page.keyboard.press('Enter')
+  await box.pressSequentially('two')
+  await expect(box).toHaveValue('sdtv\ntwo')
+  const [left, top] = await box.evaluate((area) => [area.getBoundingClientRect().left, area.getBoundingClientRect().top])
+  await saved(page)
+  expect(await storedItems(page)).toHaveLength(1)
+
+  await page.keyboard.press('Escape')
+  await expect(box).toHaveCount(0)
+  const item = named(page, 'Text, page 1: sdtv two')
+  await expect(item).toBeFocused()
+  // It stays exactly where it was written, two lines of 12 points high.
+  const shown = await item.getByText('sdtv').evaluate((face) => {
+    const { left, top, height } = face.getBoundingClientRect()
+    return [left, top, height]
+  })
+  expect(shown.slice(0, 2)).toEqual(near([left, top]))
+  expect(shown[2]).toBeCloseTo(2 * 15 * (96 / 72), 0)
+
+  await undo(page).click()
+  await expect(item).toHaveCount(0)
+  await expect(undo(page)).toBeDisabled()
+  await page.getByRole('button', { name: 'Redo' }).click()
+  await expect(item).toHaveCount(1)
+})
+
+test('text left empty is not there, and a click elsewhere or on another tool ends it', async ({ page }) => {
+  await open(page, 'Empty', await pdf(1))
+  await region(page).press('t')
+  await expect(writing(page)).toBeFocused()
+  await page.keyboard.type('  ')
+  await page.mouse.click(600, 600)
+  await expect(writing(page)).toHaveCount(0)
+  await expect(undo(page)).toBeDisabled()
+
+  await region(page).press('t')
+  await page.keyboard.type('Kept')
+  await page.mouse.click(600, 600)
+  const item = named(page, 'Text, page 1: Kept')
+  await expect(item).toBeVisible()
+  await isChosen(item, false)
+
+  // Emptied, it goes, and one undo brings back what it said.
+  await item.dblclick()
+  await expect(writing(page)).toHaveValue('Kept')
+  await writing(page).fill('')
+  await chooseTool(page, 'Text')
+  await expect(writing(page)).toHaveCount(0)
+  await expect(item).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await undo(page).click()
+  await expect(item).toBeVisible()
+})
+
+test('text that is erased is gone at once, in the same step to undo', async ({ page }) => {
+  await open(page, 'Erased', await pdf(1))
+  await region(page).press('t')
+  await page.keyboard.type('Oh')
+  await page.keyboard.press('Backspace')
+  await page.keyboard.press('Backspace')
+  await saved(page)
+  expect(await storedItems(page)).toHaveLength(0)
+  await expect(undo(page)).toBeDisabled() // nothing has changed
+  await page.keyboard.type('Kept')
+  await page.keyboard.press('Escape')
+  const item = named(page, 'Text, page 1: Kept')
+  await expect(item).toBeFocused()
+
+  await page.keyboard.press('Enter')
+  for (let n = 0; n < 4; n++) await page.keyboard.press('Backspace')
+  await saved(page)
+  expect(await storedItems(page)).toHaveLength(0)
+  await page.keyboard.type('New')
+  await page.keyboard.press('Escape')
+  await expect(named(page, 'Text, page 1: New')).toBeFocused()
+  await undo(page).click()
+  await expect(item).toBeVisible()
+  await undo(page).click()
+  await expect(item).toHaveCount(0)
+  await expect(undo(page)).toBeDisabled()
+})
+
+// As on iOS, where a tap on a button or the page leaves the focus where it is.
+test('text being written ends when it is undone, and when another is begun', async ({ page }) => {
+  await open(page, 'No blur', await pdf(1))
+  const press = (target: Locator, at?: [x: number, y: number]) =>
+    target.evaluate((element, [clientX, clientY]) => void element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, clientX, clientY })), at ?? [0, 0])
+  await region(page).press('t')
+  await page.keyboard.type('First')
+  await expect(writing(page)).toHaveValue('First')
+  await press(undo(page))
+  await expect(writing(page)).toHaveCount(0)
+  await expect(named(page, 'Text, page 1: First')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Redo' }).click()
+
+  await named(page, 'Text, page 1: First').dblclick()
+  await expect(writing(page)).toBeFocused()
+  await press(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Text', exact: true }))
+  await expect(page.getByText('Click where your text goes')).toBeVisible()
+  await press(page.locator('canvas[data-page="1"]'), [600, 500])
+  await expect(writing(page)).toHaveValue('')
+  await expect(writing(page)).toBeFocused()
+  await page.keyboard.type('Second')
+  await page.keyboard.press('Escape')
+  await expect(named(page, 'Text, page 1: First')).toBeVisible()
+  await expect(named(page, 'Text, page 1: Second')).toBeFocused()
+
+  // A change of something other than its text, too: what is typed next would put it back.
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await expect(writing(page)).toHaveValue('Second')
+  await press(undo(page))
+  await expect(writing(page)).toHaveCount(0)
+  await expect(named(page, 'Text, page 1: Second')).toBeVisible()
+})
+
+test('a long line of text goes on below at the edge of the page, at the size it has', async ({ page }) => {
+  await open(page, 'Long', await pdf(1))
+  await chooseTool(page, 'Text')
+  await page.mouse.click(600, 300)
+  const words = 'All the furniture on the list was there, and nothing was broken or missing. '.repeat(3).trim()
+  await page.keyboard.type(words)
+  const text = await writing(page).inputValue()
+  expect(text).toContain('\n')
+  expect(text.replaceAll('\n', ' ')).toBe(words)
+
+  // One more word in the middle leaves the caret after it.
+  await writing(page).evaluate((area: HTMLTextAreaElement) => area.setSelectionRange(4, 4))
+  await page.keyboard.type('very good and quite old ')
+  await expect.poll(() => writing(page).evaluate((area: HTMLTextAreaElement) => area.selectionStart)).toBe(28)
+  await page.keyboard.press('Escape')
+  await expect(properties(page).getByLabel('Size', { exact: true })).toHaveValue('12')
+  const [{ x, w }] = await storedItems(page)
+  expect(x + w).toBeLessThanOrEqual(612)
+
+  // The same in Properties.
+  const field = properties(page).getByLabel('Text', { exact: true })
+  await field.evaluate((area: HTMLTextAreaElement) => (area.focus(), area.setSelectionRange(4, 4)))
+  await page.keyboard.type('truly and rather ')
+  await expect(field).toHaveValue(/^All truly and rather very good/)
+  await expect.poll(() => field.evaluate((area: HTMLTextAreaElement) => area.selectionStart)).toBe(21)
+  await expect(properties(page).getByLabel('Size', { exact: true })).toHaveValue('12')
+})
+
+test('text from an input method breaks and is kept once it is composed', async ({ page }) => {
+  await open(page, 'Composed', await pdf(1))
+  const keys = await page.context().newCDPSession(page)
+  const compose = (text: string) => keys.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
+  const words = 'all of the furniture on the list was there '.repeat(3).trim()
+
+  await chooseTool(page, 'Text')
+  await page.mouse.click(500, 300)
+  await compose(words)
+  await expect(writing(page)).toHaveValue(words)
+  await keys.send('Input.insertText', { text: words })
+  await expect(writing(page)).toHaveValue(/\n/)
+  await page.keyboard.press('Escape')
+  const size = properties(page).getByLabel('Size', { exact: true })
+  await expect(size).toHaveValue('12')
+  const [before] = await storedItems(page)
+  expect(before.x + before.w).toBeLessThanOrEqual(612)
+
+  const field = properties(page).getByLabel('Text', { exact: true })
+  await field.evaluate((area: HTMLTextAreaElement) => (area.focus(), area.setSelectionRange(0, 0)))
+  await compose(words)
+  await expect(field).toHaveValue(new RegExp(`^${words}`))
+  await expect(size).toHaveValue('12')
+  expect(await storedItems(page)).toEqual([before])
+  await keys.send('Input.insertText', { text: words })
+  await expect.poll(async () => (await storedItems(page))[0].h).toBeGreaterThan(before.h)
+  const [after] = await storedItems(page)
+  expect(after.x).toBe(before.x)
+  expect(after.w).toBeLessThanOrEqual(612 - after.x)
+  await expect(size).toHaveValue('12')
+})
+
+test('a word wider than the page is broken, and keeps its size', async ({ page }) => {
+  await open(page, 'Address', await pdf(1))
+  await chooseTool(page, 'Text')
+  await page.mouse.click(600, 300)
+  const address = `https://example.com/${'a-long-path/'.repeat(12)}`
+  await page.keyboard.type(address)
+  expect((await writing(page).inputValue()).replaceAll('\n', '')).toBe(address)
+  expect(await writing(page).evaluate((area: HTMLTextAreaElement) => area.selectionStart === area.value.length)).toBe(true)
+  await page.keyboard.press('Escape')
+  await expect(properties(page).getByLabel('Size', { exact: true })).toHaveValue('12')
+  const [{ x, w }] = await storedItems(page)
+  expect(x + w).toBeLessThanOrEqual(612)
+})
+
+test('text and what the profile fills in are changed in place, but not when locked', async ({ page }) => {
+  await open(page, 'Again', await pdf(1))
+  await chooseTool(page, 'Title')
+  await page.getByLabel('Job title', { exact: true }).fill('Baker')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.mouse.click(600, 300)
+  await expect(named(page, 'Title, page 1: Baker')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(writing(page)).toHaveValue('Baker')
+  await writing(page).pressSequentially(' and cook')
+  await page.keyboard.press('Enter') // it is one line, so this ends it
+  const item = named(page, 'Title, page 1: Baker and cook')
+  await expect(item).toBeFocused()
+
+  await page.getByRole('button', { name: 'Edit text' }).click()
+  await writing(page).fill('Chef')
+  await page.keyboard.press('Escape')
+  await expect(named(page, 'Title, page 1: Chef')).toBeFocused()
+  await undo(page).click()
+  await expect(item).toBeVisible()
+
+  await page.getByRole('button', { name: 'Lock', exact: true }).first().click()
+  await page.getByRole('button', { name: /^Title, page 1: Baker and cook, locked/ }).dblclick()
+  await expect(writing(page)).toHaveCount(0)
+})
+
+test('text has a font and a size of its own', async ({ page }) => {
+  await open(page, 'Fonts', await pdf(1))
+  await chooseTool(page, 'Text')
+  await page.mouse.click(600, 300)
+  await page.keyboard.type('Quite wide words')
+  await page.keyboard.press('Escape')
+  const item = named(page, 'Text, page 1: Quite wide words')
+  const size = properties(page).getByLabel('Size', { exact: true })
+  await expect(size).toHaveValue('12')
+  const face = item.getByText('Quite wide words')
+  const plain = await boxOf(face)
+
+  await size.fill('24')
+  const large = await boxOf(face)
+  expect([large.width, large.height]).toEqual(near([plain.width * 2, plain.height * 2]))
+  await size.fill('2') // too small to read, so it isn't used
+  expect((await boxOf(face)).height).toBeCloseTo(large.height, 0)
+  await size.blur()
+  await expect(size).toHaveValue('24')
+  await size.pressSequentially('1') // 241, which is too large
+  await size.fill('30')
+  await size.fill('36')
+  await size.blur()
+  await undo(page).click() // as one step
+  await expect(size).toHaveValue('24')
+
+  await properties(page).getByLabel('Font').selectOption('Handwriting')
+  await expect(face).toHaveCSS('font-family', /Caveat/)
+  await expect(size).toHaveValue('24')
+  // The box is as wide as the words, in either font.
+  const [across, box] = await face.evaluate((face) => {
+    const range = document.createRange()
+    range.selectNodeContents(face)
+    return [range.getBoundingClientRect().width, face.getBoundingClientRect().width]
+  })
+  expect(across).toBeCloseTo(box, 0)
+
+  // Another line leaves the size as it was.
+  await properties(page).getByRole('textbox', { name: 'Text' }).fill('Quite wide words\nand more')
+  await expect(size).toHaveValue('24')
+})
+
+test('a checkmark and a cross are placed where they are put, and are in the finished PDF', async ({ page }) => {
+  await open(page, 'Boxes', await pdf(1))
+  await chooseTool(page, 'Checkmark')
+  await expect(page.getByText('Click where the check goes')).toBeVisible()
+  await page.mouse.click(500, 300)
+  await expect(named(page, 'Checkmark, page 1')).toBeFocused()
+  expect(await middle(named(page, 'Checkmark, page 1').locator('svg'))).toEqual(near([500, 300]))
+  await page.keyboard.press('x')
+  await expect(named(page, 'Cross, page 1')).toBeFocused()
+  await chooseTool(page, 'Text')
+  await page.mouse.click(500, 420)
+  await page.keyboard.type('First line')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Second line')
+  await page.keyboard.press('Escape')
+  const { buffer } = await finish(page, async (dialog) => {
+    await expect(dialog).toContainText('1 checkmark')
+    await expect(dialog).toContainText('1 cross')
+    await dialog.getByRole('checkbox', { name: 'Flatten' }).uncheck()
+  })
+  const form = (await PDFDocument.load(buffer)).getForm()
+  const texts = form.getFields().filter((field) => field instanceof PDFTextField)
+  expect(texts.map((field) => [field.getText(), field.isMultiline()])).toEqual([['First line\nSecond line', true]])
+})
+
 // Smart guides, and initials on every page (D55).
 
 test('a drag snaps to the margin, a line of text and a blank, shows where, and Alt turns it off', async ({ page }) => {
@@ -1717,6 +2020,15 @@ for (const flatten of [true, false]) test(`the finished PDF shows what was on sc
     const { x, y, width, height } = await boxOf(canvas)
     await page.mouse.click(x + width * 0.3, y + height * 0.25)
     await placeDate(page, x + width * 0.7, y + height * 0.8)
+    // Every way of drawing: lines in both fonts, and a mark.
+    await chooseTool(page, 'Text')
+    await page.mouse.click(x + width * 0.25, y + height * 0.55)
+    await page.keyboard.type('Some words\nand more')
+    await page.keyboard.press('Escape')
+    if (number % 2) await properties(page).getByLabel('Font').selectOption('Handwriting')
+    await chooseTool(page, 'Cross')
+    await page.mouse.click(x + width * 0.75, y + height * 0.55)
+    await expect(named(page, `Cross, page ${number}`)).toBeFocused()
   }
   await saved(page)
   await page.keyboard.press('Escape')
@@ -1729,7 +2041,7 @@ for (const flatten of [true, false]) test(`the finished PDF shows what was on sc
   })
   expect(name).toBe('All ways - signed.pdf')
   const texts = (await PDFDocument.load(buffer)).getForm().getFields().filter((field) => field instanceof PDFTextField)
-  expect(texts).toHaveLength(flatten ? 0 : 6)
+  expect(texts).toHaveLength(flatten ? 0 : 12)
   if (!flatten) {
     mkdirSync(outDir, { recursive: true })
     const at = path.join(outDir, 'app-fields.pdf')
@@ -2316,6 +2628,25 @@ test.describe('on a phone', () => {
     await expect(item).toHaveCount(0)
     await expect(sheet).toBeHidden()
     await expect(region(page)).toBeFocused()
+  })
+
+  test('a check is one tap away, and text is written large enough to read', async ({ page }) => {
+    await open(page, 'Phone text', await pdf(1))
+    const tools = page.getByRole('group', { name: 'Tools' })
+    const row = await tools.getByRole('button').evaluateAll((all) => all.filter((one) => one.getBoundingClientRect().width).map((one) => [one.getBoundingClientRect().left, one.textContent] as const).sort((a, b) => a[0] - b[0]).map(([, says]) => says))
+    expect(row).toEqual(['Signature', 'Initials', 'Date', 'Text', 'Check', 'More'])
+    await tools.getByRole('button', { name: 'Text' }).tap()
+    await page.touchscreen.tap(180, 300)
+    const box = writing(page)
+    await expect(box).toBeFocused()
+    await expect.poll(() => box.evaluate((area) => parseFloat(getComputedStyle(area).fontSize))).toBeGreaterThanOrEqual(16)
+    expect((await middle(box))[1]).toBeCloseTo(300, 0) // where it was tapped, also after the zoom
+    await page.keyboard.type('Hello')
+    await page.touchscreen.tap(60, 500)
+    await expect(box).toHaveCount(0)
+    await named(page, 'Text, page 1: Hello').tap()
+    await page.getByRole('button', { name: 'Edit text' }).tap()
+    await expect(writing(page)).toHaveValue('Hello')
   })
 
   test('properties stay open while their item is scrolled far away, and closing them brings back the tools', async ({ page }) => {

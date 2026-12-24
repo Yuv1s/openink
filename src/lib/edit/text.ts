@@ -1,6 +1,6 @@
 import type { Content } from './items'
 
-// What placed text says and how much room it takes. One line, whose size follows from the height of its box.
+// What placed text says and how much room it takes. Its size follows from the height of its box and how many lines it has.
 
 export const DATE_FORMATS = ['d MMM yyyy', 'MMMM d, yyyy', 'MM/dd/yyyy', 'dd/MM/yyyy', 'yyyy-MM-dd'] as const
 export type DateFormat = (typeof DATE_FORMATS)[number]
@@ -24,26 +24,79 @@ export function formatDay(day: string, format: DateFormat) {
   }[format]
 }
 
-/** What an item says. Undefined for one that shows ink. */
+/** What an item says. Undefined for one that shows ink or a mark. */
 export const textOf = ({ props }: Content) =>
   'text' in props ? props.text : 'day' in props ? formatDay(props.day, props.format) : undefined
 
 /** How tall a line is, for each point of its size. */
 export const LINE_HEIGHT = 1.25
-export const FONT_FAMILY = '"Geist Variable", sans-serif' // the app's own
-const FONT = `100px ${FONT_FAMILY}`
+/** Served with the app, so text looks the same everywhere. The other handwriting reaches too far out of its line. */
+export const FONTS = { plain: '"Geist Variable", sans-serif', hand: '"Caveat", "Geist Variable", cursive' }
+export type FontName = keyof typeof FONTS
+export const fontOf = ({ props }: Content) => FONTS[('font' in props && props.font) || 'plain']
+
+const linesIn = (text: string) => text.split('\n')
 
 let ruler: CanvasRenderingContext2D | undefined
 
-/** How wide a line of text is, for each point of its height. Right once loadTextFont is done. */
-export function aspectOf(text: string) {
-  ruler ??= document.createElement('canvas').getContext('2d')!
-  ruler.font = FONT
-  return ruler.measureText(text).width / (100 * LINE_HEIGHT)
+/** How wide text is at a size: its widest line. Right once loadTextFont is done. */
+export function widthOf(text: string, size: number, font = FONTS.plain) {
+  const measure = (ruler ??= document.createElement('canvas').getContext('2d')!)
+  measure.font = `100px ${font}`
+  return (Math.max(...linesIn(text).map((line) => measure.measureText(line).width)) * size) / 100
 }
 
-/** Loads every script the font has, each a file of its own, so text can be measured as it is typed. */
-export const loadTextFont = () => document.fonts.load(FONT, 'aāạжѡ').catch(() => {})
+/** Breaks lines that are wider than `room`: at a space, which goes, or in a word that is wider than that by itself. */
+export function breakLines(text: string, room: number, size: number, font?: string) {
+  const fits = (line: string) => widthOf(line, size, font) <= room
+  return linesIn(text)
+    .map((line) => {
+      let broken = ''
+      while (line.length > 1 && !fits(line)) {
+        let [most, over] = [1, line.length]
+        while (over - most > 1) {
+          const half = (most + over) >> 1
+          if (fits(line.slice(0, half))) most = half
+          else over = half
+        }
+        const space = line.lastIndexOf(' ', most)
+        if (space <= 0 && /[\uDC00-\uDFFF]/.test(line[most])) most++ // not in the middle of an emoji
+        if (most >= line.length) break
+        broken += line.slice(0, space > 0 ? space : most) + '\n'
+        line = line.slice(space > 0 ? space + 1 : most)
+      }
+      return broken + line
+    })
+    .join('\n')
+}
+
+/** Shows `text`, what was typed with its lines broken, in the box it was typed in, and leaves the caret where it was. */
+export function showBroken(area: HTMLInputElement | HTMLTextAreaElement, text: string) {
+  const { value: typed, selectionStart } = area
+  if (typed === text) return
+  let to = 0
+  for (let at = 0; at < (selectionStart ?? typed.length); to++) {
+    if (typed[at] === text[to] || text[to] !== '\n' || /\s/.test(typed[at])) at++ // or it is a break in a word
+  }
+  area.value = text
+  area.setSelectionRange(to, to)
+}
+
+/** How wide text that starts at `x` may be: to the edge of the page, or half of it where that is close. */
+export const roomAcross = (pageWidth: number, x: number, size: number) => Math.max(Math.max(pageWidth - x, pageWidth / 2) - size, size)
+
+/** The room text takes at a size, and the size it has in a box this tall. */
+export const boxFor = (text: string, size: number, font?: string) => ({ w: widthOf(text, size, font), h: linesIn(text).length * LINE_HEIGHT * size })
+export const sizeIn = (h: number, text: string) => h / (linesIn(text).length * LINE_HEIGHT)
+
+/** How the page sets text in a box this tall, in CSS pixels. */
+export const typeIn = (height: number, text: string, fontFamily: string) => {
+  const fontSize = sizeIn(height, text)
+  return { fontFamily, fontSize, lineHeight: `${fontSize * LINE_HEIGHT}px` }
+}
+
+/** Loads every script the fonts have, each a file of its own, so text can be measured as it is typed. */
+export const loadTextFont = () => Promise.all(Object.values(FONTS).map((font) => document.fonts.load(`100px ${font}`, 'aāạжѡ').catch(() => {})))
 
 /** The line under a signature (§5), in points: a rule, then the text. */
 export const ID_LINE = { height: 12, size: 6.5 }

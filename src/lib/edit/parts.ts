@@ -1,7 +1,7 @@
 import type { Box, Size } from '../render/layout'
 import { around, lineUnder, toColumn, type Rect, type ShownPage } from './geometry'
 import type { Content } from './items'
-import { aspectOf, ID_LINE, idLineText, LINE_HEIGHT, roomBelow, today } from './text'
+import { ID_LINE, idLineText, roomBelow, today, widthOf } from './text'
 
 export const LATER = '••••-••••' // the ID, which finishing the document settles (D22)
 
@@ -17,7 +17,7 @@ export interface Parts {
 /** Where the line under an item goes on the page as shown, in points. */
 export function lineOf(rect: Rect, says: string, page: Size): Rect {
   // A point to spare, as it is cut off where it ends and browsers measure text a little differently than they draw it.
-  const width = Math.max(rect.w, aspectOf(says) * LINE_HEIGHT * ID_LINE.size + 1)
+  const width = Math.max(rect.w, widthOf(says, ID_LINE.size) + 1)
   return lineUnder(rect, width, ID_LINE.height, page)
 }
 

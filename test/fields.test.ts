@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DATE_FORMATS, formatDay, idLineText, textOf, today } from '../src/lib/edit/text'
+import { DATE_FORMATS, formatDay, idLineText, sizeIn, textOf, today } from '../src/lib/edit/text'
 
 describe('a date', () => {
   it('is written in every format, without turning it into another day', () => {
@@ -24,6 +24,14 @@ describe('what an item says', () => {
     expect(textOf({ type: 'email', props: { text: 'zoe@example.com', ink: '#000' } })).toBe('zoe@example.com')
     expect(textOf({ type: 'date', props: { day: '2026-12-17', format: 'MM/dd/yyyy', ink: '#000' } })).toBe('12/17/2026')
     expect(textOf({ type: 'signature', props: { pictureId: 'p', ink: '#000', idLine: true } })).toBeUndefined()
+    expect(textOf({ type: 'text', props: { text: 'one\ntwo', ink: '#000' } })).toBe('one\ntwo')
+    expect(textOf({ type: 'check', props: { ink: '#000' } })).toBeUndefined()
+  })
+
+  it('has a size that follows from its box and its lines, blank ones too', () => {
+    expect(sizeIn(15, 'one')).toBe(12)
+    expect(sizeIn(45, 'one\n\nthree')).toBe(12)
+    expect(sizeIn(30, 'one\n')).toBe(12)
   })
 
   it('names the signer in the ID line once there is a name', () => {

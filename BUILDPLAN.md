@@ -263,6 +263,7 @@ Each phase ends with its tests passing and a commit. Don't start the next phase 
 - Done when: the output opens correctly in Acrobat, Chrome, Edge, macOS Preview and Android; the signature validates in `pdfsig`; every file in the adversarial corpus gets its expected status from OpenInk and `pdfsig`, and the verifier fuzz run finds no false "Valid" (D8).
 
 **Phase 4: The "better" features**
+- Slices, each usable on its own (D64). **4a:** text, checkmark and cross. **4b:** suggested spots, with the ten sample contracts. **4c:** whiteout, highlight, image and draw. **4d:** page tools and merge. **4e:** filling existing forms. **4f:** Settings and About, with the profile, defaults, signatures and certificate (BYOC). **4g:** backup and restore, the command palette and the first-run cards, then the phase's audit. Dark mode is already in.
 - Signature-line detection and suggested spots, the full editor tools (text, check/cross, whiteout, image, highlight, draw), page tools and merge, filling existing forms, command palette, BYOC import, backup and restore, first-run cards, dark mode.
 - Done when: suggested spots find the signature lines in 8 of 10 sample contracts (keep the samples in `test/fixtures`, open-licensed or written by us).
 

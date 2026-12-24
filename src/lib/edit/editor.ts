@@ -1,7 +1,7 @@
 import { createStore } from 'zustand/vanilla'
 import { beforeClosing, getEdit, saveEdit, StoreError, type PictureRecord } from '../store'
 import { applyStep, invertStep, MOST_STEPS, passNext, type Content, type Item, type Place, type Step } from './items'
-import type { DateFormat } from './text'
+import type { DateFormat, FontName } from './text'
 
 export interface Editing {
   /** 'elsewhere' while another tab edits the document, 'stopped' once nothing more can be saved from this page. */
@@ -22,7 +22,7 @@ export interface Editing {
 /** What can change about an item. Only what it already has of `props`. */
 export type Change = Partial<Place> & {
   locked?: boolean
-  props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat }
+  props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat; font?: FontName }
 }
 
 export type Editor = ReturnType<typeof startEditor>
@@ -202,6 +202,23 @@ function startEditor(documentId: string) {
       }
       const after: Item = { ...place, ...content, id: crypto.randomUUID() }
       commit([{ at: items.length, after }], [after.id])
+    },
+
+    /**
+     * Makes item `id` what is written, and selects it: adds it, changes it, or takes it away (undefined). While `held`,
+     * it all goes in the step it began with, which is gone again where that leaves nothing changed.
+     */
+    write(id: string, after: Item | undefined, held: boolean) {
+      const { mode, items, undo, redo } = getState()
+      const now = items.findIndex((item) => item.id === id)
+      const before: Item | undefined = items[now]
+      if (mode !== 'edit' || before?.locked || !(before || after)) return
+      const last = undo.at(-1)
+      const began = held && !redo.length && last?.length === 1 && (last[0].after ?? last[0].before)?.id === id && last[0].after === before ? last[0] : undefined
+      const patch = { at: before ? now : (began?.at ?? items.length), before, after }
+      if (!began) return commit([patch], [id])
+      const longer = began.before || after ? [[{ ...patch, before: began.before }]] : []
+      changed({ ...show(applyStep(items, [patch]), [id]), undo: [...undo.slice(0, -1), ...longer] })
     },
 
     /**

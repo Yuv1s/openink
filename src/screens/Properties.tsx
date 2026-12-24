@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type RefObject } from 'react'
+import { useId, useRef, useState, type ChangeEvent, type CompositionEvent, type RefObject } from 'react'
 import { CopyPlus, Lock, LockOpen, Trash2, X } from 'lucide-react'
 import { useStore } from 'zustand'
 import { InkRow } from '@/components/SignatureDialog'
@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input'
 import type { Change, Editor } from '@/lib/edit/editor'
 import { keepOn, toShown, upright, type Paper } from '@/lib/edit/geometry'
 import { NAMES, type Item } from '@/lib/edit/items'
-import { aspectOf, DATE_FORMATS, formatDay, roomBelow, textOf, type DateFormat } from '@/lib/edit/text'
+import { boxFor, breakLines, DATE_FORMATS, fontOf, formatDay, roomAcross, roomBelow, showBroken, sizeIn, textOf, type DateFormat, type FontName } from '@/lib/edit/text'
 import { onEveryPage } from '@/lib/edit/together'
 import type { PdfView } from '@/lib/render'
 import type { PageRecord } from '@/lib/store'
@@ -75,13 +75,20 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
   const each = (change: Change) => Object.fromEntries(chosen.map((item) => [item.id, change]))
   const inks = new Set(chosen.map(({ props }) => props.ink))
 
-  // Its text, format and line under it change its size.
-  const change = (props: Change['props'], held?: boolean) => {
+  // Its text, format, font and line under it change its size.
+  const said = one && textOf(one)
+  const size = one && page && said !== undefined ? sizeIn(toShown(one, page).h, said) : undefined
+  const broken = (item: Item, text: string, size: number) =>
+    page && item.type === 'text' ? breakLines(text, roomAcross(page.width, toShown(item, page).x, size), size, fontOf(item)) : text
+  const change = (props: Change['props'], held?: boolean, wanted = size) => {
     if (!one || !page) return
     const next = { ...one, props: { ...one.props, ...props } } as Item
     const rect = toShown(one, page)
+    if (next.type === 'text' && wanted && props?.text === undefined) {
+      props = { ...props, text: (next.props.text = broken(next, next.props.text, wanted)) }
+    }
     const text = textOf(next)
-    const to = keepOn(page, text === undefined ? rect : { ...rect, w: rect.h * aspectOf(text) }, roomBelow(next))
+    const to = keepOn(page, text === undefined || !wanted ? rect : { ...rect, ...boxFor(text, wanted, fontOf(next)) }, roomBelow(next))
     editor.change({ [one.id]: { ...upright(to, page), props } }, held)
   }
 
@@ -94,28 +101,39 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
         </Button>
       </div>
       <fieldset disabled={locked} className="grid min-w-0 gap-5 disabled:opacity-50 max-sm:gap-3">
-        {one && 'text' in one.props && <TextField text={one.props.text} onText={(text, held) => change({ text }, held)} />}
+        {one && 'text' in one.props && (
+          <TextField
+            many={one.type === 'text'}
+            text={one.props.text}
+            fit={(text) => (size ? broken(one, text, size) : text)}
+            onText={(text, held) => change({ text }, held)}
+          />
+        )}
         {one?.type === 'date' && (
-          <div className="grid gap-2">
-            <label htmlFor={`${id}-format`} className="font-medium">
-              Format
-            </label>
-            <select
-              id={`${id}-format`}
-              value={one.props.format}
-              onChange={(event) => {
-                const format = event.target.value as DateFormat
-                change({ format })
-                onFormat(format)
-              }}
-              className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
-            >
-              {DATE_FORMATS.map((format) => (
-                <option key={format} value={format}>
-                  {formatDay(one.props.day, format) + (ORDER[format] ?? '')}
-                </option>
-              ))}
-            </select>
+          <Choice
+            label="Format"
+            value={one.props.format}
+            options={DATE_FORMATS.map((format) => [format, formatDay(one.props.day, format) + (ORDER[format] ?? '')])}
+            onChoose={(format) => {
+              change({ format })
+              onFormat(format)
+            }}
+          />
+        )}
+        {size !== undefined && (
+          <div className="grid grid-cols-[3fr_2fr] gap-3">
+            {one?.type === 'text' && (
+              <Choice<FontName>
+                label="Font"
+                value={one.props.font ?? 'plain'}
+                options={[
+                  ['plain', 'Plain'],
+                  ['hand', 'Handwriting'],
+                ]}
+                onChoose={(font) => change({ font })}
+              />
+            )}
+            <SizeField size={size} onSize={(wanted, held) => change({}, held, wanted)} />
           </div>
         )}
         <div className="flex items-center justify-between">
@@ -157,6 +175,66 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
   )
 }
 
+/** One of a few, in the device's own list. */
+function Choice<Value extends string>({ label, value, options, onChoose }: { label: string; value: Value; options: [Value, string][]; onChoose: (value: Value) => void }) {
+  const id = useId()
+  return (
+    <div className="grid min-w-0 gap-2">
+      <label htmlFor={id} className="font-medium">
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        onChange={(event) => onChoose(event.target.value as Value)}
+        className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
+      >
+        {options.map(([value, says]) => (
+          <option key={value} value={value}>
+            {says}
+          </option>
+        ))}
+      </select>
+    </div>
+  )
+}
+
+const SIZES = { min: 6, max: 144 } // points
+
+/** The size of text. It changes as a size that will do is typed, as one step to undo. */
+function SizeField({ size, onSize }: { size: number; onSize: (size: number, held: boolean) => void }) {
+  const id = useId()
+  const typing = useRef(false)
+  const [draft, setDraft] = useState<string>()
+  return (
+    <div className="grid min-w-0 gap-2">
+      <label htmlFor={id} className="font-medium">
+        Size
+      </label>
+      <Input
+        id={id}
+        type="number"
+        inputMode="decimal"
+        step={1}
+        {...SIZES}
+        value={draft ?? String(Math.round(size * 10) / 10)}
+        onBlur={() => {
+          typing.current = false
+          setDraft(undefined)
+        }}
+        onChange={(event) => {
+          setDraft(event.target.value)
+          const wanted = event.target.valueAsNumber
+          if (!(wanted >= SIZES.min && wanted <= SIZES.max)) return
+          onSize(wanted, typing.current)
+          typing.current = true
+        }}
+        className="tabular-nums"
+      />
+    </div>
+  )
+}
+
 /** Initials, copied to the same corner of every other page, and what that did. */
 function EveryPage({ one, view, pages, editor }: Pick<DetailsProps, 'view' | 'pages' | 'editor'> & { one: Item }) {
   const [said, setSaid] = useState('')
@@ -184,38 +262,56 @@ function EveryPage({ one, view, pages, editor }: Pick<DetailsProps, 'view' | 'pa
   )
 }
 
-/** What a name, email, company or title says. Typed without a break, it is one step to undo. */
-function TextField({ text, onText }: { text: string; onText: (text: string, held: boolean) => void }) {
+/** What a name, email, company, title or text (`many` lines) says. Typed without a break, it is one step to undo. */
+interface TextFieldProps {
+  many: boolean
+  text: string
+  /** Breaks the lines that are too wide. */
+  fit: (text: string) => string
+  onText: (text: string, held: boolean) => void
+}
+
+function TextField({ many, text, fit, onText }: TextFieldProps) {
   const id = useId()
   const typing = useRef(false)
-  // Emptied, it stays as it was on the page until something is typed, or an undo changes it.
-  const [blank, setBlank] = useState<{ typed: string; over: string }>()
+  // Emptied, or while an input method composes, the page keeps what it had. An undo ends that.
+  const [draft, setDraft] = useState<{ typed: string; over: string }>()
+  const Field = many ? 'textarea' : Input
+  const write = (field: HTMLInputElement | HTMLTextAreaElement, composing = false) => {
+    const plain = field.value.replaceAll('\t', ' ') // as WriteText does
+    const typed = composing ? plain : fit(plain)
+    showBroken(field, typed)
+    if (composing || !typed.trim()) return setDraft({ typed, over: text })
+    setDraft(undefined)
+    if (typed === text) return
+    onText(typed, typing.current)
+    typing.current = true
+  }
   return (
     <div className="grid gap-2">
       <label htmlFor={id} className="font-medium">
         Text
       </label>
-      <Input
+      <Field
         id={id}
-        value={blank?.over === text ? blank.typed : text}
-        maxLength={80}
+        rows={many ? 3 : undefined}
+        value={draft?.over === text ? draft.typed : text}
+        maxLength={many ? 2000 : 80}
         autoComplete="off"
-        aria-describedby={`${id}-only`}
+        aria-describedby={many ? undefined : `${id}-only`}
+        className={many ? 'block w-full min-w-0 resize-y rounded-md border border-input bg-background px-3 py-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 md:text-sm' : undefined}
         onBlur={() => {
           typing.current = false
-          setBlank(undefined)
+          setDraft(undefined)
         }}
-        onChange={(event) => {
-          const typed = event.target.value
-          if (!typed.trim()) return setBlank({ typed, over: text })
-          setBlank(undefined)
-          onText(typed, typing.current)
-          typing.current = true
-        }}
+        onChange={(event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => write(event.target, (event.nativeEvent as InputEvent).isComposing)}
+        onCompositionEnd={(event: CompositionEvent<HTMLInputElement | HTMLTextAreaElement>) => write(event.currentTarget)}
       />
-      <p id={`${id}-only`} className="text-pretty text-muted-foreground">
-        This changes it here only.
-      </p>
+      {!many && (
+        <p id={`${id}-only`} className="text-pretty text-muted-foreground">
+          This changes it here only.
+        </p>
+      )}
     </div>
   )
 }

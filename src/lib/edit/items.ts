@@ -1,5 +1,5 @@
 import { overlap, type Rect, type Rotation } from './geometry'
-import type { DateFormat } from './text'
+import type { DateFormat, FontName } from './text'
 
 /** What the signature picker makes (S3). */
 export type SignatureKind = 'signature' | 'initials'
@@ -7,13 +7,21 @@ export type SignatureKind = 'signature' | 'initials'
 /** What a person fills in about themselves, once. */
 export type ProfileField = 'name' | 'email' | 'company' | 'title'
 
+export type MarkType = 'check' | 'cross'
+
 /** What an item is and what it shows. `ink` is its colour. */
 export type Content =
   | { type: SignatureKind; props: { pictureId: string; ink: string; /** signatures only */ idLine?: boolean } }
   | { type: 'date'; props: { /** yyyy-MM-dd */ day: string; format: DateFormat; ink: string } }
   | { type: ProfileField; props: { text: string; ink: string } }
+  | { type: 'text'; props: { /** Its lines are only broken where a person broke them. */ text: string; ink: string; font?: FontName } }
+  | { type: MarkType; props: { ink: string } }
 
 export type ItemType = Content['type']
+
+/** What says what a person typed. */
+export type Written = Extract<Content, { props: { text: string } }>
+export const isWritten = (content: Content): content is Written => 'text' in content.props
 
 /** Where an item is. Its rectangle is in the unrotated page's points, whatever way the page is shown (D10). */
 export interface Place extends Rect {
@@ -33,7 +41,15 @@ export const NAMES: Record<ItemType, string> = {
   email: 'Email',
   company: 'Company',
   title: 'Title',
+  text: 'Text',
+  check: 'Checkmark',
+  cross: 'Cross',
 }
+
+/** The line each mark is, on a square of MARK.side, for the editor and the finished page alike. */
+export const MARK = { side: 24, width: 3, check: 'M3 13l6 6L21 5', cross: 'M4 4l16 16M20 4L4 20' }
+
+export const isMark = (content: Content): content is Extract<Content, { type: MarkType }> => content.type === 'check' || content.type === 'cross'
 
 /** One item added (no `before`), removed (no `after`) or changed, at its place in the items, which is also their order. */
 export interface Patch {

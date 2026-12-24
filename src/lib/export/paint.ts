@@ -1,5 +1,5 @@
-import type { Content } from '../edit/items'
-import { FONT_FAMILY, ID_LINE, LINE_HEIGHT, textOf } from '../edit/text'
+import { isMark, MARK, type Content } from '../edit/items'
+import { fontOf, FONTS, ID_LINE, LINE_HEIGHT, sizeIn, textOf } from '../edit/text'
 
 // Placed things are written as pictures, drawn as the editor draws them (ItemFace), so the finished page is what was
 // seen, in any script the device can show, and no font has to go into the file.
@@ -17,21 +17,33 @@ async function draw(w: number, h: number, paint: (context: OffscreenCanvasRender
   return canvas.convertToBlob()
 }
 
-function write(context: OffscreenCanvasRenderingContext2D, text: string, size: number, height: number, ink: string) {
+/** Writes text whose lines are `height` tall. */
+function write(context: OffscreenCanvasRenderingContext2D, text: string, size: number, height: number, ink: string, font = FONTS.plain) {
   // Where a browser sets the baseline of a line this tall: its ascent and descent, centred. Measured large, as browsers
   // round them to whole pixels.
-  context.font = `1000px ${FONT_FAMILY}`
+  context.font = `1000px ${font}`
   const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = context.measureText(text)
-  context.font = `${size}px ${FONT_FAMILY}`
+  context.font = `${size}px ${font}`
   context.fillStyle = ink
-  context.fillText(text, 0, (height + ((up - down) * size) / 1000) / 2)
+  const baseline = (height + ((up - down) * size) / 1000) / 2
+  text.split('\n').forEach((line, n) => context.fillText(line, 0, n * height + baseline))
 }
 
 /** What an item shows at this size in points. Ink is its picture's transparency in the item's own colour. */
 export async function paintItem(content: Content, w: number, h: number, picture?: Blob): Promise<Blob> {
   const { ink } = content.props
   const text = textOf(content)
-  if (text !== undefined) return draw(w, h, (context) => write(context, text, h / LINE_HEIGHT, h, ink))
+  if (text !== undefined) {
+    const size = sizeIn(h, text)
+    return draw(w, h, (context) => write(context, text, size, size * LINE_HEIGHT, ink, fontOf(content)))
+  }
+  if (isMark(content)) {
+    return draw(w, h, (context) => {
+      context.scale(w / MARK.side, h / MARK.side)
+      Object.assign(context, { strokeStyle: ink, lineWidth: MARK.width, lineCap: 'round', lineJoin: 'round' })
+      context.stroke(new Path2D(MARK[content.type]))
+    })
+  }
   if (!picture) throw new Error('A signature has no picture')
   const image = await createImageBitmap(picture)
   try {

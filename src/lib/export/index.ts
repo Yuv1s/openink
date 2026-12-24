@@ -1,14 +1,17 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geometry'
-import { NAMES, type Item } from '../edit/items'
+import { NAMES, type Item, type ItemType } from '../edit/items'
 import { lineOf } from '../edit/parts'
-import { idLineText, LINE_HEIGHT, loadTextFont, printedId, roomBelow, textOf, today } from '../edit/text'
+import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today } from '../edit/text'
 import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
 import type { Job, Stamp, Written } from './write'
 
 export type { Removed, Written } from './write'
+
+// What a mark is when the page is copied or read aloud.
+const SAYS: Partial<Record<ItemType, string>> = { check: '✓', cross: '✗' }
 
 const TIME_LIMIT_MS = 120_000 // a 100 MB file is written several times over (normalizePdf)
 
@@ -75,9 +78,9 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
     // It is painted upright, so on a turned page its sides change places.
     const [across, down] = item.rotation % 180 ? [h, w] : [w, h]
     const text = textOf(item)
-    const says = text ?? (item.type === 'initials' ? 'Initials' : 'Signature')
-    const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: down / LINE_HEIGHT, ink: props.ink }
-    await stamp(page, item, says, JSON.stringify([props, across, down]), () => paintItem(item, across, down, picture), field)
+    const says = text ?? SAYS[item.type] ?? NAMES[item.type]
+    const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: sizeIn(down, text), ink: props.ink }
+    await stamp(page, item, says, JSON.stringify([item.type, props, across, down]), () => paintItem(item, across, down, picture), field)
     if (!roomBelow(item)) continue
     const { width, height, rotation } = shown[at].getViewport({ scale: 1 })
     const paper = { width, height, rotation: turn(rotation) }

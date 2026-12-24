@@ -419,7 +419,7 @@ function fieldsOf(doc: PDFDocument) {
         Type: 'Annot',
         Subtype: 'Widget',
         FT: 'Tx',
-        Ff: 0,
+        Ff: stamp.says.includes('\n') ? 1 << 12 : 0, // Multiline
         T: PDFString.of(newName(`${called} `)),
         V: PDFHexString.fromText(stamp.says),
         DA: PDFString.of(`/${font} ${written([size / box.userUnit])} Tf ${written(colour)} rg`),

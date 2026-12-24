@@ -239,6 +239,14 @@ describe('form fields', () => {
     expect(String(fonts.lookup(name(font), PDFDict).get(name('BaseFont')))).toBe('/Helvetica')
   })
 
+  it('take new lines where the text has several, and only there', async () => {
+    const { pdf } = await write(await source(), [{ ...stamp, says: 'one\ntwo', field }, { ...stamp, y: 300, field }])
+    const { doc } = await added(pdf)
+    const texts = [1, 2].map((n) => doc.getForm().getTextField(`Date ${n}`))
+    expect(texts.map((one) => one.isMultiline())).toEqual([true, false])
+    expect(texts[0].getText()).toBe('one\ntwo')
+  })
+
   it('become part of the page where something placed later covers them, even by way of another', async () => {
     const at = (x: number, y: number, more = {}) => ({ ...stamp, x, y, w: 100, h: 40, ...more })
     // The first is under the second, which is under the third. The fourth only touches the third, and the last is over it.

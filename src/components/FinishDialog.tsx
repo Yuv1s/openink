@@ -22,6 +22,9 @@ const COUNTED: Record<ItemType, [one: string, more: string]> = {
   email: ['email', 'emails'],
   company: ['company', 'companies'],
   title: ['job title', 'job titles'],
+  text: ['text', 'texts'],
+  check: ['checkmark', 'checkmarks'],
+  cross: ['cross', 'crosses'],
 }
 
 const LEFT_OUT: Record<Removed, string> = {
