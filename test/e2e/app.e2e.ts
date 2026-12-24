@@ -1252,7 +1252,7 @@ test('an answer there was no room to keep is used all the same, and kept with th
   await page.mouse.click(500, 300)
   await expect(named(page, 'Email, page 1: new@example.com')).toBeFocused()
   await chooseTool(page, 'Company')
-  await page.getByLabel('Company', { exact: true }).last().fill('Ink & Co')
+  await page.getByRole('dialog', { name: "What's your company called?" }).getByLabel('Company').fill('Ink & Co')
   await page.keyboard.press('Enter')
   await expect(region(page)).toBeFocused()
   await page.reload()

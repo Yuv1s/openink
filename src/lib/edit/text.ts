@@ -42,6 +42,7 @@ let ruler: CanvasRenderingContext2D | undefined
 /** How wide text is at a size: its widest line. Right once loadTextFont is done. */
 export function widthOf(text: string, size: number, font = FONTS.plain) {
   const measure = (ruler ??= document.createElement('canvas').getContext('2d')!)
+  measure.textRendering = 'geometricPrecision' // as typeIn draws it
   measure.font = `100px ${font}`
   return (Math.max(...linesIn(text).map((line) => measure.measureText(line).width)) * size) / 100
 }
@@ -92,7 +93,8 @@ export const sizeIn = (h: number, text: string) => h / (linesIn(text).length * L
 /** How the page sets text in a box this tall, in CSS pixels. */
 export const typeIn = (height: number, text: string, fontFamily: string) => {
   const fontSize = sizeIn(height, text)
-  return { fontFamily, fontSize, lineHeight: `${fontSize * LINE_HEIGHT}px` }
+  // Or Linux rounds each letter to whole pixels, and a line is wider or narrower than it was measured.
+  return { fontFamily, fontSize, lineHeight: `${fontSize * LINE_HEIGHT}px`, textRendering: 'geometricPrecision' as const }
 }
 
 /** Loads every script the fonts have, each a file of its own, so text can be measured as it is typed. */
