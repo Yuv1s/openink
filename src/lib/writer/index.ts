@@ -1,5 +1,5 @@
 import type { Part } from '../export/assemble'
-import type { Job as Writing, Read, Written } from '../export/write'
+import type { Job as Writing, Read, Source, Written } from '../export/write'
 import type { SignPdfOptions } from '../sign/pdf'
 import type { Checked } from '../sign/verify'
 import { until } from './until'
@@ -8,23 +8,25 @@ import workerUrl from './worker?worker&url'
 export { until }
 
 interface Reading {
-  read: Uint8Array
-  password?: string
-  /** What its pages are, unless they are the file's as they came. */
+  read: readonly Source[]
+  /** What the pages are, unless they are the first file's as they came. */
   parts?: readonly Part[]
 }
 
-/** Reads a PDF into the one form that is shown and signed (D58), writes the finished copy and seals it, or checks signatures. */
+/** Reads a document into the one form that is shown and signed (D58), writes the finished copy and seals it, or checks signatures. */
 export type Job = Reading | { write: Writing; seal?: SignPdfOptions } | { verify: Uint8Array }
-export type Answer = Read | Written | Checked | { failed: WriterError['reason'] }
+export type Answer = Read | Written | Checked | { failed: WriterError['reason']; source?: number }
 
 /** Why the writer couldn't do a job, as far as the file is to blame. */
 export class WriterError extends Error {
   readonly reason: 'password' | 'picture-too-large' | 'unreadable'
+  /** Which file (0-based) the password is for. */
+  readonly source: number
 
-  constructor(reason: WriterError['reason']) {
+  constructor(reason: WriterError['reason'], source = 0) {
     super(`The writer failed: ${reason}`)
     this.reason = reason
+    this.source = source
   }
 }
 
@@ -59,7 +61,7 @@ export async function askWriter(job: Job, signal: AbortSignal): Promise<Read | W
     const answer = new Promise<Read | Written | Checked>((resolve, reject) => {
       writer.addEventListener('error', () => reject(new Error('The writer stopped')))
       writer.addEventListener('message', ({ data }: MessageEvent<Answer>) =>
-        'failed' in data ? reject(new WriterError(data.failed)) : resolve(data),
+        'failed' in data ? reject(new WriterError(data.failed, data.source)) : resolve(data),
       )
       writer.postMessage(job)
     })

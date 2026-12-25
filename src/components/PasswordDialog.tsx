@@ -9,6 +9,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { readable } from '@/lib/outside'
 import type { AskPassword } from '@/opening'
 
 /**
@@ -18,12 +19,14 @@ import type { AskPassword } from '@/opening'
 export function usePasswordPrompt() {
   const [open, setOpen] = useState(false)
   const [step, setStep] = useState<'asking' | 'wrong' | 'opening'>('asking')
+  const [file, setFile] = useState<string>()
   const answer = useRef<(password?: string) => void>(undefined)
   const input = useRef<HTMLInputElement>(null)
   const id = useId()
 
-  const ask = useCallback<AskPassword>((wrong) => {
+  const ask = useCallback<AskPassword>((wrong, file) => {
     setOpen(true)
+    setFile(file)
     setStep(wrong ? 'wrong' : 'asking')
     input.current?.focus()
     input.current?.select()
@@ -43,7 +46,7 @@ export function usePasswordPrompt() {
       <DialogContent showCloseButton={false}>
         <form onSubmit={submit} className="grid gap-5">
           <DialogHeader>
-            <DialogTitle>This PDF needs a password</DialogTitle>
+            <DialogTitle className="wrap-anywhere">{file ? readable(file) : 'This PDF'} needs a password</DialogTitle>
             <DialogDescription className="text-pretty">
               OpenInk uses it on this device to open the file, and never saves it.
             </DialogDescription>

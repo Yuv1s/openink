@@ -11,7 +11,7 @@ import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
 import { MOST_PAGES } from '../edit/pages'
 import type { Part } from '../export/assemble'
-import type { Removed } from '../export/write'
+import type { Removed, Source } from '../export/write'
 import { askWriter, until, workerScript, WriterError, writerScript } from '../writer'
 
 // Limits on untrusted input (§9, D25).
@@ -29,11 +29,14 @@ export class PdfError extends Error {
     | 'needs-password'
     | 'wrong-password'
     | 'broken'
+  /** Which file (0-based) needs a password. */
+  readonly source: number
 
-  constructor(reason: PdfError['reason']) {
+  constructor(reason: PdfError['reason'], source = 0) {
     super(`The PDF can't be shown: ${reason}`)
     this.name = 'PdfError'
     this.reason = reason
+    this.source = source
   }
 }
 
@@ -55,26 +58,26 @@ export interface OpenPdf {
 const dataUrl = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir}/`, document.baseURI).href
 
 /**
- * Opens a PDF in fresh workers: one reads it into the form that is signed later, so that what is shown is what is signed
+ * Opens a document in fresh workers: one reads its files into the form that is signed later, so that what is shown is what is signed
  * (D58), one parses that and one draws its pages. So a hostile file can't hold up the page. Rejects with a PdfError when
- * the file is too big, has too many pages, is broken or needs a password it wasn't given, or when opening it takes longer
- * than `timeoutMs`; the workers are then stopped (D25). `parts` says what its pages are, unless they are the file's as
- * they came (D68).
+ * the files are too big, have too many pages, are broken or need a password they weren't given, or when opening them takes
+ * longer than `timeoutMs`; the workers are then stopped (D25). `parts` says what the pages are, unless they are the first
+ * file's as they came (D68).
  */
 export async function openPdf(
-  bytes: Uint8Array,
-  { timeoutMs = OPEN_TIMEOUT_MS, password, parts }: { timeoutMs?: number; password?: string; parts?: readonly Part[] } = {},
+  sources: readonly Source[],
+  { timeoutMs = OPEN_TIMEOUT_MS, parts }: { timeoutMs?: number; parts?: readonly Part[] } = {},
 ): Promise<OpenPdf> {
-  if (bytes.length > MAX_BYTES) throw new PdfError('too-large')
+  if (sources.reduce((size, { pdf }) => size + pdf.length, 0) > MAX_BYTES) throw new PdfError('too-large')
   const [parserScript, rendererScript] = await Promise.all([workerScript(parserUrl), workerScript(rendererUrl), writerScript()])
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
   try {
-    const { pdf, removes, files, redraws } = await askWriter({ read: bytes, password, parts }, control.signal)
+    const { pdf, removes, files, redraws } = await askWriter({ read: sources, parts }, control.signal)
     return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), removes, files, redraws }
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
-    if (error.reason === 'password') throw new PdfError(password === undefined ? 'needs-password' : 'wrong-password')
+    if (error.reason === 'password') throw new PdfError(sources[error.source].password === undefined ? 'needs-password' : 'wrong-password', error.source)
     throw new PdfError(error.reason === 'unreadable' ? 'broken' : error.reason)
   } finally {
     clearTimeout(timer)

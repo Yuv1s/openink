@@ -1,13 +1,12 @@
 import { ownCertificate } from '@/certificate'
-import { PagesError } from '@/lib/edit/editor'
-import { partsOf, samePages } from '@/lib/edit/pages'
+import { PagesError, type Editor } from '@/lib/edit/editor'
+import { MOST_PAGES, partsOf, samePages, sourcesOf } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
-import type { Part } from '@/lib/export/assemble'
 import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type PageRecord, type SignedCopy } from '@/lib/store'
+import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
 import { askWriter, until } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
@@ -15,7 +14,7 @@ const VERIFY_TIMEOUT_MS = 20_000
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate' | 'no-password' | 'too-large-together' | 'too-many-together'
 
   constructor(reason: OpenError['reason']) {
     super(`Can't open: ${reason}`)
@@ -23,25 +22,28 @@ export class OpenError extends Error {
   }
 }
 
-/** Asks the person for the PDF's password; `wrong` when the last one didn't work. Undefined when they cancel. */
-export type AskPassword = (wrong: boolean) => Promise<string | undefined>
+/**
+ * Asks the person for the PDF's password; `wrong` when the last one didn't work, `file` where it could be one of more.
+ * Undefined when they cancel.
+ */
+export type AskPassword = (wrong: boolean, file?: string) => Promise<string | undefined>
 
 export interface Opened {
   record: DocumentRecord
   pdf: OpenPdf
   /** It was imported just now. */
   isNew: boolean
-  /** It took a password, so nothing readable from it may be stored (D32). */
+  /** One of its files took a password, so nothing readable from it may be stored (D32). */
   locked: boolean
 }
 
-// Passwords live in this page's memory only, never in storage, and are asked again after a reload (D32).
-// shortcut: one password per document, as a document has one source until merging; key by source then.
-const passwords = new Map<string, string>()
+// Passwords live in this page's memory only, never in storage, and are asked again after a reload (D32). By document,
+// then by file.
+const passwords = new Map<string, Map<string, string>>()
 // Finished copies that aren't stored, as D32 or a full device won't have it: finishing again gives the same one.
 const unkept = new Map<string, SignedCopy>()
 // A PDF opened from a dropped file, handed to the viewer so it isn't opened twice.
-const handed = new Map<string, Omit<Opened, 'record'>>()
+const handed = new Map<string, { pdf: OpenPdf; password?: string }>()
 
 /** Whether a drag holds files, rather than text or a link. */
 export const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes('Files') ?? false
@@ -49,18 +51,38 @@ export const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes
 // Readers accept a header anywhere in the first 1024 bytes.
 const looksLikePdf = async (file: File) => (await file.slice(0, 1024).text()).includes('%PDF-')
 
-async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: string, parts?: readonly Part[]) {
+interface OpenFile {
+  id: string
+  name: string
+  pageCount: number
+  pdf: Uint8Array<ArrayBuffer>
+}
+
+/** Opens these pages of these files, the base first. `known` learns the passwords that work. */
+async function openWithPasswords(files: readonly OpenFile[], pages: readonly PageRecord[] | undefined, known: Map<string, string>, ask: AskPassword) {
+  const tried = new Map(known)
   for (;;) {
     try {
-      return { pdf: await openPdf(bytes, { password, parts }), password }
+      const sources = files.map(({ id, pdf }) => ({ pdf, password: tried.get(id) }))
+      const opened = await openPdf(sources, { parts: pages && partsOf(pages, files) })
+      for (const [id, password] of tried) known.set(id, password)
+      return opened
     } catch (error) {
       if (!(error instanceof PdfError && (error.reason === 'needs-password' || error.reason === 'wrong-password'))) {
         throw error
       }
-      password = await ask(error.reason === 'wrong-password')
+      const { id, name } = files[error.source]
+      const password = await ask(error.reason === 'wrong-password', files.length > 1 ? name : undefined)
       if (password === undefined) return undefined
+      tried.set(id, password)
     }
   }
+}
+
+const passwordsOf = (id: string) => {
+  const known = passwords.get(id) ?? new Map<string, string>()
+  passwords.set(id, known)
+  return known
 }
 
 /** Reads a dropped, chosen or pasted file, if it can be a PDF. */
@@ -90,30 +112,74 @@ export async function verifyFile(file: File): Promise<Omit<Checked, 'problem'> &
  */
 export async function importFile(file: File, ask: AskPassword): Promise<string | undefined> {
   const bytes = await bytesOf(file)
-  const opened = await openWithPassword(bytes, ask)
-  if (!opened) return undefined
+  const known = new Map<string, string>()
+  const pdf = await openWithPasswords([{ id: 'new', name: file.name, pageCount: 0, pdf: bytes }], undefined, known, ask)
+  if (!pdf) return undefined
   try {
-    const id = await addDocument(file.name, bytes, opened.pdf.doc.numPages)
-    if (opened.password !== undefined) passwords.set(id, opened.password)
-    handed.set(id, { pdf: opened.pdf, isNew: true, locked: opened.password !== undefined })
+    const id = await addDocument(file.name, bytes, pdf.doc.numPages)
+    handed.set(id, { pdf, password: known.get('new') })
     return id
   } catch (error) {
-    await opened.pdf.close()
+    await pdf.close()
     throw error
   }
 }
 
-/** The file a document was made from, and what to take from it for these pages. */
-async function sourceOf(id: string, pages: readonly PageRecord[]) {
-  const [source] = await getSources(id)
-  if (!source) throw new OpenError('gone')
-  return { bytes: new Uint8Array(await source.bytes.arrayBuffer()), parts: partsOf(pages, source.pageCount) }
+/** The files these pages need, some maybe `unsaved`. */
+async function neededFor({ id, baseId }: Pick<DocumentRecord, 'id' | 'baseId'>, pages: readonly PageRecord[], unsaved: readonly SourceRecord[]) {
+  const stored = await getSources(id)
+  if (!stored.length) throw new OpenError('gone')
+  return sourcesOf(pages, [...stored, ...unsaved], baseId ?? stored[0].id)
 }
 
-/** Opens a stored document that is open already, with these pages. */
-export async function openPages(id: string, pages: readonly PageRecord[]): Promise<OpenPdf> {
-  const { bytes, parts } = await sourceOf(id, pages)
-  return openPdf(bytes, { password: passwords.get(id), parts })
+async function filesOf(record: Pick<DocumentRecord, 'id' | 'baseId'>, pages: readonly PageRecord[], unsaved: readonly SourceRecord[] = []) {
+  const needed = await neededFor(record, pages, unsaved)
+  return Promise.all(needed.map(async ({ id, name, pageCount, bytes }): Promise<OpenFile> => ({ id, name, pageCount, pdf: new Uint8Array(await bytes.arrayBuffer()) })))
+}
+
+const isLocked = (id: string, files: readonly OpenFile[]) => files.some((file) => passwords.get(id)?.has(file.id))
+
+/** Opens a stored document that is open already, with these pages, some maybe from files that aren't stored yet. */
+export async function openPages(id: string, pages: readonly PageRecord[], unsaved: readonly SourceRecord[], ask: AskPassword) {
+  const record = await getDocument(id)
+  if (!record) throw new OpenError('gone')
+  const files = await filesOf(record, pages, unsaved)
+  const pdf = await openWithPasswords(files, pages, passwordsOf(id), ask)
+  if (!pdf) throw new OpenError('no-password')
+  return { pdf, locked: isLocked(id, files) }
+}
+
+/** A file to add to a document. */
+export interface Added {
+  file: SourceRecord
+  /** What it has that won't come along. */
+  loses: ('bookmarks' | 'files' | 'fields')[]
+}
+
+/** Checks a chosen file that is to be added to a document. Undefined when the person cancelled the password. */
+export async function readAdded(id: string, chosen: File, editor: Pick<Editor, 'state' | 'unsavedFiles'>, ask: AskPassword): Promise<Added | undefined> {
+  const bytes = await bytesOf(chosen)
+  const record = await getDocument(id)
+  if (!record) throw new OpenError('gone')
+  const { pages } = editor.state.getState()
+  const needed = await neededFor(record, pages, editor.unsavedFiles())
+  if (needed.reduce((size, source) => size + source.bytes.size, bytes.length) > MAX_BYTES) throw new OpenError('too-large-together')
+  const file = { id: crypto.randomUUID(), documentId: id, name: chosen.name, bytes: new Blob([bytes], { type: 'application/pdf' }) }
+  const asking: AskPassword = (wrong) => ask(wrong, chosen.name)
+  const pdf = await openWithPasswords([{ ...file, pageCount: 0, pdf: bytes }], undefined, passwordsOf(id), asking)
+  if (!pdf) return undefined
+  try {
+    const { doc, files } = pdf
+    if (pages.length + doc.numPages > MOST_PAGES) throw new OpenError('too-many-together')
+    const [bookmarks, fields] = await Promise.all([doc.getOutline(), doc.getFieldObjects()])
+    const loses: Added['loses'] = []
+    if (bookmarks?.length) loses.push('bookmarks')
+    if (files.length) loses.push('files')
+    if (fields) loses.push('fields')
+    return { file: { ...file, pageCount: doc.numPages }, loses }
+  } finally {
+    await pdf.close()
+  }
 }
 
 /** Opens a stored document. Undefined when the person cancelled the password. */
@@ -122,12 +188,15 @@ export async function openDocument(id: string, ask: AskPassword): Promise<Opened
   if (!record) throw new OpenError('gone')
   const ready = handed.get(id)
   handed.delete(id)
-  if (ready) return { record, ...ready }
-  const { bytes, parts } = await sourceOf(id, record.pages)
-  const opened = await openWithPassword(bytes, ask, passwords.get(id), parts)
-  if (!opened) return undefined
-  if (opened.password !== undefined) passwords.set(id, opened.password)
-  return { record, pdf: opened.pdf, isNew: false, locked: opened.password !== undefined }
+  const known = passwordsOf(id)
+  if (ready) {
+    const [page] = record.pages
+    if (ready.password !== undefined && 'sourceId' in page) known.set(page.sourceId, ready.password)
+    return { record, pdf: ready.pdf, isNew: true, locked: ready.password !== undefined }
+  }
+  const files = await filesOf(record, record.pages)
+  const pdf = await openWithPasswords(files, record.pages, known, ask)
+  return pdf && { record, pdf, isNew: false, locked: isLocked(id, files) }
 }
 
 /** What the finished copy of a document is called. */
@@ -167,30 +236,25 @@ export async function finishDocument(
   signal: AbortSignal,
 ): Promise<Finished> {
   const { signer, flatten, keepFiles, seal } = choices
-  const [stored, edit, [source], certificate] = await until(
-    signal,
-    Promise.all([getDocument(id), getEdit(id), getSources(id), seal && ownCertificate(seal, signal)]),
-  )
-  if (!stored || !edit || !source) throw new OpenError('gone')
+  const [stored, edit, certificate] = await until(signal, Promise.all([getDocument(id), getEdit(id), seal && ownCertificate(seal, signal)]))
+  if (!stored || !edit) throw new OpenError('gone')
   if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
   // Made in another tab meanwhile, for someone else than the dialog says.
   if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
   const { items, pictures } = edit
   const made = { revision, signer, flatten, keepFiles, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
-  const password = passwords.get(id)
+  const files = await until(signal, filesOf(stored, pages))
+  const locked = isLocked(id, files)
   for (const signed of [stored.signed, unkept.get(id)]) {
     if (signed?.pdf && (Object.keys(made) as (keyof typeof made)[]).every((key) => signed[key] === made[key])) {
-      return { pdf: signed.pdf, removed: signed.removed as Removed[], kept: signed === stored.signed || password !== undefined }
+      return { pdf: signed.pdf, removed: signed.removed as Removed[], kept: signed === stored.signed || locked }
     }
   }
 
   const sessionId = createSessionId()
-  const bytes = new Uint8Array(await source.bytes.arrayBuffer())
   const { pdf: written, removed } = await finish({
     doc,
-    source: bytes,
-    sourcePages: source.pageCount,
-    password,
+    sources: files.map((file) => ({ ...file, password: passwords.get(id)?.get(file.id) })),
     pages,
     items,
     pictures,
@@ -205,8 +269,8 @@ export async function finishDocument(
   const record = { ...made, sessionId, removed, createdAt: Date.now() }
   try {
     // The copy of a locked PDF has no password, so it is only handed over (D32).
-    await keepSigned(id, password === undefined ? { ...record, pdf } : record, signal)
-    if (password !== undefined) unkept.set(id, { ...record, pdf })
+    await keepSigned(id, locked ? record : { ...record, pdf }, signal)
+    if (locked) unkept.set(id, { ...record, pdf })
     return { pdf, removed, kept: true }
   } catch (error) {
     // Without room it is still finished. A document that changed meanwhile isn't what was signed.
@@ -219,7 +283,7 @@ export async function finishDocument(
   }
 }
 
-/** Drops what this page holds for a document: its password, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
+/** Drops what this page holds for a document: its passwords, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
 export function forget(id: string) {
   void handed.get(id)?.pdf.close()
   handed.delete(id)
@@ -231,7 +295,7 @@ export function forget(id: string) {
 export function explain(error: unknown): string {
   if (error instanceof PagesError) {
     const { cause } = error
-    if (cause instanceof StoreError) return explain(cause)
+    if (cause instanceof StoreError || cause instanceof OpenError) return explain(cause)
     return cause instanceof PdfError && cause.reason === 'broken'
       ? "OpenInk can't change the pages of this PDF that way, so it left them as they were."
       : "OpenInk couldn't change the pages just now, so it left them as they were. Try again."
@@ -246,6 +310,12 @@ export function explain(error: unknown): string {
       return 'This document changed in another tab. Look at it again below, then download it.'
     case 'not-shown':
       return 'This document changed in another tab. Go back to Home and open it again to see it as it is now, then finish.'
+    case 'no-password':
+      return 'Those pages are from a PDF that needs its password, so OpenInk left the pages as they were.'
+    case 'too-large-together':
+      return 'Together these PDFs are over 100 MB, the most one document can hold.'
+    case 'too-many-together':
+      return 'With that PDF this document would have more than 1,000 pages, the most it can have.'
     case 'too-large':
       return 'This PDF is over 100 MB, the largest OpenInk can open.'
     case 'too-many-pages':

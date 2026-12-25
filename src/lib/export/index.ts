@@ -7,7 +7,7 @@ import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today }
 import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
-import type { Job, Stamp, Written } from './write'
+import type { Job, Source, Stamp, Written } from './write'
 
 export type { Removed, Written } from './write'
 
@@ -19,10 +19,8 @@ const TIME_LIMIT_MS = 120_000 // a 100 MB file is written several times over (no
 export interface Finishing {
   /** As it is open, for where its pages are. */
   doc: PDFDocumentProxy
-  source: Uint8Array
-  /** How many pages the source has. */
-  sourcePages: number
-  password?: string
+  /** What its pages come from, as sourcesOf gives them. */
+  sources: readonly (Source & { id: string; pageCount: number })[]
   pages: readonly PageRecord[]
   items: readonly Item[]
   pictures: readonly PictureRecord[]
@@ -32,7 +30,7 @@ export interface Finishing {
   sessionId: Uint8Array
   /** Makes text part of the page. Without it, it goes in form fields that other apps can change (D15). */
   flatten: boolean
-  /** Leaves in the files attached to the source (D34). */
+  /** Leaves in the files attached to the first source (D34). */
   keepFiles: boolean
   /** Seals it with a digital signature. */
   seal?: { certificate: CertificateRecord; location: string }
@@ -55,7 +53,7 @@ export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
 }
 
 /** Paints everything placed. */
-async function prepare({ doc, source, sourcePages, password, pages, items, pictures, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
+async function prepare({ doc, sources, pages, items, pictures, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
   await loadTextFont()
   const shown = await Promise.all(pages.map((_, index) => doc.getPage(index + 1)))
   const pngs: Uint8Array[] = []
@@ -92,6 +90,7 @@ async function prepare({ doc, source, sourcePages, password, pages, items, pictu
   }
 
   const boxes = shown.map(({ view, userUnit }) => ({ view, userUnit }))
-  return { source, password, parts: partsOf(pages, sourcePages), pages: boxes, pictures: pngs, stamps, keepFiles }
+  const files = sources.map(({ pdf, password }) => ({ pdf, password }))
+  return { sources: files, parts: partsOf(pages, sources), pages: boxes, pictures: pngs, stamps, keepFiles }
 }
 

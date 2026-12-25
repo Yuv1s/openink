@@ -29,11 +29,12 @@ const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.
 async function save(shown: DocumentRecord) {
   const document = await getDocument(shown.id) // another tab may have changed or deleted it
   if (!document) throw new OpenError('gone')
-  const { id, title } = document
+  const { id, title, baseId } = document
   const copy = signedCopy(document)
   if (!copy !== !signedCopy(shown)) throw new OpenError('moved-on')
   if (copy) return download(copy, signedName(title))
-  const [source] = await getSources(id)
+  const sources = await getSources(id)
+  const source = sources.find((source) => source.id === baseId) ?? sources[0]
   if (!source) throw new OpenError('gone')
   download(source.bytes, `${title}.pdf`)
 }

@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla'
-import { beforeClosing, getEdit, saveEdit, StoreError, type PageRecord, type PictureRecord } from '../store'
+import { beforeClosing, getEdit, saveEdit, StoreError, type PageRecord, type PictureRecord, type SourceRecord } from '../store'
 import { applyPatches, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
 import { samePages, type PageChange } from './pages'
 import type { DateFormat, FontName } from './text'
@@ -40,10 +40,10 @@ export interface Adding {
 export type Editor = ReturnType<typeof startEditor>
 
 /**
- * Gets these pages ready to be shown, calls `now`, which has the editor go over to them, and shows them in the same
+ * Gets these pages ready to be shown, with files that may not be stored yet, calls `now`, which has the editor go over to them, and shows them in the same
  * moment. Where it rejects, everything stays as it is.
  */
-export type ShowPages = (pages: PageRecord[], now: () => void) => Promise<void>
+export type ShowPages = (pages: PageRecord[], files: readonly SourceRecord[], now: () => void) => Promise<void>
 
 /** The document can't be shown with its pages changed, so they weren't. Its cause says why. */
 export class PagesError extends Error {}
@@ -85,6 +85,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
   let revision = 0
   let unsaved = false
   let newPictures: PictureRecord[] = []
+  let newFiles: SourceRecord[] = [] // until they are saved, as they are needed to show the pages
   let saving: Promise<void> | undefined
   let arranging: Promise<void> | undefined
   let closed = false
@@ -111,10 +112,10 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
   }
 
   /** Goes over to these pages once they can be shown (D68). `commit` is what changes with them. */
-  const goTo = async (pages: PageRecord[], commit: () => void) => {
+  const goTo = async (pages: PageRecord[], commit: () => void, added: readonly SourceRecord[] = []) => {
     if (!showPages || samePages(pages, onScreen)) return commit()
     const show = showPages
-    await show(pages, () => {
+    await show(pages, [...newFiles, ...added], () => {
       commit()
       if (show === showPages) onScreen = pages
     })
@@ -132,6 +133,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       revision = edit.revision
       unsaved = false
       newPictures = []
+      newFiles = []
       setState({ pages, items, undo, redo, pictures, selected: [], saved: true })
     })
   }
@@ -141,9 +143,11 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       unsaved = false
       const { pages, items, undo, redo } = getState()
       const pictures = newPictures
+      const sources = newFiles
       newPictures = []
       try {
-        revision = await saveEdit(documentId, revision, { pages, items, undo, redo, pictures })
+        revision = await saveEdit(documentId, revision, { pages, items, undo, redo, pictures, sources })
+        newFiles = newFiles.filter((file) => !sources.includes(file))
       } catch (error) {
         unsaved = true
         newPictures = [...pictures, ...newPictures]
@@ -184,20 +188,23 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
   }
 
   /**
-   * Changes the pages, to what `make` gives for the document as it is once everything before that is saved. Whether it
-   * did.
+   * Changes the pages, to what `make` gives for the document as it is once everything before that is saved, with a file
+   * that was `added` for it. Whether it did.
    */
-  const rearrange = async (make: () => (Partial<Editing> & { pages: PageRecord[] }) | undefined) => {
-    if (getState().mode !== 'edit') return false
+  const rearrange = async (make: () => (Partial<Editing> & { pages: PageRecord[] }) | undefined, added: readonly SourceRecord[] = []) => {
+    // An added file can be ready only after the document was left, when another tab may be editing it.
+    if (getState().mode !== 'edit' || closed || left.has(documentId)) return false
     let done = false
     const work = hold(async () => {
       await saving
       const next = mode === 'arranging' ? make() : undefined // the last save can have stopped it
       if (!next) return
-      await goTo(next.pages, () => {
+      const commit = () => {
+        newFiles = [...newFiles, ...added]
         changed(next)
         done = true
-      })
+      }
+      await goTo(next.pages, commit, added)
     })
     await (arranging = work.catch((cause: unknown) => setState({ problem: new PagesError('The pages stay as they were', { cause }) })))
     return done
@@ -309,13 +316,13 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       })
     },
 
-    /** Changes the pages, as one step. Whether it did. */
-    arrange: (change: PageChange) =>
+    /** Changes the pages, as one step, with the file they come from when it is new. Whether it did. */
+    arrange: (change: PageChange, added?: SourceRecord) =>
       rearrange(() => {
         const { pages, items, undo } = getState()
         const step = change(pages, items)
         return step && { pages: applyPatches(pages, step.pages), ...show(applyPatches(items, step.items)), undo: [...undo, step].slice(-MOST_STEPS), redo: [] }
-      }),
+      }, added && [added]),
 
     select: (selected: string[]) => setState({ selected }),
 
@@ -417,6 +424,9 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     },
 
     dismiss: () => setState({ problem: undefined }),
+
+    /** The added files that aren't stored yet. */
+    unsavedFiles: (): readonly SourceRecord[] => newFiles,
 
     /** Saves what is left, and lets another tab edit. What can't be saved yet stays, for openEditor and saveLeft. */
     async close() {

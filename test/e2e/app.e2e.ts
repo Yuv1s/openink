@@ -2643,7 +2643,7 @@ test('the finished copy of a locked PDF opens without its password, and says so 
   await placeDate(page, x + width / 2, y + 100)
   await saved(page)
   await page.getByRole('button', { name: 'Finish', exact: true }).click()
-  await expect(finishDialog(page)).toContainText("This PDF has a password. The signed copy won't have one.")
+  await expect(finishDialog(page)).toContainText("This document needs a password. The signed copy won't have one.")
   await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
   const { name, buffer } = await finish(page)
   await page.getByRole('button', { name: 'Done' }).click()
@@ -3222,8 +3222,226 @@ test('leaving in the middle of a change of the pages loses nothing', async ({ pa
   await haveOrder(page, TWO, ONE, THREE)
 })
 
+// Adding another PDF.
+
+/** The `shapes` of another file: wide pages that say "Added 1" and so on. */
+async function wide(count = 2, build?: (doc: PDFDocument) => void | Promise<void>) {
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  for (let n = 1; n <= count; n++) doc.addPage([600, 200]).drawText(`Added ${n}`, { x: 72, y: 100, size: 24, font })
+  await build?.(doc)
+  return Buffer.from(await doc.save())
+}
+const ADDED = 3
+async function addPdf(page: Page, name: string, buffer: Buffer) {
+  const pages = page.getByRole('button', { name: 'Pages', exact: true })
+  if ((await pages.getAttribute('aria-expanded')) === 'false') await pages.click() // as it is for a single page
+  const choosing = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Add PDF' }).click()
+  await (await choosing).setFiles(file(name, buffer))
+}
+const storedFiles = (page: Page) =>
+  page.evaluate(
+    () =>
+      new Promise<string[]>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const all = opening.result.transaction('sources').objectStore('sources').getAll()
+          all.onsuccess = () => {
+            opening.result.close()
+            resolve(all.result.map(({ name }) => name).toSorted())
+          }
+        }
+      }),
+  )
+
+test('another PDF is added after a page or at the end, and the signed copy has both', async ({ page }) => {
+  const first = await shapes()
+  await open(page, 'First', first)
+  await haveOrder(page, ONE, TWO, THREE)
+  await addPdf(page, 'Second.pdf', await wide())
+  const asked = page.getByRole('dialog', { name: 'Add Second.pdf' })
+  await expect(asked).toContainText('It has 2 pages.')
+  await asked.getByRole('button', { name: 'After page 1' }).click()
+  await haveOrder(page, ONE, ADDED, ADDED, TWO, THREE)
+  await expect(page.getByText('2 pages added after page 1.')).toBeAttached()
+  await expect(page.getByText('Page 2 of 5')).toBeVisible() // where they are
+  await expect(page.getByRole('button', { name: 'Add PDF' })).toBeFocused()
+
+  await undo(page).click()
+  await haveOrder(page, ONE, TWO, THREE)
+  await named(page, 'Redo').click()
+  await haveOrder(page, ONE, ADDED, ADDED, TWO, THREE)
+  await pageTool(page, 'Delete page').click()
+  await haveOrder(page, ONE, ADDED, TWO, THREE)
+  await saved(page)
+  await page.reload()
+  await haveOrder(page, ONE, ADDED, TWO, THREE)
+
+  // On the last page there is nothing to ask.
+  await strip(page).getByRole('button', { name: 'Page 4', exact: true }).click()
+  await expect(page.getByText('Page 4 of 4')).toBeVisible()
+  // Its id comes before the first file's, and so it does in the store.
+  await page.evaluate(() => {
+    const make = crypto.randomUUID.bind(crypto)
+    crypto.randomUUID = () => make().replace(/^.{8}/, '00000000') as ReturnType<typeof make>
+  })
+  await addPdf(page, 'Third.pdf', await wide(1))
+  await haveOrder(page, ONE, ADDED, TWO, THREE, ADDED)
+  await saved(page)
+  expect(await storedFiles(page)).toEqual(['First.pdf', 'Second.pdf', 'Third.pdf'])
+
+  // Unsigned, what there is to download is the file it began with, wherever the others are in the store.
+  await page.getByRole('link', { name: 'Home' }).click()
+  const downloading = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Download original: First' }).click()
+  expect(readFileSync(await (await downloading).path()).equals(first)).toBe(true)
+  await card(page, 'First').getByRole('link').click()
+  await haveOrder(page, ONE, ADDED, TWO, THREE, ADDED)
+
+  await placeDate(page, 600, 300)
+  await saved(page)
+  const { buffer } = await finish(page)
+  expect((await pagesIn(buffer)).map(([says]) => says)).toEqual(['Page 1', expect.stringMatching(/^Added/), 'Page 2', 'Page 3', 'Added 1'])
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, 'app-joined.pdf')
+  writeFileSync(at, buffer)
+  checkSignedPdf(at)
+})
+
+test('says what will not come along with an added PDF, which can still be called off', async ({ page }) => {
+  await open(page, 'First', await pdf(1))
+  const formed = await wide(1, async (doc) => {
+    const field = doc.getForm().createTextField('Name')
+    field.setText('Jane Doe')
+    field.addToPage(doc.getPages()[0], { x: 300, y: 90, width: 200, height: 30 })
+    await doc.attach(Buffer.from('hello'), 'notes.txt')
+  })
+  await addPdf(page, 'Form.pdf', formed)
+  const asked = page.getByRole('dialog', { name: 'Add Form.pdf' })
+  await expect(asked).toContainText('The files attached to it are left out. What is filled in on its form becomes part of the page.')
+  await asked.getByRole('button', { name: 'Cancel' }).click()
+  await expect(asked).toBeHidden()
+  await expect(page.getByText('Page 1 of 1')).toBeVisible()
+  expect(await storedFiles(page)).toEqual(['First.pdf'])
+})
+
+test('an added PDF that cannot be read, or is too much, is refused in words', async ({ page }) => {
+  await open(page, 'First', await pdf(2))
+  const refused = page.getByRole('dialog', { name: "That PDF wasn't added" })
+  for (const [name, buffer, why] of [
+    ['Not.pdf', Buffer.from('nothing like a PDF'), /isn't a PDF/],
+    ['Many.pdf', await pdf(999), 'more than 1,000 pages'],
+  ] as const) {
+    await addPdf(page, name, buffer)
+    await expect(refused).toContainText(why, { timeout: 30_000 })
+    await refused.getByRole('button', { name: 'Close' }).click()
+    await expect(refused).toBeHidden()
+  }
+  // Stands in for a document that is just under the most it can hold. Only what its pages need counts.
+  const fill = (unused: boolean) => page.evaluate(
+    (unused) =>
+      new Promise<void>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const files = opening.result.transaction('sources', 'readwrite').objectStore('sources')
+          const all = files.getAll()
+          all.onsuccess = () => {
+            const big = { ...all.result.find(({ id }) => id !== 'big'), bytes: new Blob([new Uint8Array(100 * 1024 * 1024 - 500)]) }
+            files.put(unused ? { ...big, id: 'big' } : big).onsuccess = () => {
+              opening.result.close()
+              resolve()
+            }
+          }
+        }
+      }),
+    unused,
+  )
+  await fill(true)
+  await addPdf(page, 'Big.pdf', await pdf(3))
+  const asked = page.getByRole('dialog', { name: 'Add Big.pdf' })
+  await asked.getByRole('button', { name: 'Cancel' }).click()
+  await expect(asked).toBeHidden()
+  await fill(false)
+  await addPdf(page, 'Big.pdf', await pdf(3))
+  await expect(refused).toContainText('Together these PDFs are over 100 MB')
+  await refused.getByRole('button', { name: 'Close' }).click()
+  await expect(page.getByText('Page 1 of 2')).toBeVisible()
+  await expect(undo(page)).toHaveAttribute('aria-disabled', 'true')
+})
+
+test('a locked PDF that was added asks for its password by name, and its pages are never kept readable', async ({ page }) => {
+  const locked = readFileSync(fileURLToPath(new URL('../fixtures/encrypted/aes-128.pdf', import.meta.url)))
+  await open(page, 'First', await pdf(1))
+  await addPdf(page, 'Locked.pdf', locked)
+  const first = page.getByRole('dialog', { name: 'Locked.pdf needs a password' })
+  await first.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText('of 1', { exact: false }).first()).toBeVisible()
+  expect(await storedFiles(page)).toEqual(['First.pdf'])
+
+  await addPdf(page, 'Locked.pdf', locked)
+  await first.getByLabel('Password').fill('openink-user')
+  await first.getByLabel('Password').press('Enter')
+  await expect(page.getByText(/added after page 1\./)).toBeAttached()
+  await expect(first).toBeHidden()
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(page).getByRole('button', { name: /Close|Cancel/ }).click()
+
+  await page.reload()
+  const again = page.getByRole('dialog', { name: 'Locked.pdf needs a password' })
+  await again.getByLabel('Password').fill('not it')
+  await again.getByLabel('Password').press('Enter')
+  await expect(again).toContainText("That password didn't work.")
+  await again.getByLabel('Password').fill('openink-user')
+  await again.getByLabel('Password').press('Enter')
+  await expect(pageOne(page)).toBeVisible()
+
+  // With its pages gone the document opens without it, and taking them back asks.
+  while (!(await page.getByText('Page 1 of 1').isVisible())) {
+    await strip(page).getByRole('button', { name: 'Page 2', exact: true }).click()
+    await pageTool(page, 'Delete page 2').click()
+    await expect(tool(page)).toBeEnabled()
+    await saved(page)
+  }
+  await page.reload()
+  await expect(pageOne(page)).toBeVisible()
+  await undo(page).click()
+  await again.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText('Those pages are from a PDF that needs its password')).toBeVisible()
+  await expect(page.getByText('Page 1 of 1')).toBeVisible()
+})
+
+test('a PDF that could not be saved with its pages is saved on trying again', async ({ page }) => {
+  await canFillUp(page)
+  await open(page, 'Full', await pdf(1))
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await addPdf(page, 'Second.pdf', await wide())
+  await expect(page.getByText('This device is out of space.')).toBeVisible()
+  await expect(page.getByText('of 3')).toBeVisible()
+  await undo(page).click() // its pages can still be shown, though it isn't stored
+  await expect(page.getByText('of 1')).toBeVisible()
+  await named(page, 'Redo').click()
+  await expect(page.getByText('of 3')).toBeVisible()
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await saved(page)
+  await page.reload()
+  await expect(page.getByText('of 3')).toBeVisible()
+  expect(await storedFiles(page)).toEqual(['Full.pdf', 'Second.pdf'])
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
+
+  test('adds another PDF', async ({ page }) => {
+    await open(page, 'First', await shapes())
+    await addPdf(page, 'Second.pdf', await wide())
+    const asked = page.getByRole('dialog', { name: 'Add Second.pdf' })
+    await asked.getByRole('button', { name: 'At the end' }).tap()
+    await haveOrder(page, ONE, TWO, THREE, ADDED, ADDED)
+    await saved(page)
+  })
 
   test('signs with a finger: a swipe over a signature scrolls, and once it is chosen a drag moves it', async ({ page }) => {
     const cdp = await page.context().newCDPSession(page)

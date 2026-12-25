@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { applyPatches, invertPatches, type Item } from '../src/lib/edit/items'
-import { addBlank, deletePage, MOST_PAGES, movePage, partsOf, samePages, turnPage, type PageChange } from '../src/lib/edit/pages'
+import { addBlank, addPages, deletePage, MOST_PAGES, movePage, partsOf, samePages, sourcesOf, turnPage, type PageChange } from '../src/lib/edit/pages'
 import type { PageRecord } from '../src/lib/store'
 
 const own = (sourceIndex: number, rotation: PageRecord['rotation'] = 0): PageRecord => ({ pageId: `p${sourceIndex + 1}`, sourceId: 's', sourceIndex, rotation })
+const file = (pageCount: number, id = 's') => ({ id, pageCount })
 const pages = [own(0), own(1), own(2)]
 const item = (id: string, pageId: string) => ({ id, pageId }) as Item
 const items = [item('a', 'p2'), item('b', 'p1'), item('c', 'p2'), item('d', 'p3')]
@@ -50,11 +51,11 @@ describe('changing the pages', () => {
 
 describe('what a document is put together from', () => {
   it('is its source as it came, while its pages are all of those, in order and not turned', () => {
-    expect(partsOf(pages, 3)).toBeUndefined()
-    expect(partsOf(pages, 4)).toHaveLength(3) // the last one was deleted
-    expect(partsOf([own(1), own(0)], 2)).toEqual([{ index: 1, turn: 0 }, { index: 0, turn: 0 }])
+    expect(partsOf(pages, [file(3)])).toBeUndefined()
+    expect(partsOf(pages, [file(4)])).toHaveLength(3) // the last one was deleted
+    expect(partsOf([own(1), own(0)], [file(2)])).toEqual([{ index: 1, turn: 0, from: 0 }, { index: 0, turn: 0, from: 0 }])
     const blank = { pageId: 'e', rotation: 180, width: 3, height: 4 } as const
-    expect(partsOf([own(0, 90), blank], 2)).toEqual([{ index: 0, turn: 90 }, { width: 3, height: 4, turn: 180 }])
+    expect(partsOf([own(0, 90), blank], [file(2)])).toEqual([{ index: 0, turn: 90, from: 0 }, { width: 3, height: 4, turn: 180 }])
   })
 
   it('is the same only with the same pages, turned the same way', () => {
@@ -62,5 +63,35 @@ describe('what a document is put together from', () => {
     expect(samePages(pages, [own(0), own(1)])).toBe(false)
     expect(samePages(pages, [own(1), own(0), own(2)])).toBe(false)
     expect(samePages(pages, [own(0), own(1, 90), own(2)])).toBe(false)
+  })
+})
+
+describe('pages of more than one PDF', () => {
+  const other = (sourceIndex: number): PageRecord => ({ pageId: `q${sourceIndex + 1}`, sourceId: 't', sourceIndex, rotation: 0 })
+  const files = [file(5, 'u'), file(2, 't'), file(3)]
+
+  it('adds all of a file’s pages after another, as one step, up to the most a document can have', () => {
+    const { pages: now } = after(addPages(file(2, 't'), 'p1'))!
+    expect(now.map((page) => 'sourceId' in page && `${page.sourceId}${page.sourceIndex}`)).toEqual(['s0', 't0', 't1', 's1', 's2'])
+    expect(new Set(now.map(({ pageId }) => pageId)).size).toBe(5)
+    expect(after(addPages(file(1, 't')))!.pages.map((page) => 'sourceId' in page && page.sourceId)).toEqual(['s', 's', 's', 't'])
+    expect(after(addPages(file(2, 't'), 'x'))).toBeUndefined()
+    expect(addPages(file(MOST_PAGES - 3), 'p1')(pages, [])).toBeDefined()
+    expect(addPages(file(MOST_PAGES - 2), 'p1')(pages, [])).toBeUndefined()
+  })
+
+  it('needs its base, also when none of its pages are left, and only the files that are used', () => {
+    expect(sourcesOf([other(0), own(0)], files, 's')).toEqual([files[2], files[1]])
+    expect(sourcesOf([other(0)], files, 's')).toEqual([files[2], files[1]])
+    expect(sourcesOf(pages, files.slice(2))).toEqual([files[2]])
+    expect(() => sourcesOf([other(0)], files.slice(2))).toThrow('gone')
+  })
+
+  it('says which file each page is from', () => {
+    const [base, added] = [files[2], files[1]]
+    expect(partsOf(pages, [base, added])).toBeUndefined()
+    expect(partsOf([own(0), other(1)], [base, added])).toEqual([{ index: 0, turn: 0, from: 0 }, { index: 1, turn: 0, from: 1 }])
+    expect(partsOf([other(0), other(1)], [file(2), added])).toHaveLength(2) // as many as the base has, but not its own
+    expect(() => partsOf([other(0)], [base])).toThrow('gone')
   })
 })

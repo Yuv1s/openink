@@ -282,8 +282,8 @@ export function Viewer({ id }: { id: string }) {
             onIncomplete: (page) => !dismissed.current && setIncomplete({ page }),
           })
         let now: Shown
-        const showPages: ShowPages = async (pages, change) => {
-          const pdf = await openPages(id, pages)
+        const showPages: ShowPages = async (pages, files, change) => {
+          const { pdf, locked } = await openPages(id, pages, files, ask).finally(close)
           if (!live || failed) {
             change() // it can be shown, so it is kept
             return void pdf.close()
@@ -298,7 +298,7 @@ export function Viewer({ id }: { id: string }) {
             setIncomplete(undefined)
             const view = viewOf(pdf)
             view.setZoom(before.view.zoom)
-            now = { ...before, record: { ...before.record, pages }, pdf, view }
+            now = { ...before, record: { ...before.record, pages }, pdf, locked, view }
             goBackTo(at, before.record.pages, now)
             setShown(now)
             setPercent(percentOf(view))
@@ -814,7 +814,7 @@ export function Viewer({ id }: { id: string }) {
     }
   }, [view])
 
-  const pageTools = shown && { view: shown.view, editor: shown.editor, pages: shown.record.pages, current: page }
+  const pageTools = shown && { view: shown.view, editor: shown.editor, pages: shown.record.pages, current: page, documentId: id, ask, onAsked: close }
 
   return (
     <div className="flex h-dvh flex-col">

@@ -15,8 +15,8 @@ import {
 } from '@cantoo/pdf-lib'
 import type { Rect, Rotation } from '../edit/geometry'
 import { readable } from '../outside'
-import { formOf, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
-import { assemble, contentOf, type Part } from './assemble'
+import { formOf, hex, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
+import { assemble, contentOf, join, type Part } from './assemble'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
 export interface PageBox {
@@ -40,17 +40,23 @@ export interface Stamp extends Rect {
   field?: { called: string; /** In points. */ size: number; /** #rrggbb */ ink: string }
 }
 
-export interface Job {
-  source: Uint8Array
+/** A file the document is made from. */
+export interface Source {
+  pdf: Uint8Array
   password?: string
-  /** What its pages are, unless they are the source's as they came. */
+}
+
+export interface Job {
+  /** The first one gives everything that isn't on a page. */
+  sources: readonly Source[]
+  /** What the pages are, unless they are the first source's as they came. */
   parts?: readonly Part[]
   pages: readonly PageBox[]
   /** PNG files. */
   pictures: readonly Uint8Array[]
   /** In painting order. */
   stamps: readonly Stamp[]
-  /** Leaves in the files attached to the source (D34). */
+  /** Leaves in the files attached to the first source (D34). */
   keepFiles?: boolean
 }
 
@@ -70,26 +76,91 @@ const MOST_PIXELS = 2 ** 26 // 67 megapixels: an A4 or US Legal page scanned at 
 /** A picture in the PDF is too large to show (D41). */
 export class PictureTooLarge extends Error {}
 
-/** Reads a PDF as it will be shown, with its pages as `parts` says. */
-export async function readPdf(source: Uint8Array, password?: string, parts?: readonly Part[]): Promise<Read> {
-  const pdf = await normalizePdf(source, password)
-  const doc = await loadPdf(pdf)
-  // Refused here, as pdf.js would leave it out without a word, and it would still be in the finished copy.
-  for (const [, object] of doc.context.enumerateIndirectObjects()) {
-    if (!(object instanceof PDFStream) || doc.context.lookup(object.dict.get(name('Subtype'))) !== name('Image')) continue
+/** A source needs a password, or another one. */
+export class SourceLocked extends Error {
+  /** Which one, 0-based. */
+  readonly source: number
+
+  constructor(source: number) {
+    super()
+    this.source = source
+  }
+}
+
+/** Reads a document as it will be shown. */
+export async function readPdf(sources: readonly Source[], parts?: readonly Part[]): Promise<Read> {
+  const { pdf, doc, removed } = await putTogether(sources, parts, true)
+  return { pdf, removes: [...removed], files: attachedTo(doc), redraws: redraws(doc) }
+}
+
+/** The document as it is shown, in the one form that is signed, and read with everything taken out that a finished copy leaves out. */
+async function putTogether(sources: readonly Source[], parts: readonly Part[] | undefined, keepFiles?: boolean) {
+  const removed = new Set<Removed>() // from the whole of each source, also what only a page that was left out had
+  const cleaned = (doc: PDFDocument, keepFiles?: boolean) => {
+    for (const what of clean(doc, keepFiles)) removed.add(what)
+    return doc
+  }
+  const read = async ({ pdf, password }: Source, at: number) => {
+    const whole = await normalizePdf(pdf, password).catch((error: unknown) => {
+      // pdf-lib has no class for them: none was given, or a wrong one.
+      const locked = error instanceof Error && ['NEEDS PASSWORD', 'Password incorrect'].includes(error.message)
+      throw locked ? new SourceLocked(at) : error
+    })
+    const doc = await loadPdf(whole)
+    refuseLarge(doc)
+    return { whole, doc: cleaned(doc, keepFiles && !at) }
+  }
+
+  const [first, ...others] = sources
+  const base = await read(first, 0)
+  if (!parts) return { pdf: base.whole, doc: base.doc, removed }
+  const isFrom = (source: number) => (part: Part) => 'index' in part && (part.from ?? 0) === source
+  let pdf = await assemble(base.whole, others.length ? parts.map((part) => (!('index' in part) || isFrom(0)(part) ? part : EMPTY)) : parts)
+  if (others.length) {
+    const added: Parameters<typeof join>[1][number][] = []
+    for (const [n, source] of others.entries()) {
+      const { whole } = await read(source, n + 1)
+      const doc = cleaned(await loadPdf(await assemble(whole, parts.filter(isFrom(n + 1)), true)))
+      // A name no file can hold its own of, and the same each time, so that what is shown is what is signed (D58).
+      const id = `OpenInk${hex(new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(whole))))}`
+      drawFields(doc, id, (what) => removed.add(what))
+      added.push({ doc, places: parts.flatMap((part, at) => (isFrom(n + 1)(part) ? [at] : [])) })
+    }
+    const doc = await loadPdf(pdf)
+    join(doc, added)
+    pdf = await normalizePdf(await doc.save(SAVE))
+  }
+  return { pdf, doc: cleaned(await loadPdf(pdf), keepFiles), removed }
+}
+
+const EMPTY: Part = { width: 1, height: 1, turn: 0 } // where another source's page will go
+
+// Refused here, as pdf.js would leave it out without a word, and it would still be in the finished copy.
+function refuseLarge({ context }: PDFDocument) {
+  for (const [, object] of context.enumerateIndirectObjects()) {
+    if (!(object instanceof PDFStream) || context.lookup(object.dict.get(name('Subtype'))) !== name('Image')) continue
     const side = (...keys: string[]) =>
       Math.max(...keys.map((key) => {
-        const value = doc.context.lookup(object.dict.get(name(key)))
+        const value = context.lookup(object.dict.get(name(key)))
         return value instanceof PDFNumber ? value.asNumber() : 0
       }))
     if (side('Width', 'W') * side('Height', 'H') > MOST_PIXELS) throw new PictureTooLarge()
   }
-  const removes = [...clean(doc, true)] // of the whole source, also what only a page that was left out had
-  if (!parts) return { pdf, removes, files: attachedTo(doc), redraws: redraws(doc) }
-  const assembled = await assemble(pdf, parts)
-  const shown = await loadPdf(assembled)
-  clean(shown, true)
-  return { pdf: assembled, removes, files: attachedTo(shown), redraws: redraws(shown) }
+}
+
+const ANYWHERE = 1e6 // points
+
+/**
+ * Makes the fields of a document part of its pages, as its form can't go into another document's.
+ * shortcut: what has no picture of itself, or isn't to be trusted to have the right one, is left out and told; draw it once forms are filled here (4e).
+ */
+function drawFields(doc: PDFDocument, id: string, covers: Covers) {
+  const isField = (kind: string) => kind === '/Widget'
+  for (const page of doc.getPages()) {
+    const annotations = page.node.Annots()?.asArray().map((entry) => doc.context.lookup(entry)) ?? []
+    if (!annotations.some((entry) => entry instanceof PDFDict && isField(String(entry.get(name('Subtype')))))) continue
+    stampPage(page, { view: [-ANYWHERE, -ANYWHERE, ANYWHERE, ANYWHERE], userUnit: 1 }, [], [], () => new Map(), covers, isField, id)
+  }
 }
 
 /** What the finished copy leaves out (D16, D21, D34, D58). `covered-files` are kept ones whose pin was where something was placed. */
@@ -104,13 +175,10 @@ type Covers = (what: Removed) => void
 
 const name = PDFName.of
 
-/** Builds the finished PDF from the source, which stays as it is: what was placed becomes part of the pages, or of its form. */
-export async function writePdf({ source, password, parts, pages, pictures, stamps, keepFiles }: Job): Promise<Written> {
-  const whole = await normalizePdf(source, password)
-  const doc = await loadPdf(parts ? await assemble(whole, parts) : whole) // as it was shown
+/** Builds the finished PDF from its sources, which stay as they are: what was placed becomes part of the pages, or of its form. */
+export async function writePdf({ sources, parts, pages, pictures, stamps, keepFiles }: Job): Promise<Written> {
+  const { doc, removed } = await putTogether(sources, parts, keepFiles) // as it was shown
   if (doc.getPageCount() !== pages.length) throw new Error('pdf-lib and pdf.js count different pages')
-  const removed = clean(doc, keepFiles)
-  if (parts) for (const what of clean(await loadPdf(whole), keepFiles)) removed.add(what) // as readPdf says
   const attached = keepFiles ? attachedTo(doc).length : 0
   const images = await Promise.all(pictures.map((png) => doc.embedPng(png)))
   let tags: Tagged | undefined
@@ -145,11 +213,19 @@ function inOrder(stamps: Stamp[]) {
  * so nothing in it can move, swallow or change a stamp.
  * Annotations, which are drawn after the page, go under the stamps they would cover; `covers` is told of one that can't.
  */
-function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImage[], tagged: () => Tagged, covers: Covers) {
+function stampPage(
+  page: PDFPage,
+  box: PageBox,
+  stamps: Stamp[],
+  images: PDFImage[],
+  tagged: () => Tagged,
+  covers: Covers,
+  goesUnder: GoesUnder = coveredBy(stamps.map((stamp) => placeOf(stamp, box))),
+  // Not a name the source could have used: a viewer that finds none in the form's resources may look in the page's.
+  id = `OpenInk${crypto.randomUUID()}`,
+) {
   const { node, doc } = page
   const { context } = doc
-  // Not a name the source could have used: a viewer that finds none in the form's resources may look in the page's.
-  const id = `OpenInk${crypto.randomUUID()}`
   const parents = context.lookup(node.get(name('StructParents')))
   const form = context.register(
     context.flateStream(contentOf(context, node), {
@@ -166,7 +242,7 @@ function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImag
   }
 
   const xObjects = context.obj({ [id]: form })
-  const under = takeUnder(page, stamps.map((stamp) => placeOf(stamp, box)), covers).map(({ ref, cm }, index) => {
+  const under = takeUnder(page, goesUnder, covers).map(({ ref, cm }, index) => {
     xObjects.set(name(`${id}u${index}`), ref)
     return `q ${cm} cm /${id}u${index} Do Q`
   })
@@ -235,11 +311,19 @@ function redraws({ context, catalog }: PDFDocument) {
   return form instanceof PDFDict && context.lookup(form.get(name('NeedAppearances'))) === PDFBool.True
 }
 
+/** Whether an annotation is to be part of the page, by its kind and the whole of what it may draw on. */
+type GoesUnder = (kind: string, extent: Corners) => boolean
+
+/** What would be drawn over what is placed. */
+const coveredBy =
+  (places: Corners[]): GoesUnder =>
+  (_, [x0, y0, x1, y1]) =>
+    places.some((place) => x0 <= place[2] && x1 >= place[0] && y0 <= place[3] && y1 >= place[1])
+
 /**
- * Takes off a page the annotations that would be drawn over what is placed, and says how to draw what they show as part
- * of the page instead. One without a picture of itself is drawn by each reader in its own way, so it is left out.
+ * Takes annotations off a page, and says how to draw what they show as part of the page instead. One without a picture of itself is drawn by each reader in its own way, so it is left out.
  */
-function takeUnder({ node, doc }: PDFPage, places: Corners[], covers: Covers) {
+function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers) {
   const { context, catalog } = doc
   const under: { ref: PDFRef; cm: string }[] = []
   const numbers = (dict: PDFDict, key: string, length: number) => {
@@ -309,8 +393,7 @@ function takeUnder({ node, doc }: PDFPage, places: Corners[], covers: Covers) {
     if (!(annotation instanceof PDFDict)) return []
     const kind = String(annotation.get(name('Subtype')))
     const rect = numbers(annotation, 'Rect', 4)
-    const [x0, y0, x1, y1] = extentOf(annotation, rect)
-    if (!places.some((place) => x0 <= place[2] && x1 >= place[0] && y0 <= place[3] && y1 >= place[1])) return [entry]
+    if (!goesUnder(kind, extentOf(annotation, rect))) return [entry]
 
     taken.add(annotation)
     // A reader draws the fields itself when the form asks for it, and their pictures may say something else.

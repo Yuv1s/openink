@@ -2,10 +2,13 @@ import { useState } from 'react'
 import { useStore } from 'zustand'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { AddPdf, type AddPdfProps } from '@/screens/AddPdf'
 import { toolsOf, type ForPage } from '@/screens/toolsOf'
 
+type PageToolsProps = ForPage & Pick<AddPdfProps, 'documentId' | 'ask' | 'onAsked'> & { className?: string }
+
 /** The tools of the page in view, for the keyboard too. */
-export function PageTools({ className, ...page }: ForPage & { className?: string }) {
+export function PageTools({ className, documentId, ask, onAsked, ...page }: PageToolsProps) {
   const mode = useStore(page.editor.state, (state) => state.mode)
   const [said, setSaid] = useState('')
   if (mode !== 'edit' && mode !== 'arranging') return null
@@ -28,6 +31,7 @@ export function PageTools({ className, ...page }: ForPage & { className?: string
           <Icon className="size-5" strokeWidth={1.5} aria-hidden />
         </Button>
       ))}
+      <AddPdf {...page} documentId={documentId} canEdit={mode === 'edit'} ask={ask} onAsked={onAsked} onDone={setSaid} />
       <p role="status" className="sr-only">
         {said}
       </p>

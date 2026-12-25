@@ -23,7 +23,8 @@ async function source(build: (doc: PDFDocument, page: PDFPage) => void = () => {
   build(doc, doc.addPage([612, 792]))
   return doc.save({ useObjectStreams: false })
 }
-const write = (pdf: Uint8Array, stamps = [stamp], pages = [letter]) => writePdf({ source: pdf, pages, pictures: [png], stamps })
+const write = (pdf: Uint8Array, stamps = [stamp], pages = [letter]) => writePdf({ sources: [{ pdf }], pages, pictures: [png], stamps })
+const readOne = (pdf: Uint8Array) => readPdf([{ pdf }])
 const read = (pdf: Uint8Array) => PDFDocument.load(pdf, { updateMetadata: false })
 
 const decoded = (stream: unknown) => latin1(decodePDFRawStream(stream as PDFRawStream).decode())
@@ -302,7 +303,7 @@ describe('attached files', () => {
   }
 
   it('are named, every one that would be kept, without what makes a name read as another', async () => {
-    const { files } = await readPdf(await source(attach))
+    const { files } = await readOne(await source(attach))
     expect(files.toSorted()).toEqual(['Zahlen \ufffdfdp.exe (also named old.txt)', 'a file without a name', 'a file without a name', 'pinned.csv'])
   })
 
@@ -316,7 +317,7 @@ describe('attached files', () => {
       const held = context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFDict && object.has(name('EF')))
       context.lookup(context.trailerInfo.Root, PDFDict).set(name('AF'), context.obj(held.map(([ref]) => ref)))
     })
-    const { files } = await readPdf(pdf)
+    const { files } = await readOne(pdf)
     expect(files.toSorted()).toEqual([...names.slice(0, 3), `${'😀'.repeat(200)}… (256 characters)`].toSorted())
   })
 
@@ -325,12 +326,12 @@ describe('attached files', () => {
     const without = await write(pdf)
     expect(without.removed.toSorted()).toEqual(['files', 'media', 'portfolio'])
     expect(latin1(without.pdf)).not.toContain('ATTACHED')
-    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    const kept = await writePdf({ sources: [{ pdf }], pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
     expect(kept.removed.toSorted()).toEqual(['media', 'portfolio'])
-    expect((await readPdf(pdf)).removes.toSorted()).toEqual(['media', 'portfolio']) // said before finishing, whatever is chosen
+    expect((await readOne(pdf)).removes.toSorted()).toEqual(['media', 'portfolio']) // said before finishing, whatever is chosen
     expect([...new Set(latin1(kept.pdf).match(/ATTACHED\d/g))].toSorted()).toEqual(['ATTACHED1', 'ATTACHED2', 'ATTACHED3', 'ATTACHED4'])
     expect(latin1(kept.pdf)).not.toContain('/Collection')
-    expect((await readPdf(kept.pdf)).files).toHaveLength(4)
+    expect((await readOne(kept.pdf)).files).toHaveLength(4)
   })
 
   it('are kept without anything that opens one in place of the pages', async () => {
@@ -341,11 +342,11 @@ describe('attached files', () => {
       catalog.set(name('OpenAction'), context.obj(open as never))
       page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], A: context.register(context.obj(open as never)) }] as never))
     })
-    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    const kept = await writePdf({ sources: [{ pdf }], pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
     expect(kept.removed.toSorted()).toEqual(['actions', 'portfolio'])
     expect(latin1(kept.pdf)).not.toContain('GoToE')
-    expect((await readPdf(pdf)).removes.toSorted()).toEqual(['actions', 'portfolio']) // said before finishing, so it has to go without them too
-    const without = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp] })
+    expect((await readOne(pdf)).removes.toSorted()).toEqual(['actions', 'portfolio']) // said before finishing, so it has to go without them too
+    const without = await writePdf({ sources: [{ pdf }], pages: [letter], pictures: [png], stamps: [stamp] })
     expect(without.removed).toContain('actions')
     expect(latin1(without.pdf)).not.toContain('GoToE')
     expect(latin1(kept.pdf)).toContain('ATTACHED1')
@@ -358,15 +359,15 @@ describe('attached files', () => {
       catalog.set(name('Names'), context.obj({ EmbeddedFiles: { Names: [PDFString.of('a'), file] } }))
       page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'FileAttachment', FS: file, Rect: [150, 710, 170, 730] }] as never))
     })
-    const kept = await writePdf({ source: pdf, pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
+    const kept = await writePdf({ sources: [{ pdf }], pages: [letter], pictures: [png], stamps: [stamp], keepFiles: true })
     expect(kept.removed).toEqual([])
-    expect((await readPdf(kept.pdf)).files).toEqual(['a'])
+    expect((await readOne(kept.pdf)).files).toEqual(['a'])
     expect((await read(kept.pdf)).getPage(0).node.Annots()!.size()).toBe(0)
   })
 
   it('say so when one goes because its pin is where something was placed', async () => {
     const over = { ...stamp, x: 480, y: 750 }
-    const { pdf, removed } = await writePdf({ source: await source(attach), pages: [letter], pictures: [png], stamps: [over], keepFiles: true })
+    const { pdf, removed } = await writePdf({ sources: [{ pdf: await source(attach) }], pages: [letter], pictures: [png], stamps: [over], keepFiles: true })
     expect(removed.toSorted()).toEqual(['covered-files', 'media', 'portfolio'])
     expect(latin1(pdf)).not.toContain('ATTACHED4')
   })
@@ -376,7 +377,7 @@ describe('attached files', () => {
       const font = { Type: 'Font', Subtype: 'Type0', ToUnicode: context.register(context.stream('x')) }
       page.node.set(name('Resources'), context.obj({ Font: { EF: font } }))
     })
-    expect((await readPdf(pdf)).files).toEqual([])
+    expect((await readOne(pdf)).files).toEqual([])
   })
 })
 
@@ -473,10 +474,10 @@ describe('reading a PDF', () => {
     return new Uint8Array(Buffer.from(latin1(pdf).replace('(GARBLED)', '<</S /JavaScript /JS (SECRET) ?'), 'latin1'))
   }
   it('refuses one that uses something it cannot read, which would be passed on unchecked', async () => {
-    await expect(readPdf(await garbled(true))).rejects.toThrow('cannot be read')
+    await expect(readOne(await garbled(true))).rejects.toThrow('cannot be read')
   })
   it('leaves out something unreadable that nothing uses', async () => {
-    const { pdf } = await readPdf(await garbled(false))
+    const { pdf } = await readOne(await garbled(false))
     expect(latin1(pdf)).not.toMatch(/SECRET|JavaScript/)
   })
   it('opens one that only limits what may be done with it, without asking', async () => {
@@ -485,7 +486,7 @@ describe('reading a PDF', () => {
     doc.encrypt({ ownerPassword: 'owner', userPassword: '' })
     const locked = await doc.save()
     expect(latin1(locked)).toContain('/Encrypt')
-    expect(latin1((await readPdf(locked)).pdf)).not.toContain('/Encrypt')
+    expect(latin1((await readOne(locked)).pdf)).not.toContain('/Encrypt')
   })
   it('refuses a picture too large to show, which would be missing on screen and there in the copy', async () => {
     const withPicture = (Width: number) =>
@@ -494,21 +495,21 @@ describe('reading a PDF', () => {
         const picture = context.stream('', { Type: 'XObject', Subtype, Width, Height: context.register(context.obj(8192)) } as never)
         page.node.set(name('Resources'), context.obj({ XObject: { a: context.register(picture) } }))
       })
-    await expect(readPdf(await withPicture(8193))).rejects.toThrow(PictureTooLarge)
-    expect((await readPdf(await withPicture(8192))).removes).toEqual([])
+    await expect(readOne(await withPicture(8193))).rejects.toThrow(PictureTooLarge)
+    expect((await readOne(await withPicture(8192))).removes).toEqual([])
   })
   it('says whether its form has each reader draw the fields', async () => {
     const form = (NeedAppearances: boolean) => source(({ context, catalog }) => catalog.set(name('AcroForm'), context.obj({ Fields: [], NeedAppearances })))
-    expect((await readPdf(await form(true))).redraws).toBe(true)
-    expect((await readPdf(await form(false))).redraws).toBe(false)
+    expect((await readOne(await form(true))).redraws).toBe(true)
+    expect((await readOne(await form(false))).redraws).toBe(false)
   })
   it('says whether it is signed', async () => {
     const signed = await source(({ context, catalog }) => {
       const V = context.register(context.obj({ Type: 'Sig', Contents: PDFHexString.of('00') }))
       catalog.set(name('AcroForm'), context.obj({ Fields: [context.register(context.obj({ FT: 'Sig', V }))] }))
     })
-    expect((await readPdf(signed)).removes).toEqual(['signatures'])
-    expect((await readPdf(await source())).removes).toEqual([])
+    expect((await readOne(signed)).removes).toEqual(['signatures'])
+    expect((await readOne(await source())).removes).toEqual([])
   })
 })
 
@@ -520,11 +521,11 @@ describe('the writer', () => {
     try {
       await import('../src/lib/writer/worker')
       const locked = readFileSync(path.join(repoRoot, 'test', 'fixtures', 'encrypted', 'aes-256.pdf'))
-      await ask({ data: { read: locked } })
-      await ask({ data: { read: locked, password: 'not it' } })
-      await ask({ data: { read: new Uint8Array(9) } })
-      await ask({ data: { read: locked, password: 'openink-user' } })
-      expect(said).toEqual([{ failed: 'password' }, { failed: 'password' }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), removes: [], files: [], redraws: false }])
+      await ask({ data: { read: [{ pdf: locked }] } })
+      await ask({ data: { read: [{ pdf: locked, password: 'not it' }] } })
+      await ask({ data: { read: [{ pdf: new Uint8Array(9) }] } })
+      await ask({ data: { read: [{ pdf: locked, password: 'openink-user' }] } })
+      expect(said).toEqual([{ failed: 'password', source: 0 }, { failed: 'password', source: 0 }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), removes: [], files: [], redraws: false }])
     } finally {
       vi.unstubAllGlobals()
     }
@@ -541,7 +542,7 @@ describe('the finished file', () => {
   })
   it.each(['rc4-128', 'aes-128', 'aes-256'])('has no password when the source had one (%s)', async (kind) => {
     const locked = readFileSync(path.join(repoRoot, 'test/fixtures/encrypted', `${kind}.pdf`))
-    const { pdf } = await writePdf({ source: locked, password: 'openink-user', pages: [letter], pictures: [png], stamps: [stamp] })
+    const { pdf } = await writePdf({ sources: [{ pdf: locked, password: 'openink-user' }], pages: [letter], pictures: [png], stamps: [stamp] })
     expect(latin1(pdf)).not.toContain('/Encrypt')
     expect((await read(pdf)).getPageCount()).toBe(1)
   })
@@ -565,7 +566,7 @@ describe('waiting for something', () => {
     const start = (signal: AbortSignal) => {
       const doc = { getPage } as unknown as PDFDocumentProxy
       const pages = [{ pageId: 'a', sourceId: 's', sourceIndex: 0 }] as never
-      return finish({ doc, source: new Uint8Array(), sourcePages: 1, pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
+      return finish({ doc, sources: [{ id: 's', pdf: new Uint8Array(), pageCount: 1 }], pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
     }
     try {
       const control = new AbortController()

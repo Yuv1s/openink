@@ -1,9 +1,9 @@
-import { PictureTooLarge, readPdf, writePdf } from '../export/write'
+import { PictureTooLarge, readPdf, SourceLocked, writePdf } from '../export/write'
 import { signPdf } from '../sign/pdf'
 import { verifyPdf } from '../sign/verify'
 import type { Answer, Job } from '.'
 
-const answerTo = (job: Job) => ('write' in job ? finish(job) : 'verify' in job ? verifyPdf(job.verify) : readPdf(job.read, job.password, job.parts))
+const answerTo = (job: Job) => ('write' in job ? finish(job) : 'verify' in job ? verifyPdf(job.verify) : readPdf(job.read, job.parts))
 
 const finish = async ({ write, seal }: Extract<Job, { write: unknown }>) => {
   const written = await writePdf(write)
@@ -17,9 +17,10 @@ self.addEventListener('message', async ({ data }: MessageEvent<Job>) => {
     const answer: Answer = await answerTo(data)
     self.postMessage(answer, { transfer: 'pdf' in answer ? [answer.pdf.buffer as ArrayBuffer] : [] })
   } catch (error) {
-    // pdf-lib has no class for them: none was given, or a wrong one.
-    const locked = error instanceof Error && ['NEEDS PASSWORD', 'Password incorrect'].includes(error.message)
-    const failed = locked ? 'password' : error instanceof PictureTooLarge ? 'picture-too-large' : 'unreadable'
-    self.postMessage({ failed } satisfies Answer)
+    const answer: Answer =
+      error instanceof SourceLocked
+        ? { failed: 'password', source: error.source }
+        : { failed: error instanceof PictureTooLarge ? 'picture-too-large' : 'unreadable' }
+    self.postMessage(answer)
   }
 })

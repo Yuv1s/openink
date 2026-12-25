@@ -5,6 +5,7 @@ import {
   PDFName,
   PDFNull,
   PDFNumber,
+  PDFObjectCopier,
   PDFRawStream,
   PDFRef,
   PDFStream,
@@ -17,8 +18,11 @@ import {
 import type { Rotation } from '../edit/geometry'
 import { loadPdf, normalizePdf, sweep, SAVE } from '../sign/pdf'
 
-/** A page of the document as it is put together: one of the source's, turned further, or an empty one, in points. */
-export type Part = { turn: Rotation } & ({ /** 0-based, in the source. */ index: number } | { width: number; height: number })
+/** A page of the document as it is put together: one of a source's, turned further, or an empty one, in points. */
+export type Part = { turn: Rotation } & (
+  | { /** 0-based, in the source. */ index: number; /** Which source, where it isn't the first. */ from?: number }
+  | { width: number; height: number }
+)
 
 const name = PDFName.of
 const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate']
@@ -26,13 +30,13 @@ const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate']
 /**
  * Puts a document together from pages of `pdf`, a normalizePdf result, and gives another. The same pages always give the
  * same bytes, so what is shown is what is signed (D58). Nothing of a page that is left out is still in it (D68): when
- * that can't be made sure of it throws.
+ * that can't be made sure of it throws. With `bare`, what isn't on a page goes too, to put the pages in another document.
  */
-export async function assemble(pdf: Uint8Array, parts: readonly Part[]): Promise<Uint8Array> {
+export async function assemble(pdf: Uint8Array, parts: readonly Part[], bare = false): Promise<Uint8Array> {
   const doc = await loadPdf(pdf)
   const { context, catalog } = doc
   const all = doc.getPages()
-  if (parts.every((part, at) => 'index' in part && part.index === at && !part.turn) && parts.length === all.length) return pdf
+  if (!bare && parts.every((part, at) => 'index' in part && part.index === at && !part.turn) && parts.length === all.length) return pdf
 
   const tree = context.nextRef()
   const turns = new Map(all.map(({ node }) => [node, ownTurn(context.lookup(node.getInheritableAttribute(name('Rotate'))))]))
@@ -63,10 +67,56 @@ export async function assemble(pdf: Uint8Array, parts: readonly Part[]): Promise
   if (parts.length !== all.length || parts.some((part, at) => !('index' in part) || part.index !== at)) catalog.delete(name('PageLabels')) // by position
 
   const gone = all.filter(({ node }) => !kept.has(node))
-  if (gone.length) {
-    cutOut(doc, kept, new Set(gone.map(({ ref }) => ref)))
-  }
+  if (bare || gone.length) cutOut(doc, kept, new Set(gone.map(({ ref }) => ref)))
   return normalizePdf(await doc.save(SAVE))
+}
+
+/**
+ * Puts pages of other documents into `base`, each in the place of an empty one. What they come from is a `bare` result, so
+ * nothing but the pages and their layers comes with them.
+ */
+export function join(base: PDFDocument, added: readonly { doc: PDFDocument; /** 0-based, for each of its pages. */ places: readonly number[] }[]) {
+  const { context, catalog } = base
+  const tree = context.lookup(catalog.get(name('Pages')), PDFDict)
+  const kids = tree.lookup(name('Kids'), PDFArray) // flat, as `assemble` made it
+  for (const { doc, places } of added) {
+    const copier = PDFObjectCopier.for(doc.context, context)
+    doc.getPages().forEach(({ ref }, at) => {
+      const copy = copier.copy(ref)
+      context.lookup(copy, PDFDict).set(name('Parent'), catalog.get(name('Pages'))!)
+      kids.set(places[at], copy)
+    })
+    joinLayers(doc, base, copier)
+  }
+}
+
+/** Has the layers of the pages that were copied shown and hidden as they were. */
+function joinLayers(from: PDFDocument, { context, catalog }: PDFDocument, copier: PDFObjectCopier) {
+  const dictIn = (held: PDFDict, key: string) => {
+    const value = held.context.lookup(held.get(name(key)))
+    return value instanceof PDFDict ? value : undefined
+  }
+  const listIn = (held: PDFDict | undefined, key: string) => {
+    const value = held && held.context.lookup(held.get(name(key)))
+    return value instanceof PDFArray ? value.asArray() : []
+  }
+  const layers = dictIn(from.catalog, 'OCProperties')
+  const listed = listIn(layers, 'OCGs')
+  if (!layers || !listed.length) return
+  const theirs = dictIn(layers, 'D')
+  const ours = dictIn(catalog, 'OCProperties') ?? context.obj({})
+  catalog.set(name('OCProperties'), ours)
+  const shown = dictIn(ours, 'D') ?? context.obj({})
+  ours.set(name('D'), shown)
+  const add = (held: PDFDict, key: string, value: PDFObject) => held.set(name(key), context.obj([...listIn(held, key), value]))
+  const startsOff = (held?: PDFDict) => held !== undefined && isNamed(held.context, held, 'BaseState', 'OFF')
+  for (const layer of listed) {
+    const copy = copier.copy(layer)
+    add(ours, 'OCGs', copy)
+    const isOff = listIn(theirs, 'OFF').includes(layer) || (startsOff(theirs) && !listIn(theirs, 'ON').includes(layer))
+    if (isOff !== startsOff(shown)) add(shown, isOff ? 'OFF' : 'ON', copy)
+  }
+  for (const entry of listIn(theirs, 'AS')) add(shown, 'AS', copier.copy(entry)) // which ones only show on a screen, or in print
 }
 
 const ownTurn = (value: PDFObject | undefined) => {

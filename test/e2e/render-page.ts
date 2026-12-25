@@ -137,7 +137,7 @@ window.harness = {
   async show(timeoutMs) {
     const started = performance.now()
     failure = undefined
-    pdf = await openPdf(bytes)
+    pdf = await openPdf([{ pdf: bytes }])
     view = new PdfView(container, pdf, {
       timeoutMs,
       onError: (error) => (failure = error.reason),
@@ -192,7 +192,7 @@ window.harness = {
   // after 5 s and would draw the thumbnail on the main thread. Says how that ended and how much ink it left.
   async thumbnailFirst() {
     failure = undefined
-    pdf = await openPdf(bytes)
+    pdf = await openPdf([{ pdf: bytes }])
     const getPage = pdf.doc.getPage.bind(pdf.doc)
     pdf.doc.getPage = () => new Promise(() => {}) // the view's pages never come
     view = new PdfView(container, pdf, { onError: (error) => (failure = error.reason) })
@@ -207,7 +207,7 @@ window.harness = {
 
   // The pages the view says aren't all shown, when one far below the window can't be drawn and the strip asks for it.
   async incomplete(brokenPage) {
-    pdf = await openPdf(bytes)
+    pdf = await openPdf([{ pdf: bytes }])
     const getPage = pdf.doc.getPage.bind(pdf.doc)
     pdf.doc.getPage = (number) => (number === brokenPage ? Promise.reject(new Error('broken')) : getPage(number))
     const told: (number | undefined)[] = []
@@ -224,7 +224,7 @@ window.harness = {
 
   // Which page a view says isn't all shown, when pdf.js already drew every page once for something else.
   async incompleteAgain(data) {
-    pdf = await openPdf(new Uint8Array(data))
+    pdf = await openPdf([{ pdf: new Uint8Array(data) }])
     for (let number = 1; number <= pdf.doc.numPages; number++) {
       const page = await pdf.doc.getPage(number)
       await page.render({ canvas: document.createElement('canvas'), viewport: page.getViewport({ scale: 0.1 }) }).promise
@@ -240,7 +240,7 @@ window.harness = {
   async tallThumbnail() {
     const doc = await PDFDocument.create()
     doc.addPage([20, 14_000]).drawRectangle({ x: 0, y: 0, width: 20, height: 14_000, color: rgb(0, 0, 0) })
-    pdf = await openPdf(await doc.save())
+    pdf = await openPdf([{ pdf: await doc.save() }])
     view = new PdfView(container, pdf)
     const canvas = document.createElement('canvas')
     await view.thumbnail(1, canvas, STRIP)
@@ -250,7 +250,7 @@ window.harness = {
   // Asks for a thumbnail of every page as the view starts on its own, and says how many pages were being drawn at
   // the busiest moment. Counts from asking for a page, as the view does, to the end of its drawing.
   async mostDrawnAtOnce() {
-    pdf = await openPdf(bytes)
+    pdf = await openPdf([{ pdf: bytes }])
     const { doc } = pdf
     let now = 0
     let most = 0
@@ -282,14 +282,14 @@ window.harness = {
   },
 
   async firstBox(data) {
-    const opened = await openPdf(new Uint8Array(data))
+    const opened = await openPdf([{ pdf: new Uint8Array(data) }])
     await opened.close()
     return opened.first.view
   },
 
   async openFile(data, password) {
     try {
-      await (await openPdf(new Uint8Array(data), { password })).close()
+      await (await openPdf([{ pdf: new Uint8Array(data), password }])).close()
       return 'opened'
     } catch (error) {
       return error instanceof PdfError ? `PdfError: ${error.reason}` : String(error)
@@ -334,7 +334,7 @@ window.harness = {
   // Opens and closes the PDF, or says why it could not.
   async open(timeoutMs) {
     try {
-      await (await openPdf(bytes, { timeoutMs })).close()
+      await (await openPdf([{ pdf: bytes }], { timeoutMs })).close()
       return 'opened'
     } catch (error) {
       return error instanceof PdfError ? `PdfError: ${error.reason}` : String(error)

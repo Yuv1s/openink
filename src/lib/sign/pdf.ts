@@ -184,6 +184,6 @@ function indexOfOnce(text: string, needle: string): number {
   return at
 }
 
-const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+export const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 const ascii = (text: string) => Uint8Array.from(text, (c) => c.charCodeAt(0))
 const latin1 = (bytes: Uint8Array) => new TextDecoder('latin1').decode(bytes)

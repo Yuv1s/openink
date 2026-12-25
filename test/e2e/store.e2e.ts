@@ -156,7 +156,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
 })
 
-for (const version of [1, 2, 3, 4]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
+for (const version of [1, 2, 3, 4, 5]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
   await open(page)
   await page.evaluate(
     (version) =>
@@ -186,7 +186,7 @@ for (const version of [1, 2, 3, 4]) test(`brings a version ${version} database u
     version,
   )
   expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ pages: [], items: [], revision: 0, undo: [], redo: [], pictures: [] })
-  expect(await page.evaluate(() => window.store.saveEdit('old', 0, { pages: [], items: [], undo: [], redo: [], pictures: [] }))).toBe(1)
+  expect(await page.evaluate(() => window.store.saveEdit('old', 0, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] }))).toBe(1)
   expect(await keep(page, 'a')).toBe('none')
   expect(await kept(page)).toEqual(['a, default'])
   expect(await page.evaluate(() => window.store.getProfile())).toBeUndefined()
@@ -206,7 +206,7 @@ test('a finished copy is kept only for the revision it was made from, and never 
   expect(await isSigned()).toBe(false)
   expect(await keepFor(id, 0)).toBe('none')
   expect(await isSigned()).toBe(true)
-  await page.evaluate((id) => window.store.saveEdit(id, 0, { pages: [], items: [], undo: [], redo: [], pictures: [] }), id)
+  await page.evaluate((id) => window.store.saveEdit(id, 0, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] }), id)
   expect(await isSigned()).toBe(false)
   await page.evaluate((id) => window.store.deleteDocument(id), id)
   expect(await keepFor(id, 1)).toBe('gone')
@@ -332,7 +332,7 @@ test('a change to the saved signatures that is refused halfway changes nothing',
 
 // The editor, in the page as window.editor.
 const PLACE = { pageId: 'p1', x: 10, y: 20, w: 100, h: 40, rotation: 0 as const }
-const edit = (page: Page, id: string) => page.evaluate((id) => void (window.editor = window.openEditor(id, [], async (_, now) => now())), id)
+const edit = (page: Page, id: string) => page.evaluate((id) => void (window.editor = window.openEditor(id, [], async (_, __, now) => now())), id)
 const editing = (page: Page) =>
   page.evaluate(() => {
     const { mode, items, undo, redo, saved, selected, problem, pictures } = window.editor.state.getState()
@@ -443,7 +443,7 @@ test('saves every change with its undo history, across a reload', async ({ page 
   expect((await left())[0]!.pictures).toHaveLength(1)
   await page.evaluate((other) => {
     const pictures = [{ id: 'ink', documentId: other, png: new Blob() }]
-    return window.store.saveEdit(other, 0, { pages: [], items: [], undo: [[]], redo: [], pictures })
+    return window.store.saveEdit(other, 0, { pages: [], items: [], undo: [[]], redo: [], pictures, sources: [] })
   }, other)
   await page.evaluate((id) => window.store.deleteDocument(id), id)
   const [gone, kept] = await left()
@@ -499,7 +499,7 @@ test('a document changed behind its back is read again, not overwritten', async 
   await page.evaluate(
     ([id, place]) => {
       const theirs = { ...place, id: 'theirs', type: 'signature' as const, x: 99, props: { pictureId: 'none', ink: '#000' } }
-      return window.store.saveEdit(id, 0, { pages: [], items: [theirs], undo: [], redo: [], pictures: [] })
+      return window.store.saveEdit(id, 0, { pages: [], items: [theirs], undo: [], redo: [], pictures: [], sources: [] })
     },
     [id, PLACE] as const,
   )
@@ -579,7 +579,7 @@ test('a write that is refused halfway leaves nothing of the change behind', asyn
     const reason = await page.evaluate(([id, place]) => {
       const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink', ink: '#000' } }]
       const pictures = [{ id: 'ink', documentId: id, png: new Blob(['png']) }]
-      return window.reasonOf(() => window.store.saveEdit(id, 0, { pages: [], items, undo: [[]], redo: [], pictures }))
+      return window.reasonOf(() => window.store.saveEdit(id, 0, { pages: [], items, undo: [[]], redo: [], pictures, sources: [] }))
     }, [id, PLACE] as const)
     expect(reason).toBe('no-space')
     expect(await page.evaluate((id) => window.store.getEdit(id), id)).toEqual({ pages: expect.any(Array), revision: 0, items: [], undo: [], redo: [], pictures: [] })
@@ -615,6 +615,50 @@ test('an update does not go ahead while a change cannot be saved, even one left 
   await page.reload()
   await page.waitForFunction(() => 'store' in window)
   expect((await page.evaluate((id) => window.store.getEdit(id), id))!.items.map(({ x }) => x)).toEqual([20])
+})
+
+test('keeps an added file for as long as a page, undo or redo has it, and the first one always', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'base.pdf')
+  const other = await add(page, 'other.pdf')
+  /** Saves pages from these files, and says which are stored. */
+  const save = (revision: number, now: string[], added: string[], before: string[] = []) =>
+    page.evaluate(
+      async ([id, revision, now, added, before]) => {
+        const pages = (names: string[]) => names.map((name) => ({ pageId: name, sourceId: name, sourceIndex: 0, rotation: 0 as const }))
+        const sources = added.map((name) => ({ id: name, documentId: id, name, pageCount: 1, bytes: new Blob(['%PDF']) }))
+        const undo = before.length ? [{ pages: pages(before).map((before, at) => ({ at, before })), items: [] }] : []
+        await window.store.saveEdit(id, revision, { pages: pages(now), items: [], undo, redo: [], pictures: [], sources })
+        return (await window.store.getSources(id)).map(({ name }) => name).toSorted()
+      },
+      [id, revision, now, added, before] as const,
+    )
+  const [base] = await page.evaluate(async (id) => (await window.store.getSources(id)).map(({ id }) => id), id)
+  expect(await save(0, [base], [])).toEqual(['base.pdf'])
+  expect(await save(1, [base, 'a', 'b'], ['a', 'b', 'unused'])).toEqual(['a', 'b', 'base.pdf'])
+  expect((await page.evaluate((id) => window.store.getDocument(id), id))!.baseId).toBe(base)
+  expect(await save(2, ['a'], [], ['b'])).toEqual(['a', 'b', 'base.pdf']) // undo has the one, and no page the first
+  expect(await save(3, ['a'], [])).toEqual(['a', 'base.pdf'])
+  expect(await save(4, [base], [])).toEqual(['base.pdf'])
+  expect(await page.evaluate(async (id) => (await window.store.getSources(id)).length, other)).toBe(1)
+})
+
+test('an added file that is ready only after its document was left changes nothing', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'left.pdf')
+  await edit(page, id)
+  await ready(page)
+  const added = await page.evaluate(async (id) => {
+    const { editor } = window
+    const file = { id: 'late', documentId: id, name: 'late.pdf', pageCount: 1, bytes: new Blob(['late']) }
+    const change = () => ({ pages: [{ at: 0, after: { pageId: 'late', sourceId: 'late', sourceIndex: 0, rotation: 0 as const } }], items: [] })
+    const closing = editor.close()
+    const during = await editor.arrange(change, file)
+    await closing
+    return [during, await editor.arrange(change, file)]
+  }, id)
+  expect(added).toEqual([false, false])
+  expect(await page.evaluate(async (id) => (await window.store.getSources(id)).map(({ name }) => name), id)).toEqual(['left.pdf'])
 })
 
 test('a deleted document whose pages could not be shown does not hold up an update', async ({ page }) => {
@@ -690,7 +734,7 @@ test('a document still opening as an update begins cannot be changed', async ({ 
   await page.waitForFunction(() => 'store' in window)
   await page.evaluate(
     async ([id, place]) => {
-      const editor = (window.editor = window.openEditor(id, [], async (_, now) => now()))
+      const editor = (window.editor = window.openEditor(id, [], async (_, __, now) => now()))
       let goOn = () => {}
       const busy = new Promise<boolean>((resolve) => (goOn = () => resolve(true)))
       window.store.beforeClosing(() => busy, () => {}) // the update waits for this, long enough for the document to open

@@ -40,7 +40,7 @@ const LEFT_OUT: Record<Removed, string> = {
   files: 'attached files',
   signatures: 'earlier digital signatures (any change breaks them)',
   portfolio: 'the portfolio view that lists its files',
-  notes: 'notes or filled-in fields that would cover what you added',
+  notes: 'notes or filled-in fields that would cover what you added, or that OpenInk cannot draw',
   'covered-files': 'attached files whose icons were where you added something',
 }
 
@@ -223,7 +223,7 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
               someone else fills {unfilled.length === 1 ? 'it' : 'them'} in.
             </p>
           )}
-          {locked && <p>This PDF has a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}
+          {locked && <p>This document needs a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}
           {removes.length > 0 && <p>{leavesOut(removes)}</p>}
           <Choice label="Seal with a digital signature" checked={seal} onChecked={setSeal}>
             Many PDF apps can then tell if the file was changed after you signed it.
