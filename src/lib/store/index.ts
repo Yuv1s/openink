@@ -103,7 +103,7 @@ export interface PictureRecord {
 }
 
 /** What can be undone and redone in a document, the latest last. */
-interface HistoryRecord {
+export interface HistoryRecord {
   documentId: string
   undo: Step[]
   redo: Step[]
@@ -172,11 +172,26 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-const VERSION = 6
+export const VERSION = 6
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
 let opening: Promise<IDBPDatabase<Schema>> | undefined
+
+/** All that OpenInk keeps on this device. */
+export interface Everything {
+  sources: SourceRecord[]
+  documents: DocumentRecord[]
+  history: HistoryRecord[]
+  pictures: PictureRecord[]
+  signatures: SignatureRecord[]
+  profile?: Profile
+  certificate?: CertificateRecord
+}
+
+// Tells the other tabs that all of it was replaced or deleted. One that never opened the storage, as while a PDF is checked, hears of it only here.
+const replaced = new BroadcastChannel('openink-replaced')
+replaced.addEventListener('message', startOver)
 
 // From here on every call fails with 'outdated', until the page loads again.
 function retire() {
@@ -184,9 +199,16 @@ function retire() {
   opening.catch(() => {})
 }
 
-let deleted = false
-/** Whether another tab has deleted everything. There is nothing left to save then, and this page is about to load again. */
-export const isDeleted = () => deleted
+let gone = false
+/** Whether another tab has deleted or replaced everything. There is nothing left to save then, and this page is about to load again. */
+export const isGone = () => gone
+
+// So nothing of what was there may stay on the screen or in memory.
+function startOver() {
+  gone = true
+  retire()
+  location.reload()
+}
 
 function database(): Promise<IDBPDatabase<Schema>> {
   opening ??= openDB<Schema>(NAME, VERSION, {
@@ -211,9 +233,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
     blocking(_current, wanted, event) {
       ;(event.target as IDBDatabase).close()
       retire()
-      if (wanted !== null) return
-      deleted = true // so nothing of it may stay on the screen or in memory
-      location.reload()
+      if (wanted === null) startOver()
     },
     // The browser closed it (storage cleared, or the disk went away): open again next time.
     terminated() {
@@ -459,12 +479,58 @@ export async function addCertificate(made: CertificateRecord, signal?: AbortSign
   return known ?? made
 }
 
-/** Puts a certificate in place of the one with the fingerprint `was`, or of none. Refused when another tab has changed it. */
-export async function replaceCertificate(made: CertificateRecord, was: string | undefined): Promise<void> {
+// The same certificate can be kept anew, under another passphrase. Its key is encrypted with a new nonce each time.
+const keptAs = (certificate?: CertificateRecord) => certificate && `${certificate.fingerprint} ${certificate.encryptedKey.nonce}`
+
+/** Puts a certificate in place of `was`, or of none. Refused when another tab has changed it. */
+export async function replaceCertificate(made: CertificateRecord, was: CertificateRecord | undefined): Promise<void> {
   const tx = (await database()).transaction('certificate', 'readwrite')
   const known = await tx.store.get('me')
-  if (known?.fingerprint !== was) throw new StoreError('changed')
+  if (keptAs(known) !== keptAs(was)) throw new StoreError('changed')
   await commit(tx, [() => tx.store.put(made, 'me')])
+}
+
+const STORES = ['sources', 'documents', 'history', 'pictures', 'signatures', 'profile', 'certificate'] as const
+
+/** Everything, all from the same moment. */
+export async function readEverything(): Promise<Everything> {
+  const tx = (await database()).transaction(STORES)
+  const [sources, documents, history, pictures, signatures, profile, certificate] = await Promise.all([
+    tx.objectStore('sources').getAll(),
+    tx.objectStore('documents').getAll(),
+    tx.objectStore('history').getAll(),
+    tx.objectStore('pictures').getAll(),
+    tx.objectStore('signatures').getAll(),
+    tx.objectStore('profile').get('me'),
+    tx.objectStore('certificate').get('me'),
+  ])
+  return { sources, documents, history, pictures, signatures, profile, certificate }
+}
+
+/**
+ * Puts all of this in place of all there is, or changes nothing. Every other tab loads again by itself, and this one has
+ * to. What there is makes room for it, so whether it fits is for the write to say.
+ */
+export async function replaceEverything({ profile, certificate, ...all }: Everything): Promise<void> {
+  const tx = (await database()).transaction(STORES, 'readwrite')
+  const nextRevision = new Map((await tx.objectStore('documents').getAll()).map(({ id, revision }) => [id, revision + 1]))
+  // Another tab may be about to save a change to a document that is replaced. At a revision past its own, it can't.
+  const documents = all.documents.map((document) => {
+    const { revision, signed } = document
+    const later = Math.max(0, (nextRevision.get(document.id) ?? 0) - revision)
+    return { ...document, revision: revision + later, ...(signed && { signed: { ...signed, revision: signed.revision + later } }) }
+  })
+  await commit(tx, [
+    ...STORES.map((name) => () => tx.objectStore(name).clear()),
+    ...all.sources.map((record) => () => tx.objectStore('sources').put(record)),
+    ...documents.map((record) => () => tx.objectStore('documents').put(record)),
+    ...all.history.map((record) => () => tx.objectStore('history').put(record)),
+    ...all.pictures.map((record) => () => tx.objectStore('pictures').put(record)),
+    ...all.signatures.map((record) => () => tx.objectStore('signatures').put(record)),
+    ...(profile ? [() => tx.objectStore('profile').put(profile, 'me')] : []),
+    ...(certificate ? [() => tx.objectStore('certificate').put(certificate, 'me')] : []),
+  ])
+  replaced.postMessage('')
 }
 
 /**
@@ -481,6 +547,7 @@ export async function deleteEverything(): Promise<void> {
     opening = undefined
     throw new StoreError('unavailable', { cause })
   }
+  replaced.postMessage('')
 }
 
 /**

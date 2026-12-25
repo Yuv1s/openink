@@ -1,85 +1,76 @@
-import { useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
-import { importCertificate, problemWith, renewCertificate, whyNotCertificate } from '@/certificate'
+import { useState } from 'react'
+import { restoreCertificate, whyNotBackup } from '@/backup'
+import { importCertificate, problemWith, problemWithNew, renewCertificate, whyNotCertificate } from '@/certificate'
 import { Field } from '@/components/Field'
-import { PickerFooter } from '@/components/SignatureDialog'
-import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { FormDialog, FormShell, type FormDialogProps, type InDialog } from '@/components/FormDialog'
+import { BackupError, backupKind } from '@/lib/backup/file'
 import { CertificateError } from '@/lib/sign/problem'
 import { StoreError, type CertificateRecord } from '@/lib/store'
-import { explain } from '@/opening'
 
-const LEAST = 8 // characters of a passphrase
-
-interface CertificateDialogProps {
-  open: boolean
+interface CertificateDialogProps extends FormDialogProps {
   /** Reading one from a file, or making one here. */
   way: 'import' | 'make'
   /** The one it takes the place of. */
   was?: CertificateRecord
   person: { name: string; email: string }
   onDone: (certificate: CertificateRecord) => void
-  onClose: () => void
-  /** Once it has gone: puts the focus where the person carries on. */
-  onClosed: () => void
 }
 
 /** Brings or makes the certificate that this device signs with. */
 export function CertificateDialog({ open, onClose, onClosed, way, ...form }: CertificateDialogProps) {
-  const busy = useRef(false) // what has begun can't be called off, so it isn't closed as if it were
-  const close = () => busy.current || onClose()
   const Form = way === 'import' ? Import : Make
-  return (
-    <Dialog open={open} onOpenChange={close}>
-      <DialogContent
-        showCloseButton={false}
-        className="max-h-dvh overflow-y-auto"
-        onCloseAutoFocus={(event) => {
-          event.preventDefault()
-          onClosed()
-        }}
-      >
-        <Form {...form} busy={busy} onCancel={close} />
-      </DialogContent>
-    </Dialog>
-  )
+  return <FormDialog {...{ open, onClose, onClosed }}>{(inside) => <Form {...form} {...inside} />}</FormDialog>
 }
 
-interface FormProps extends Pick<CertificateDialogProps, 'was' | 'person' | 'onDone'> {
-  busy: { current: boolean }
-  onCancel: () => void
-}
+type FormProps = Pick<CertificateDialogProps, 'was' | 'person' | 'onDone'> & InDialog
+
+const whyNot = (error: unknown) =>
+  error instanceof StoreError && error.reason === 'changed' ? 'Your certificate changed in another tab. Close this and look at it again.' : undefined
 
 const REPLACES = "It takes the place of the one you have now, which can't be brought back. PDFs you already signed don't change."
 
 function Import({ was, onDone, busy, onCancel }: FormProps) {
+  const [isBackup, setIsBackup] = useState(false) // of OpenInk's own, which has only the one passphrase
   const [wrong, setWrong] = useState<{ file?: string; password?: string; passphrase?: string }>({})
   const clear = () => setWrong({})
   const run = async (data: FormData) => {
-    const [file, password, passphrase] = [data.get('file') as File, data.get('password') as string, data.get('passphrase') as string]
+    const [file, password, passphrase] = [data.get('file') as File, data.get('password') as string, data.get('passphrase') as string | null]
     const problems = {
       ...(!file.size && { file: file.name ? 'This file is empty.' : 'Choose a file.' }),
-      ...([...passphrase].length < LEAST && { passphrase: `Use at least ${LEAST} characters.` }),
+      ...(passphrase !== null && problemWithNew(passphrase)),
     }
     setWrong(problems)
     if (Object.keys(problems).length) return
     try {
-      return await importCertificate(file, password, passphrase, was?.fingerprint)
+      return await (passphrase === null ? restoreCertificate(file, password, was) : importCertificate(file, password, passphrase, was))
     } catch (error) {
+      if (error instanceof BackupError) return setWrong({ [error.reason === 'wrong-passphrase' ? 'password' : 'file']: whyNotBackup(error) }) as undefined
       if (!(error instanceof CertificateError)) throw error
       setWrong({ [error.reason === 'wrong-password' ? 'password' : 'file']: whyNotCertificate(error) })
     }
   }
+  const chosen = async (file?: File) => {
+    clear()
+    try {
+      const kind = file && (await backupKind(file))
+      setIsBackup(kind === 'certificate')
+      if (kind === 'everything') setWrong({ file: 'This is a backup of everything. Restore it under Data, further down.' })
+    } catch (error) {
+      setIsBackup(false)
+      if (error instanceof BackupError) setWrong({ file: whyNotBackup(error) })
+    }
+  }
   return (
-    <Shell
+    <FormShell
       {...{ busy, onCancel, onDone, run }}
+      why={whyNot}
       title="Import a certificate"
-      about={`Use a certificate that someone issued to you, from a .p12 or .pfx file. OpenInk reads it on this device.${was ? ` ${REPLACES}` : ''}`}
+      about={`Use a certificate that someone issued to you, from a .p12 or .pfx file, or a backup of your certificate from OpenInk. OpenInk reads it on this device. Acrobat shows a verified name only if the certificate chains to an authority that Acrobat trusts.${was ? ` ${REPLACES}` : ''}`}
       submit={['Import', 'Importing…']}
     >
-      <Field label="Certificate file" name="file" type="file" className="py-[7px] file:mr-3 pointer-coarse:py-[9px]" accept=".p12,.pfx,application/x-pkcs12" problem={wrong.file} onValue={clear} />
-      <Field label="Password of the file" name="password" type="password" autoComplete="off" problem={wrong.password} onValue={clear} />
-      <Field
+      <Field label="Certificate file" name="file" type="file" className="py-[7px] file:mr-3 pointer-coarse:py-[9px]" accept=".p12,.pfx,.openink,application/x-pkcs12" problem={wrong.file} onInput={(event) => void chosen(event.currentTarget.files?.[0])} onValue={() => {}} />
+      <Field label={isBackup ? 'Passphrase of the backup' : 'Password of the file'} name="password" type="password" autoComplete="off" problem={wrong.password} onValue={clear} />
+      {!isBackup && (<Field
         label="New passphrase"
         name="passphrase"
         type="password"
@@ -87,8 +78,8 @@ function Import({ was, onDone, busy, onCancel }: FormProps) {
         hint="It protects the certificate on this device. OpenInk asks for it when you finish a document, once each time you open the app."
         problem={wrong.passphrase}
         onValue={clear}
-      />
-    </Shell>
+      />)}
+    </FormShell>
   )
 }
 
@@ -99,73 +90,18 @@ function Make({ was, person, onDone, busy, onCancel }: FormProps) {
     const [name, email] = ['name', 'email'].map((field) => (data.get(field) as string).trim())
     const problems = problemWith({ name, email })
     setWrong(problems)
-    if (!Object.keys(problems).length) return renewCertificate({ name, email }, was?.fingerprint)
+    if (!Object.keys(problems).length) return renewCertificate({ name, email }, was)
   }
   return (
-    <Shell
+    <FormShell
       {...{ busy, onCancel, onDone, run }}
+      why={whyNot}
       title={was ? 'Make a new certificate' : 'Make a certificate'}
       about={`People who open your signed PDFs can see this name and email.${was ? ` ${REPLACES}` : ''}`}
       submit={['Make certificate', 'Making it…']}
     >
       <Field label="Full name" name="name" autoComplete="name" defaultValue={person.name} problem={wrong.name} onValue={clear} />
       <Field label="Email" name="email" type="email" autoComplete="email" defaultValue={person.email} problem={wrong.email} onValue={clear} />
-    </Shell>
-  )
-}
-
-interface ShellProps extends Pick<FormProps, 'busy' | 'onCancel' | 'onDone'> {
-  title: string
-  about: string
-  submit: [says: string, meanwhile: string]
-  /** Gives nothing when something in a field is wrong, and has said so there. */
-  run: (data: FormData) => Promise<CertificateRecord | undefined>
-  children: ReactNode
-}
-
-function Shell({ title, about, submit, run, busy, onCancel, onDone, children }: ShellProps) {
-  const [working, setWorking] = useState(false)
-  const [failure, setFailure] = useState('')
-  const submitted = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    if (busy.current) return
-    const form = event.currentTarget
-    const data = new FormData(form) // read before the fields are off, when it would be empty
-    const set = (now: boolean) => flushSync(() => setWorking((busy.current = now)))
-    set(true)
-    setFailure('')
-    let made: CertificateRecord | undefined
-    try {
-      made = await run(data)
-    } catch (error) {
-      setFailure(error instanceof StoreError && error.reason === 'changed' ? 'Your certificate changed in another tab. Close this and look at it again.' : explain(error))
-    }
-    set(false)
-    if (made) onDone(made)
-    else form.querySelector<HTMLElement>('[aria-invalid]')?.focus()
-  }
-  return (
-    <form onSubmit={(event) => void submitted(event)} noValidate className="grid gap-5">
-      <DialogHeader>
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription className="text-pretty">{about}</DialogDescription>
-      </DialogHeader>
-      <fieldset disabled={working} className="grid min-w-0 gap-4">
-        {children}
-      </fieldset>
-      {failure && (
-        <p role="alert" className="text-pretty text-destructive">
-          {failure}
-        </p>
-      )}
-      <PickerFooter>
-        <Button type="button" variant="outline" aria-disabled={working} onClick={onCancel}>
-          Cancel
-        </Button>
-        <Button type="submit" aria-disabled={working}>
-          {submit[working ? 1 : 0]}
-        </Button>
-      </PickerFooter>
-    </form>
+    </FormShell>
   )
 }

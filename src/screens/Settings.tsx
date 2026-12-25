@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft, FileKey, Plus, Trash2 } from 'lucide-react'
+import { ArchiveRestore, ArrowLeft, Download, FileKey, Plus, Trash2 } from 'lucide-react'
 import { day, hasEnded } from '@/certificate'
+import { MOD } from '@/commands'
+import { BackUpDialog, RestoreDialog } from '@/components/BackupDialog'
 import { CertificateDialog } from '@/components/CertificateDialog'
 import { Choice, Field, Tick } from '@/components/Field'
 import { SignatureList } from '@/components/SavedSignatures'
@@ -33,6 +35,7 @@ import {
   type SignatureRecord,
 } from '@/lib/store'
 import { explain } from '@/opening'
+import { setNew } from '@/welcome'
 
 const SOURCE = 'https://github.com/Yuv1s/openink'
 
@@ -54,7 +57,7 @@ async function readAll() {
 type Kept = Awaited<ReturnType<typeof readAll>>
 
 /** S6: who the person is, what they sign with, how things start, and what is kept on this device. */
-export function Settings({ about }: { about: boolean }) {
+export function Settings({ at }: { /** The section to start at. */ at?: string }) {
   const [kept, setKept] = useState<Kept>()
   const [error, setError] = useState<string>()
   const read = useCallback(
@@ -75,11 +78,11 @@ export function Settings({ about }: { about: boolean }) {
   }, [])
   const ready = !!kept || !!error
   useEffect(() => {
-    if (!about || !ready) return
-    const heading = document.getElementById('about')!
+    const heading = at && ready && document.getElementById(at)
+    if (!heading) return
     heading.scrollIntoView()
     heading.focus({ preventScroll: true })
-  }, [about, ready])
+  }, [at, ready])
 
   const change = (changed: Partial<Kept>) => setKept((now) => now && { ...now, ...changed })
   const profile = kept?.profile
@@ -149,7 +152,7 @@ function Section({ id, title, said, children }: SectionProps) {
           {title}
         </h2>
         <p role="status" className="text-muted-foreground">
-          {said?.saved && 'Saved'}
+          {said?.saved && (said.saved === true ? 'Saved' : said.saved)}
         </p>
       </div>
       <div className="grid min-w-0 gap-5 rounded-lg bg-card p-5 ring-1 ring-foreground/8 max-sm:p-4">
@@ -165,7 +168,8 @@ function Section({ id, title, said, children }: SectionProps) {
 }
 
 interface Said {
-  saved?: boolean
+  /** Or other words for it. */
+  saved?: boolean | string
   problem?: string
 }
 
@@ -299,8 +303,9 @@ interface CertificateProps {
 function Certificate({ certificate, profile, onChanged }: CertificateProps) {
   const [open, setOpen] = useState(false)
   const [way, setWay] = useState<'import' | 'make'>('import')
+  const [backingUp, setBackingUp] = useState(false)
   const [said, setSaid] = useState<Said>({})
-  const buttons = { import: useRef<HTMLButtonElement>(null), make: useRef<HTMLButtonElement>(null) }
+  const buttons = { import: useRef<HTMLButtonElement>(null), make: useRef<HTMLButtonElement>(null), backUp: useRef<HTMLButtonElement>(null) }
   const start = (way: 'import' | 'make') => {
     setSaid({})
     setWay(way)
@@ -360,6 +365,19 @@ function Certificate({ certificate, profile, onChanged }: CertificateProps) {
           <Plus className="size-5" strokeWidth={1.5} aria-hidden />
           {certificate ? 'Make a new one' : 'Make one now'}
         </Button>
+        {certificate && (
+          <Button
+            ref={buttons.backUp}
+            variant="outline"
+            onClick={() => {
+              setSaid({})
+              setBackingUp(true)
+            }}
+          >
+            <Download className="size-5" strokeWidth={1.5} aria-hidden />
+            Back up my certificate
+          </Button>
+        )}
       </div>
       <CertificateDialog
         {...{ open, way }}
@@ -372,6 +390,16 @@ function Certificate({ certificate, profile, onChanged }: CertificateProps) {
         }}
         onClose={close}
         onClosed={() => buttons[way].current?.focus()}
+      />
+      <BackUpDialog
+        open={backingUp}
+        certificate={certificate}
+        onDone={() => {
+          setBackingUp(false)
+          setSaid({ saved: 'Backup made' })
+        }}
+        onClose={() => setBackingUp(false)}
+        onClosed={() => buttons.backUp.current?.focus()}
       />
     </Section>
   )
@@ -408,16 +436,27 @@ function Defaults({ profile, keep }: { profile: Profile; keep: Keep }) {
 
 function Data({ documents, used, certificate }: Kept) {
   const [said, setSaid] = useState<Said>({})
+  const [open, setOpen] = useState<'backUp' | 'restore'>()
+  const buttons = { backUp: useRef<HTMLButtonElement>(null), restore: useRef<HTMLButtonElement>(null) }
+  const start = (which: 'backUp' | 'restore') => {
+    setSaid({})
+    setOpen(which)
+  }
+  const close = () => setOpen(undefined)
+  // What this page still holds in memory goes too.
+  const startOver = () => {
+    window.location.hash = '#/'
+    window.location.reload()
+  }
   const clear = async () => {
     setSaid({})
     try {
       await deleteEverything()
+      setNew(true)
     } catch (error) {
       return setSaid({ problem: explain(error) })
     }
-    // What this page still holds in memory goes too.
-    window.location.hash = '#/'
-    window.location.reload()
+    startOver()
   }
   return (
     <Section id="data" title="Data" said={said}>
@@ -425,6 +464,27 @@ function Data({ documents, used, certificate }: Kept) {
         {documents === 0 ? 'No documents are' : documents === 1 ? '1 document is' : `${documents} documents are`} kept on this device.
         {used !== undefined && ` OpenInk takes up about ${megabytes(used)}, the app itself included.`}
       </p>
+      <p className="text-pretty text-muted-foreground">A backup is one file with all of it, which only your passphrase opens. Use it to move to another device, or in case you lose this one.</p>
+      <div className="flex flex-wrap gap-2">
+        <Button ref={buttons.backUp} variant="outline" onClick={() => start('backUp')}>
+          <Download className="size-5" strokeWidth={1.5} aria-hidden />
+          Back up everything
+        </Button>
+        <Button ref={buttons.restore} variant="outline" onClick={() => start('restore')}>
+          <ArchiveRestore className="size-5" strokeWidth={1.5} aria-hidden />
+          Restore a backup
+        </Button>
+      </div>
+      <BackUpDialog
+        open={open === 'backUp'}
+        onDone={() => {
+          close()
+          setSaid({ saved: 'Backup made' })
+        }}
+        onClose={close}
+        onClosed={() => buttons.backUp.current?.focus()}
+      />
+      <RestoreDialog open={open === 'restore'} documents={documents} onDone={startOver} onClose={close} onClosed={() => buttons.restore.current?.focus()} />
       <AlertDialog>
         <AlertDialogTrigger asChild>
           <Button variant="outline" className="justify-self-start">
@@ -437,7 +497,7 @@ function Data({ documents, used, certificate }: Kept) {
             <AlertDialogTitle>Delete everything on this device?</AlertDialogTitle>
             <AlertDialogDescription>
               This deletes your documents and their signed copies, your signatures and initials, your profile and settings
-              {certificate ? ', and your certificate' : ''}. Download any signed copies you need first. You can't undo this.
+              {certificate ? ', and your certificate' : ''}. Make a backup first if you may want them again. You can't undo this.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -462,6 +522,7 @@ function About() {
           them to.
         </p>
         <p>Anyone who can use this browser profile can open what's kept here and sign with a certificate OpenInk made. Use it only on a device you trust.</p>
+        <p className="pointer-coarse:hidden">Press {MOD}K on any screen to find a tool by its name.</p>
         <p>OpenInk keeps working offline after your first visit, and most browsers can install it as an app.</p>
         <p>
           You can also run your own copy. Build it from the source code and put the finished folder on any web server that uses HTTPS.

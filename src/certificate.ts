@@ -1,3 +1,5 @@
+import type { PortableCertificate } from './lib/backup/contents'
+import { keyFrom } from './lib/backup/file'
 import type { CertificateError } from './lib/sign/problem'
 import { addCertificate, getCertificate, replaceCertificate, type BroughtCertificate, type CertificateRecord, type OwnCertificate } from './lib/store'
 
@@ -10,6 +12,13 @@ export function problemWith({ name, email }: { name: string; email: string }): {
     ...(!length ? { name: 'Enter your name.' } : length > 64 ? { name: 'Use 64 characters or fewer.' } : {}),
     ...(/^[!-?A-~]+@[!-?A-~]+$/.test(email) ? {} : { email: 'Enter an email like name@example.com.' }),
   }
+}
+
+/** What is wrong with a passphrase that was just chosen. */
+export function problemWithNew(passphrase: string, again = passphrase): { passphrase?: string; again?: string } {
+  // As it is used: an accent can be typed as a character of its own.
+  if ([...passphrase.normalize('NFC')].length < 8) return { passphrase: 'Use at least 8 characters.' }
+  return passphrase.normalize('NFC') === again.normalize('NFC') ? {} : { again: "These don't match." }
 }
 
 interface Person {
@@ -29,15 +38,42 @@ async function make({ name, email }: Person): Promise<OwnCertificate> {
   const { createSelfSignedCertificate } = await import('./lib/sign/certificate')
   const { certificate, keyPair } = await createSelfSignedCertificate({ name, email, keyType: 'rsa-3072' })
   const pkcs8 = await subtle.exportKey('pkcs8', keyPair.privateKey)
-  const { algorithm } = keyPair.privateKey
   try {
-    const signingKey = await subtle.importKey('pkcs8', pkcs8, algorithm as RsaHashedKeyAlgorithm, false, ['sign'])
-    const deviceKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
-    const nonce = crypto.getRandomValues(new Uint8Array(12))
-    const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce }, deviceKey, pkcs8)
-    return { kind: 'self', name, email, certificate, signingKey, deviceKey, encryptedKey: { nonce, ciphertext }, fingerprint: await fingerprintOf(certificate) }
+    return { kind: 'self', name, email, certificate, ...(await keysOf(pkcs8, keyPair.privateKey.algorithm as RsaHashedKeyAlgorithm)), fingerprint: await fingerprintOf(certificate) }
   } finally {
     new Uint8Array(pkcs8).fill(0)
+  }
+}
+
+async function keysOf(pkcs8: BufferSource, algorithm: RsaHashedImportParams | EcKeyImportParams) {
+  const signingKey = await subtle.importKey('pkcs8', pkcs8, algorithm, false, ['sign'])
+  const deviceKey = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  const nonce = crypto.getRandomValues(new Uint8Array(12))
+  const ciphertext = await subtle.encrypt({ name: 'AES-GCM', iv: nonce }, deviceKey, pkcs8)
+  return { signingKey, deviceKey, encryptedKey: { nonce, ciphertext } }
+}
+
+/** The certificate as it goes into a backup (D36). The key of one that OpenInk made is in the open there, to be wiped once it's packed. */
+export async function toPortable(record: CertificateRecord): Promise<PortableCertificate> {
+  const certificate = Uint8Array.from(record.certificate)
+  if (record.kind === 'imported') return { kind: 'imported', certificate, issuers: record.issuers.map((der) => Uint8Array.from(der)), encryptedKey: record.encryptedKey }
+  const { nonce, ciphertext } = record.encryptedKey
+  const pkcs8 = await subtle.decrypt({ name: 'AES-GCM', iv: Uint8Array.from(nonce) }, record.deviceKey, ciphertext)
+  return { kind: 'self', certificate, pkcs8: new Uint8Array(pkcs8) }
+}
+
+/** And back, with keys of this device's own. What it says is read from the certificate itself. Throws CertificateError. */
+export async function fromPortable(portable: PortableCertificate): Promise<CertificateRecord> {
+  const { readKept } = await import('./lib/sign/import')
+  const { certificate } = portable
+  const fingerprint = await fingerprintOf(certificate)
+  if (portable.kind === 'imported') return { ...portable, ...(await readKept(certificate)), fingerprint }
+  const { pkcs8 } = portable
+  try {
+    const { algorithm, name, email } = await readKept(certificate, pkcs8)
+    return { kind: 'self', name, email, certificate, ...(await keysOf(pkcs8, algorithm)), fingerprint }
+  } finally {
+    pkcs8.fill(0)
   }
 }
 
@@ -47,8 +83,8 @@ export async function ownCertificate(person: Person, signal: AbortSignal): Promi
   return (await getCertificate()) ?? addCertificate(await make(person), signal)
 }
 
-/** Makes a new certificate in place of the one with the fingerprint `was`, which is then gone. */
-export async function renewCertificate(person: Person, was: string | undefined): Promise<OwnCertificate> {
+/** Makes a new certificate in place of `was`, which is then gone. */
+export async function renewCertificate(person: Person, was: CertificateRecord | undefined): Promise<OwnCertificate> {
   const made = await make(person)
   await replaceCertificate(made, was)
   return made
@@ -57,19 +93,12 @@ export async function renewCertificate(person: Person, was: string | undefined):
 /** The keys of certificates that were brought, by fingerprint, once their passphrase was given. Gone with this page (D6). */
 const unlocked = new Map<string, CryptoKey>()
 
-/** A key from a passphrase, as D6 has it for imported keys and backups. */
-async function keyFrom(passphrase: string, salt: Uint8Array<ArrayBuffer>) {
-  // The same letter can be typed as one character or as two.
-  const typed = await subtle.importKey('raw', new TextEncoder().encode(passphrase.normalize('NFC')), 'PBKDF2', false, ['deriveKey'])
-  return subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600_000 }, typed, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
-}
-
 /**
- * Takes the certificate in a .p12 or .pfx file in place of the one with the fingerprint `was`, or of none. Its key is
+ * Takes the certificate in a .p12 or .pfx file in place of `was`, or of none. Its key is
  * kept under the passphrase, which is then asked for once in every page that signs. Throws CertificateError for a file
  * that can't be used.
  */
-export async function importCertificate(file: Blob, password: string, passphrase: string, was: string | undefined): Promise<BroughtCertificate> {
+export async function importCertificate(file: Blob, password: string, passphrase: string, was: CertificateRecord | undefined): Promise<BroughtCertificate> {
   const { MAX_BYTES, readCertificateFile } = await import('./lib/sign/import')
   // One that is too large isn't read whole only to be refused.
   const { pkcs8, chain, validTo, ...said } = await readCertificateFile(new Uint8Array(await file.slice(0, MAX_BYTES + 1).arrayBuffer()), password)
@@ -91,8 +120,11 @@ export async function importCertificate(file: Blob, password: string, passphrase
 /** The key to sign with, or undefined while it needs its passphrase. */
 export const signingKeyOf = (certificate: CertificateRecord) => (certificate.kind === 'self' ? certificate.signingKey : unlocked.get(certificate.fingerprint))
 
-/** Opens the key of a certificate that was brought, until this page goes. False when it isn't the right passphrase. */
-export async function unlock({ fingerprint, algorithm, encryptedKey: { salt, nonce, ciphertext } }: BroughtCertificate, passphrase: string): Promise<boolean> {
+/**
+ * Opens the key of a certificate that was brought, until this page goes. False when it isn't the right passphrase. Throws
+ * CertificateError when it is another certificate's key, which a restored backup can hold: only the passphrase could tell.
+ */
+export async function unlock({ fingerprint, certificate, encryptedKey: { salt, nonce, ciphertext } }: BroughtCertificate, passphrase: string): Promise<boolean> {
   const key = await keyFrom(passphrase, salt)
   const pkcs8 = await subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, ciphertext).catch((error: unknown) => {
     if (error instanceof DOMException && error.name === 'OperationError') return undefined
@@ -100,6 +132,8 @@ export async function unlock({ fingerprint, algorithm, encryptedKey: { salt, non
   })
   if (!pkcs8) return false
   try {
+    const { readKept } = await import('./lib/sign/import')
+    const { algorithm } = await readKept(Uint8Array.from(certificate), new Uint8Array(pkcs8))
     unlocked.set(fingerprint, await subtle.importKey('pkcs8', pkcs8, algorithm, false, ['sign']))
     return true
   } finally {

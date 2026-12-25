@@ -777,3 +777,30 @@ test('a tab let in to a document after an update began cannot change it', async 
   })
   expect(closed).toBe(true)
 })
+
+test("a restored document can't be written over by a tab that still has the old one", async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'lease.pdf')
+  const [now, reason] = await page.evaluate(async (id) => {
+    const { store } = window
+    const save = (revision: number) => store.saveEdit(id, revision, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] })
+    const backup = await store.readEverything()
+    await save(await save(0))
+    await store.replaceEverything(backup)
+    return [(await store.getDocument(id))!.revision, await window.reasonOf(() => save(2))] as const
+  }, id)
+  expect(now).toBe(3)
+  expect(reason).toBe('changed')
+})
+
+test('a certificate that another tab has kept under a new passphrase is not replaced unseen', async ({ page }) => {
+  await open(page)
+  const reasons = await page.evaluate(async () => {
+    const { store, reasonOf } = window
+    const kept = (nonce: number) => ({ kind: 'imported', fingerprint: 'the same', encryptedKey: { nonce: new Uint8Array([nonce]) } }) as unknown as Parameters<typeof store.replaceCertificate>[0]
+    await store.replaceCertificate(kept(1), undefined)
+    await store.replaceCertificate(kept(2), kept(1))
+    return [await reasonOf(() => store.replaceCertificate(kept(3), kept(1))), await reasonOf(() => store.replaceCertificate(kept(3), kept(2)))]
+  })
+  expect(reasons).toEqual(['changed', 'none'])
+})

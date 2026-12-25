@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { Certificate } from 'pkijs'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { readCertificateFile } from '../src/lib/sign/import'
 import { createSessionId, normalizePdf, signPdf } from '../src/lib/sign'
 import { CertificateError } from '../src/lib/sign/problem'
@@ -75,6 +75,12 @@ test("takes the issuer's certificate that is good now, wherever it is in the fil
   expect(Certificate.fromBER(Uint8Array.from(chain[1])).notAfter.value).toEqual(new Date('2099-12-31T23:59:59Z'))
 })
 
+test('takes the certificate that can sign now, when others for the same key last longer', async () => {
+  const { chain, validTo } = await read('renewed')
+  expect(validTo).toEqual(new Date('2099-12-31T23:59:59Z'))
+  expect(chain).toHaveLength(1)
+})
+
 test.each(['long-chain', 'long-alone', 'many-certificates'])('refuses a file with too much in it: %s', async (name) => {
   expect(await reason(read(name))).toBe('not-certificate')
 })
@@ -95,9 +101,12 @@ test('tells a wrong password from a file that is not one', async () => {
 })
 
 test('does not start on more rounds than a real file has', async () => {
-  const started = performance.now()
+  const deriving = vi.spyOn(crypto.subtle, 'deriveKey')
+  const rounds = () => deriving.mock.calls.reduce((sum, [how]) => sum + (how as Pbkdf2Params).iterations, 0)
   expect(await reason(read('many-rounds'))).toBe('not-certificate')
+  expect(rounds()).toBe(0)
   // Its two parts take six million each, which is within the limit only one by one.
   expect(await reason(read('many-rounds-together'))).toBe('not-certificate')
-  expect(performance.now() - started).toBeLessThan(1000)
+  expect(rounds()).toBe(6_000_000) // and not the second part's
+  deriving.mockRestore()
 })

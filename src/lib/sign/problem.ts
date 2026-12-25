@@ -12,6 +12,9 @@ export type CertificateProblem =
   | 'expired'
   | 'not-yet'
 
+/** For a certificate and those who issued it. signPdf has room for 64 KiB. */
+export const MAX_CHAIN_BYTES = 48 * 1024
+
 /** Apart from what reads the file, so that saying why doesn't load it. */
 export class CertificateError extends Error {
   readonly reason: CertificateProblem

@@ -258,7 +258,7 @@ test('says after an import that the browser may clear it, once, and only when it
       Object.defineProperty(navigator.storage, 'persist', { value: () => later().finally(() => (asked = true)), configurable: true })
       Object.defineProperty(navigator.storage, 'persisted', { value: async () => asked && kept, configurable: true })
     }, kept)
-  const notice = page.getByText('This browser may clear this document if your device runs low on space. Keep your own copy of the file.')
+  const notice = page.getByText('This browser may clear this document if your device runs low on space. Make a backup when you\'re done.')
 
   await answer(false)
   await page.goto('/')
@@ -3682,6 +3682,9 @@ test('Delete everything leaves nothing, in this tab or another', async ({ page, 
     }
   })
   await placeDate(other, 600, 500) // a change that isn't saved, so it would ask before it goes
+  const checking = await context.newPage() // never opens the storage, and shows what is in a file
+  await checking.goto('/#/verify')
+  await checking.evaluate(() => ((window as { before?: true }).before = true))
   await expect(other.getByRole('banner')).not.toContainText('Saved')
   other.on('dialog', (dialog) => void dialog.dismiss()) // stays, if it is asked
 
@@ -3698,6 +3701,7 @@ test('Delete everything leaves nothing, in this tab or another', async ({ page, 
   await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Lease' })).toHaveCount(0)
   await expect(pageOne(other)).toHaveCount(0) // it went from the screen of the other tab too
+  await expect.poll(() => checking.evaluate(() => 'before' in window)).toBe(false)
   await openSettings(page)
   await expect(section(page, 'Profile').getByLabel('Full name')).toHaveValue('')
   await expect(section(page, 'Certificate').getByRole('button', { name: 'Make one now' })).toBeVisible()
@@ -3918,5 +3922,207 @@ test.describe('on a phone', () => {
     await expect(menu).toBeHidden()
     await expect(dates(page)).toHaveCount(2)
     await expect(dates(page).nth(1)).toBeFocused()
+  })
+})
+
+/** Makes a backup from a section of Settings, which is open, and gives back where its file is. */
+async function backUp(page: Page, from: 'Data' | 'Certificate', passphrase = PASSPHRASE) {
+  await section(page, from)
+    .getByRole('button', { name: from === 'Data' ? 'Back up everything' : 'Back up my certificate' })
+    .click()
+  const dialog = page.getByRole('dialog')
+  for (const field of await dialog.locator('input[type=password]').all()) await field.fill(passphrase)
+  const downloading = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: 'Back up', exact: true }).click()
+  const file = await downloading
+  await expect(section(page, from).getByRole('status')).toHaveText('Backup made')
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, file.suggestedFilename())
+  await file.saveAs(at)
+  return at
+}
+/** What Settings, which is open, says of the certificate, its fingerprint too. */
+const certificateIn = (page: Page) => section(page, 'Certificate').locator('dl').innerText()
+
+test('a backup of everything brings it all back on another device, and takes the place of what is there', async ({ page, browser }) => {
+  await open(page, 'Lease', await pdf(1))
+  await placeDate(page, 600, 300)
+  await saved(page)
+  await finish(page)
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  const items = await storedItems(page)
+  await openSettings(page)
+
+  const data = section(page, 'Data')
+  await data.getByRole('button', { name: 'Back up everything' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Back up everything' })
+  await dialog.getByLabel('New passphrase').fill('short')
+  await dialog.getByRole('button', { name: 'Back up', exact: true }).click()
+  await expect(dialog).toContainText('Use at least 8 characters.')
+  await expect(dialog.getByLabel('New passphrase')).toBeFocused()
+  await dialog.getByLabel('New passphrase').fill(PASSPHRASE)
+  await dialog.getByLabel('Repeat the passphrase').fill('correct house')
+  await dialog.getByRole('button', { name: 'Back up', exact: true }).click()
+  await expect(dialog).toContainText("These don't match.")
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(data.getByRole('button', { name: 'Back up everything' })).toBeFocused()
+  const file = await backUp(page, 'Data')
+  expect(path.basename(file)).toMatch(/^OpenInk backup \d{4}-\d\d-\d\d\.openink$/)
+  expect(readFileSync(file).includes('Lease')).toBe(false)
+
+  const context = await browser.newContext()
+  const there = await context.newPage()
+  await open(there, 'Other', await pdf(1))
+  const tab = await context.newPage() // which shows what is about to be replaced
+  await tab.goto('/')
+  await expect(card(tab, 'Other')).toBeVisible()
+  await openSettings(there)
+  await section(there, 'Data').getByRole('button', { name: 'Restore a backup' }).click()
+  const restore = there.getByRole('dialog')
+  const check = restore.getByRole('button', { name: 'Check backup' })
+  await check.click()
+  await expect(restore).toContainText('Choose a file.')
+  await restore.getByLabel('Backup file').setInputFiles({ name: 'a.openink', mimeType: '', buffer: Buffer.from('not one') })
+  await check.click()
+  await expect(restore).toContainText("This isn't an OpenInk backup.")
+  await restore.getByLabel('Backup file').setInputFiles(file)
+  await restore.getByLabel('Passphrase of the backup').fill('wrong horse')
+  await check.click()
+  await expect(restore).toContainText("This passphrase doesn't open the backup.")
+  await restore.getByLabel('Passphrase of the backup').fill(PASSPHRASE)
+  await check.click()
+  await expect(restore).toContainText('has 1 document.')
+  await restore.getByRole('button', { name: 'Replace everything' }).click()
+
+  await expect(card(there, 'Lease')).toContainText('Signed')
+  await expect(card(there, 'Other')).toHaveCount(0)
+  await expect(card(tab, 'Lease')).toBeVisible() // the other tab changed by itself
+  await card(there, 'Lease').getByRole('link').click()
+  await expect(pageOne(there)).toBeVisible()
+  expect(await storedItems(there)).toEqual(items)
+  // The certificate that OpenInk made signs here too, and it's the same one.
+  await placeDate(there, 600, 420)
+  await saved(there)
+  const { buffer } = await finish(there)
+  const at = path.join(outDir, 'app-restored.pdf')
+  writeFileSync(at, buffer)
+  expect(checkSignedPdf(at).pdfsig).toContain('Jane Doe')
+  await openSettings(there)
+  expect(await certificateIn(there)).toBe(await certificateIn(page))
+  await context.close()
+})
+
+test('a certificate goes to another device in its own backup, made here or brought', async ({ page, browser }) => {
+  await openSettings(page)
+  const context = await browser.newContext()
+  const there = await context.newPage()
+  await openSettings(there)
+  const bring = async (file: string, passphrase: string) => {
+    await section(there, 'Certificate').getByRole('button', { name: 'Import a certificate' }).click()
+    const dialog = there.getByRole('dialog', { name: 'Import a certificate' })
+    await dialog.getByLabel('Certificate file').setInputFiles(file)
+    await expect(dialog.getByLabel('New passphrase')).toHaveCount(0)
+    await dialog.getByLabel('Passphrase of the backup').fill(passphrase)
+    await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+    return dialog
+  }
+  const same = async () => expect(await certificateIn(there)).toBe(await certificateIn(page))
+
+  await expect(await importOne(page)).toBeHidden()
+  const brought = await backUp(page, 'Certificate')
+  const dialog = await bring(brought, 'wrong horse')
+  await expect(dialog).toContainText("This passphrase doesn't open the backup.")
+  await dialog.getByLabel('Passphrase of the backup').fill(PASSPHRASE)
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect(section(there, 'Certificate')).toContainText('Example Middle')
+  await same()
+
+  await section(page, 'Certificate').getByRole('button', { name: 'Make a new one' }).click()
+  const make = page.getByRole('dialog')
+  await make.getByLabel('Full name').fill('Jane Doe')
+  await make.getByLabel('Email').fill('jane@example.com')
+  await make.locator('button[type=submit]').click()
+  await expect(make).toBeHidden()
+  await expect(await bring(await backUp(page, 'Certificate', 'another horse'), 'another horse')).toBeHidden()
+  await expect(section(there, 'Certificate')).toContainText('jane@example.com')
+  await same()
+  await context.close()
+})
+
+test('Ctrl+K finds every tool and screen by name, and only where nothing else is asked', async ({ page }) => {
+  await page.goto('/')
+  const palette = page.getByRole('dialog', { name: 'Commands' })
+  const input = palette.getByRole('combobox')
+  const options = palette.getByRole('option')
+  await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(options).toHaveText(['Open a PDF', 'Verify a PDF', 'Settings', 'Back up or restore'])
+  await page.keyboard.press('Control+k')
+  await expect(palette).toBeHidden()
+
+  await open(page, 'Lease', await pdf(1))
+  await page.keyboard.press('Control+k')
+  await input.fill('zzz')
+  await expect(palette).toContainText('Nothing is called that.')
+  await page.keyboard.press('Enter')
+  await input.fill('ate')
+  await expect(options.first()).toHaveText('DateD')
+  await page.keyboard.press('Enter')
+  await expect(palette).toBeHidden()
+  await expect(dates(page).or(page.getByRole('button', { name: /^Date, page 1/ }))).toHaveCount(1)
+  await saved(page)
+
+  // Its keys are its own: this takes back what was typed, not the date.
+  await page.keyboard.press('Control+k')
+  await input.fill('und')
+  await page.keyboard.press('Control+z')
+  expect((await storedItems(page)).length).toBe(1)
+  await input.fill('undo')
+  await expect(input).toHaveAttribute('aria-activedescendant', /./)
+  await options.first().click()
+  await expect.poll(async () => (await storedItems(page)).length).toBe(0)
+
+  // Not over a dialog.
+  await page.getByRole('button', { name: 'Signature', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Control+k')
+  await expect(palette).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  await page.keyboard.press('Control+k')
+  await input.fill('back')
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('heading', { name: 'Data', exact: true })).toBeFocused()
+})
+
+test.describe('the first time', () => {
+  test.use({ storageState: { cookies: [], origins: [] } })
+
+  test('three cards say how it goes, once, and a PDF can be dropped over them', async ({ page }) => {
+    const welcome = page.getByRole('dialog', { name: 'Sign a PDF in three steps' })
+    await page.goto('/')
+    await expect(welcome.getByRole('listitem')).toHaveCount(3)
+    await page.reload()
+    await welcome.getByRole('button', { name: 'Get started' }).click()
+    await expect(welcome).toBeHidden()
+    await page.reload()
+    await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
+    await expect(welcome).toHaveCount(0)
+
+    // Again after everything is deleted.
+    await openSettings(page)
+    await section(page, 'Data').getByRole('button', { name: 'Delete everything' }).click()
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete everything' }).click()
+    await expect(welcome).toBeVisible()
+    const data = await page.evaluateHandle((bytes) => {
+      const data = new DataTransfer()
+      data.items.add(new File([new Uint8Array(bytes)], 'Dropped.pdf', { type: 'application/pdf' }))
+      return data
+    }, [...(await pdf(1))])
+    await welcome.dispatchEvent('drop', { dataTransfer: data })
+    await expect(pageOne(page)).toBeVisible()
   })
 })

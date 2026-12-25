@@ -16,7 +16,7 @@ import {
   PKCS8ShroudedKeyBag,
   SafeContents,
 } from 'pkijs'
-import { CertificateError, type CertificateProblem } from './problem'
+import { CertificateError, MAX_CHAIN_BYTES, type CertificateProblem } from './problem'
 import { sameBytes, signerOf, WEAK } from './verify'
 
 function must(sure: unknown, reason: CertificateProblem): asserts sure {
@@ -38,7 +38,6 @@ export interface ImportedCertificate {
 
 export const MAX_BYTES = 1024 * 1024
 const MAX_BAGS = 100
-const MAX_CHAIN_BYTES = 48 * 1024 // signPdf has room for 64 KiB
 // The file says how often to hash the password. The browser does the first kind, and script the second, far slower.
 const MAX_ROUNDS = 10_000_000
 const MAX_MAC_ROUNDS = 100_000
@@ -79,8 +78,9 @@ export async function readCertificateFile(file: Uint8Array, password: string, no
     const own = []
     for (const one of certificates) if (await owns(one.certificate)) own.push(one)
     must(own.length, 'no-match')
-    // A renewed certificate can be beside the old one, for the same key.
-    const [leaf] = own.sort(byEnd)
+    // A renewed certificate can be beside the old one, for the same key: the one that lasts longest, of those that can sign now.
+    const ready = ({ certificate }: Held) => Number(certificate.notBefore.value <= now && now <= certificate.notAfter.value && maySign(certificate))
+    const [leaf] = own.sort((a, b) => ready(b) - ready(a) || byEnd(a, b))
     const chain = await chainFrom(leaf, certificates, now)
     // The signature holds them written anew, and names the first by the hash of its bytes, so they must come out the same.
     must(chain.every(({ certificate, der }) => sameBytes(new Uint8Array(certificate.toSchema().toBER()), der)), 'not-certificate')
@@ -175,16 +175,20 @@ const bytesOf = (block: unknown): ArrayBuffer => {
   return block.getValue()
 }
 
-/** How the key signs, and whether a certificate is this key's: what the key has signed is checked with it. */
-async function signing(pkcs8: Uint8Array<ArrayBuffer>, { algorithmId, algorithmParams }: AlgorithmIdentifier) {
+function algorithmOf({ algorithmId, algorithmParams }: AlgorithmIdentifier) {
   const curve = algorithmId === EC_KEY && algorithmParams instanceof asn1js.ObjectIdentifier && CURVES.get(algorithmParams.valueBlock.toString())
   must(curve || algorithmId === RSA_KEY, 'unsupported-key')
-  const algorithm = curve ? { name: 'ECDSA', namedCurve: curve } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
+  return curve ? { name: 'ECDSA', namedCurve: curve } : { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }
+}
+
+/** How the key signs, and whether a certificate is this key's: what the key has signed is checked with it. */
+async function signing(pkcs8: Uint8Array<ArrayBuffer>, kind: AlgorithmIdentifier) {
+  const algorithm = algorithmOf(kind)
   const key = await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, false, ['sign']).catch((cause: unknown) => {
     throw new CertificateError('unsupported-key', { cause })
   })
   const { modulusLength = 0 } = key.algorithm as Partial<RsaHashedKeyAlgorithm>
-  must(curve || modulusLength >= 2048, 'weak-key')
+  must(!modulusLength || modulusLength >= 2048, 'weak-key')
   must(modulusLength <= 8192, 'unsupported-key')
   const by = { name: algorithm.name, hash: 'SHA-256' }
   const text = crypto.getRandomValues(new Uint8Array(32))
@@ -210,6 +214,22 @@ function isWeak({ algorithmId, algorithmParams }: AlgorithmIdentifier) {
 }
 
 const byEnd = (a: Held, b: Held) => b.certificate.notAfter.value.getTime() - a.certificate.notAfter.value.getTime()
+
+/**
+ * What a certificate that comes back from a backup says, and how its key signs, once the two were seen to belong
+ * together. Without the key, as when only a passphrase opens it, the certificate says what kind it is.
+ */
+export async function readKept(der: Uint8Array<ArrayBuffer>, pkcs8?: Uint8Array<ArrayBuffer>) {
+  try {
+    const certificate = Certificate.fromBER(der)
+    must(sameBytes(new Uint8Array(certificate.toSchema().toBER()), der), 'not-certificate')
+    const { algorithm, owns } = pkcs8 ? await signing(pkcs8, keyIn(pkcs8.buffer).kind) : { algorithm: algorithmOf(certificate.subjectPublicKeyInfo.algorithm), owns: undefined }
+    must(!owns || (await owns(certificate)), 'no-match')
+    return { algorithm, ...signerOf(certificate), validTo: certificate.notAfter.value.getTime() }
+  } catch (error) {
+    throw error instanceof CertificateError ? error : new CertificateError('not-certificate', { cause: error })
+  }
+}
 
 /** The signer's certificate, then who issued it, and so on for as long as the file has them. The rest is left out. */
 async function chainFrom(leaf: Held, all: readonly Held[], now: Date) {

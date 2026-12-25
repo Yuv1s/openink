@@ -13,6 +13,7 @@ import { openSpots, type PageSpot } from '@/lib/edit/spots'
 import { textOf } from '@/lib/edit/text'
 import type { Removed } from '@/lib/export'
 import type { OpenPdf } from '@/lib/render'
+import { CertificateError } from '@/lib/sign/problem'
 import { getCertificate, StoreError, type CertificateRecord, type PageRecord, type Profile } from '@/lib/store'
 import { explain, OpenError, signedName, type FinishChoices, type Finished } from '@/opening'
 
@@ -67,6 +68,7 @@ function whyNot(error: unknown, certificate?: CertificateRecord) {
     return `Another tab has just set up the seal for “${name}”${email && ` (${email})`}. If that's right, finish again.`
   }
   if (error instanceof OpenError || error instanceof StoreError) return explain(error)
+  if (error instanceof CertificateError) return "This certificate and its key don't belong together. Import your certificate again in Settings."
   return "OpenInk couldn't make the signed copy. Your document is still here and unchanged. Try again."
 }
 

@@ -22,7 +22,16 @@ export default defineConfig({
   use: { baseURL: 'http://localhost:5199' },
   projects: [
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
-    { name: 'app', testMatch: ['app.e2e.ts', 'offline.e2e.ts'], use: { ...devices['Desktop Chrome'], baseURL: 'http://localhost:5198' } },
+    {
+      name: 'app',
+      testMatch: ['app.e2e.ts', 'offline.e2e.ts'],
+      use: {
+        ...devices['Desktop Chrome'],
+        baseURL: 'http://localhost:5198',
+        // The first-run cards were seen, except where a test is about them.
+        storageState: { cookies: [], origins: [{ origin: 'http://localhost:5198', localStorage: [{ name: 'openink-welcomed', value: 'yes' }] }] },
+      },
+    },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
   ],
   webServer: [

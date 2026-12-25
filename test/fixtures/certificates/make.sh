@@ -49,6 +49,11 @@ key bydsa 2048; cert bydsa "$WHO" dsa sha1 "$SIGNER" $LONG; p12 weak-dsa bydsa b
 cp "$T/middle.key" "$T/older.key"; cert older 'CN=Example Middle' root sha256 "$CA" -not_before 20200101000000Z -not_after 20210101000000Z
 cp "$T/middle.key" "$T/newer.key"; cert newer 'CN=Example Middle' root sha256 "$CA" -not_before 20980101000000Z -not_after 21001231235959Z
 cat "$T/newer.crt" "$T/middle.crt" "$T/older.crt" > "$T/each.pem"; p12 renewed-issuer rsa rsa -certfile "$T/each.pem" $AES
+# One key's certificate three times: now, one that hasn't begun, and one that can't sign. The last two last longer.
+key renewed 2048; cert renewed "$WHO" renewed sha256 "$SIGNER" $LONG
+cp "$T/renewed.key" "$T/soon.key"; cert soon "$WHO" soon sha256 "$SIGNER" -not_before 20980101000000Z -not_after 21001231235959Z
+cp "$T/renewed.key" "$T/cipher.key"; cert cipher "$WHO" cipher sha256 'keyUsage=critical,keyEncipherment\n' -not_before 20200101000000Z -not_after 21011231235959Z
+cat "$T/soon.crt" "$T/cipher.crt" > "$T/both.pem"; p12 renewed renewed renewed -certfile "$T/both.pem" $AES
 # Three issuers of 20 kB each.
 BIG="$CA"'1.2.3.4=ASN1:UTF8String:'$(head -c 20000 /dev/zero | tr '\0' x)'\n'
 key big3 2048; cert big3 'CN=Big 3' big3 sha256 "$BIG" $LONG

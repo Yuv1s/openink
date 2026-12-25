@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, FileText, Settings, ShieldCheck, Trash2 } from 'lucide-react'
+import { Download, FileText, FileUp, Settings, ShieldCheck, Trash2 } from 'lucide-react'
+import { useCommands } from '@/commands'
 import { BlobImage } from '@/components/BlobImage'
 import { DropZone } from '@/components/DropZone'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
@@ -15,12 +16,14 @@ import {
   AlertDialogTrigger,
 } from '@/components/ui/alert-dialog'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { Welcome } from '@/components/Welcome'
 import { ago } from '@/lib/ago'
 import { download } from '@/lib/download'
 import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getDocument, getSources, isPersisted, isSigned, listDocuments, type DocumentRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, forget, importFile, OpenError, signedName } from '@/opening'
+import { isNew, setNew } from '@/welcome'
 
 /** The signed copy, if it is of the document as it is now and was kept. */
 const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.signed?.pdf : undefined)
@@ -49,16 +52,29 @@ export function Home() {
   const here = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const recentHeading = useRef<HTMLHeadingElement>(null)
+  const [welcoming, setWelcoming] = useState(false)
   const { ask, close, dialog } = usePasswordPrompt()
+  const welcomed = () => {
+    setNew(false)
+    setWelcoming(false)
+  }
+  useCommands(() => [{ name: 'Open a PDF', icon: FileUp, run: () => fileInput.current?.click() }])
 
   useEffect(() => {
-    listDocuments().then(setDocuments, (error: unknown) => setOpenError(explain(error)))
+    listDocuments().then(
+      (documents) => {
+        setDocuments(documents)
+        setWelcoming(!documents.length && isNew())
+      },
+      (error: unknown) => setOpenError(explain(error)),
+    )
     void isPersisted().then((persisted) => setAtRisk(persisted === false))
     here.current = true
     return () => void (here.current = false)
   }, [])
 
   const open = async (file: File) => {
+    welcomed()
     setOpenError(undefined)
     setBusy(true)
     try {
@@ -125,7 +141,11 @@ export function Home() {
             </h2>
             {atRisk && (
               <p className="text-sm text-pretty text-muted-foreground">
-                This browser may clear these if your device runs low on space. Download anything you need to keep.
+                This browser may clear these if your device runs low on space.{' '}
+                <a href="#/settings/data" className="rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+                  Back them up
+                </a>{' '}
+                to keep them.
               </p>
             )}
             {recentError && (
@@ -160,6 +180,7 @@ export function Home() {
         </a>
       </footer>
 
+      <Welcome open={welcoming} onClose={welcomed} onClosed={() => fileInput.current?.focus()} />
       {dialog}
     </div>
   )

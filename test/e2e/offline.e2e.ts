@@ -56,6 +56,8 @@ const offline = () =>
     server = undefined
   })
 
+test.use({ storageState: { cookies: [], origins: [{ origin: new URL(HOME).origin, localStorage: [{ name: 'openink-welcomed', value: 'yes' }] }] } })
+
 test.beforeEach(async () => {
   asked = []
   changed = new Map()

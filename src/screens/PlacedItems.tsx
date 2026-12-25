@@ -30,6 +30,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { useStore, type StoreApi } from 'zustand'
+import { MOD } from '@/commands'
 import { Button } from '@/components/ui/button'
 import {
   ContextMenu,
@@ -61,7 +62,6 @@ const ARROWS: Record<string, [x: number, y: number]> = {
   ArrowDown: [0, 1],
 }
 const CORNERS: Corner[] = [[-1, -1], [1, -1], [-1, 1], [1, 1]]
-const MOD = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl+'
 
 interface PlacedItemsProps {
   view: PdfView

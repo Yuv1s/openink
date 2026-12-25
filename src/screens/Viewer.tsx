@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CaseUpper,
   Check,
+  Download,
   Ellipsis,
   Eraser,
   GalleryHorizontalEnd,
@@ -14,6 +15,7 @@ import {
   Image,
   Info,
   Mail,
+  Maximize,
   Minus,
   Pencil,
   Plus,
@@ -27,6 +29,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
+import { MOD, useCommands } from '@/commands'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
 import { FinishDialog } from '@/components/FinishDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
@@ -733,6 +736,36 @@ export function Viewer({ id }: { id: string }) {
     else setPlacing(what)
   }
 
+  /** Chooses a tool with no place in mind: its content goes in the middle of the view. */
+  const placeByName = (type: ItemType) => {
+    tool.current = scroller.current
+    void choose(type).then((what) => what && placeInMiddle(what))
+  }
+
+  useCommands(() => {
+    if (!shown || error) return []
+    const { editor } = shown
+    const { mode, undo, redo } = editor.state.getState()
+    const inDocument = (run: () => void) => () => {
+      scroller.current?.focus({ preventScroll: true })
+      run()
+    }
+    return [
+      ...(mode === 'edit'
+        ? [
+            ...TOOLS.map(({ type, icon }) => ({ name: NAMES[type], icon, keys: LETTER[type], run: inDocument(() => placeByName(type)) })),
+            { name: 'Suggested spots', icon: Sparkles, run: inDocument(() => void suggest()) },
+            ...(undo.length ? [{ name: 'Undo', icon: Undo2, keys: `${MOD}Z`, run: inDocument(editor.undo) }] : []),
+            ...(redo.length ? [{ name: 'Redo', icon: Redo2, keys: `${MOD}Y`, run: inDocument(editor.redo) }] : []),
+            { name: 'Finish and download', icon: Download, run: () => setFinishOpen(true) },
+          ]
+        : []),
+      { name: 'Zoom in', icon: Plus, keys: `${MOD}+`, run: inDocument(zoomIn) },
+      { name: 'Zoom out', icon: Minus, keys: `${MOD}-`, run: inDocument(zoomOut) },
+      { name: 'Fit the width', icon: Maximize, keys: `${MOD}0`, run: inDocument(fit) },
+    ]
+  })
+
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (error) return
     if (rail.current?.moved && event.key === 'Escape') return cancelCarrying()
@@ -756,8 +789,7 @@ export function Viewer({ id }: { id: string }) {
     const type = letter && LETTERS[event.key.toLowerCase()]
     if (type) {
       event.preventDefault()
-      tool.current = scroller.current
-      return void choose(type).then((what) => what && placeInMiddle(what))
+      return placeByName(type)
     }
     if (!command || event.altKey) return
     // Text being written has the browser's own undo.
@@ -882,7 +914,11 @@ export function Viewer({ id }: { id: string }) {
               scroller.current?.focus()
             }}
           >
-            This browser may clear this document if your device runs low on space. Keep your own copy of the file.
+            This browser may clear this document if your device runs low on space.{' '}
+            <a href="#/settings/data" className="rounded-xs underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              Make a backup
+            </a>{' '}
+            when you're done.
           </Notice>
         )}
       </div>
