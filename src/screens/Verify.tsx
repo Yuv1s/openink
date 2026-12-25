@@ -167,7 +167,7 @@ function Signature({ signature }: { signature: CheckedSignature }) {
             </Fact>
           )}
           {time !== undefined && (
-            <Fact name="When" note="Claimed by the signer.">
+            <Fact name="When" note={signature.outdated ? "Claimed by the signer. Their certificate wasn't valid then." : 'Claimed by the signer.'}>
               <time dateTime={new Date(time).toISOString()}>{WHEN.format(time)}</time>
             </Fact>
           )}
@@ -176,7 +176,7 @@ function Signature({ signature }: { signature: CheckedSignature }) {
               <bdi>{location}</bdi>
             </Fact>
           )}
-          {sessionId && <Fact name="Signature ID">{printedId(sessionId)}</Fact>}
+          {sessionId && <Fact name="Signature ID" note="Claimed by the signer.">{printedId(sessionId)}</Fact>}
           {status === 'valid' && <Fact name="Covers">The whole file</Fact>}
           {status !== 'valid' && covers && covers.of > 1 && <Fact name="Covers">{`Version ${covers.state} of ${covers.of} of this file`}</Fact>}
           {signer && <Fact name="Certificate withdrawn?">Not checked (offline)</Fact>}

@@ -16,6 +16,7 @@ import {
 import type { Rect, Rotation } from '../edit/geometry'
 import { readable } from '../outside'
 import { formOf, hex, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
+import { makeRoom } from '../sign/room'
 import { assemble, contentOf, decoded, join, type Part } from './assemble'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
@@ -131,6 +132,7 @@ export async function readPdf(sources: readonly Source[], parts?: readonly Part[
 
 /** The document as it is shown, in the one form that is signed, and read with everything taken out that a finished copy leaves out. */
 async function putTogether(sources: readonly Source[], parts: readonly Part[] | undefined, keepFiles?: boolean) {
+  makeRoom()
   const removed = new Set<Removed>() // from the whole of each source, also what only a page that was left out had
   const cleaned = (doc: PDFDocument, keepFiles?: boolean) => {
     for (const what of clean(doc, keepFiles)) removed.add(what)
@@ -345,9 +347,15 @@ function retag(elements: PDFArray | undefined, { ref: page, doc: { context } }: 
 
 type Corners = [x0: number, y0: number, x1: number, y1: number]
 
+function hasFlag(annotation: PDFDict, flag: number) {
+  const flags = annotation.lookup(name('F'))
+  return flags instanceof PDFNumber && (flags.asNumber() & flag) !== 0
+}
+
 const cornersOf = ([a, b, c, d]: number[]): Corners => [Math.min(a, c), Math.min(b, d), Math.max(a, c), Math.max(b, d)]
 
-const NOT_SHOWN = 1 | 2 | 32 // Invisible, Hidden, NoView
+const HIDDEN = 2
+const NOT_SHOWN = 1 | HIDDEN | 32 // Invisible, Hidden, NoView
 const IDENTITY = [1, 0, 0, 1, 0, 0]
 const SHAPES = ['QuadPoints', 'InkList', 'Vertices', 'L', 'CL'] // what a reader draws without a picture, which can leave the Rect
 const LEADERS = ['LL', 'LLE', 'LLO', 'CO'] // how far the parts of a measured line stand off it
@@ -403,9 +411,10 @@ function isFilled(field: PDFDict) {
 }
 
 /** What pdf.js shows of an annotation. */
-function shownOf(annotation: PDFDict) {
-  const flags = annotation.lookup(name('F'))
-  if (annotation.has(name('OC')) || (flags instanceof PDFNumber && flags.asNumber() & NOT_SHOWN)) return undefined
+const shownOf = (annotation: PDFDict) => (annotation.has(name('OC')) || hasFlag(annotation, NOT_SHOWN) ? undefined : pictureOf(annotation))
+
+/** The picture that an annotation has of itself, which may still be printed or shown elsewhere when pdf.js doesn't. */
+function pictureOf(annotation: PDFDict) {
   const pictures = annotation.lookup(name('AP'))
   let normal = pictures instanceof PDFDict ? pictures.lookup(name('N')) : undefined
   const state = annotation.lookup(name('AS'))
@@ -416,7 +425,7 @@ function shownOf(annotation: PDFDict) {
 /** Whether a form field is sure to show nothing. One with a blank picture and a value isn't: some readers draw the value. */
 function isBlank(field: PDFDict) {
   if (isFilled(field)) return false
-  const shown = shownOf(field)
+  const shown = hasFlag(field, HIDDEN) ? undefined : pictureOf(field)
   if (!shown) return true
   try {
     return /^(\s|\/Tx|BMC|EMC|BT|ET|q|Q)*$/.test(new TextDecoder().decode(decoded(shown)))
@@ -465,13 +474,26 @@ function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers,
   }
 
   const taken = new Set<PDFObject>()
+  const drawn: { extent: Corners; isField: boolean }[] = []
+  /** Whether it would come out on top of one that was above it and is now part of the page. */
+  const wasUnder = (kind: string, [x0, y0, x1, y1]: Corners, annotation: PDFDict) => {
+    const isField = kind === '/Widget'
+    const isOver = drawn.some(({ extent, ...above }) => {
+      const spare = isField && above.isField ? 1 : 0 // the fields of a form often touch
+      return x0 < extent[2] - spare && x1 > extent[0] + spare && y0 < extent[3] - spare && y1 > extent[1] + spare
+    })
+    // Those that show nothing can stay where they are. Of the flags only Hidden is sure: NoView still prints, and readers show most kinds that are Invisible.
+    return isOver && kind !== '/Popup' && !hasFlag(annotation, HIDDEN) && !(kind === '/Link' && !pictureOf(annotation)) && !(isField && isBlank(annotation))
+  }
   const annotations = node.Annots()?.asArray() ?? []
-  const left = annotations.flatMap((entry) => {
+  // From the top one down, as one that goes takes those under it along.
+  const left = annotations.toReversed().flatMap((entry) => {
     const annotation = context.lookup(entry)
     if (!(annotation instanceof PDFDict)) return []
     const kind = String(annotation.get(name('Subtype')))
     const rect = numbersIn(annotation, 'Rect', 4)
-    if (!goesUnder(kind, extentOf(annotation, rect), annotation)) return [entry]
+    const extent = extentOf(annotation, rect)
+    if (!goesUnder(kind, extent, annotation) && !wasUnder(kind, extent, annotation)) return [entry]
 
     taken.add(annotation)
     // A reader draws the fields itself when the form asks for it, and their pictures may say something else.
@@ -486,9 +508,10 @@ function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers,
       const shared = kind === '/Widget' && form instanceof PDFDict && form.get(name('DR'))
       if (shared && !shown.dict.has(name('Resources'))) shown.dict.set(name('Resources'), shared)
       under.push({ ref, cm, text })
+      drawn.push({ extent, isField: kind === '/Widget' })
     } else if (text) throw new Error('What a field shows has no place on its page')
     else if (text !== undefined) return [] // turned off, which this form has no picture of
-    else if (kind === '/Widget' ? isFilled(annotation) : !['/Link', '/Popup', '/FileAttachment'].includes(kind)) covers('notes')
+    else if (kind === '/Widget' ? !isBlank(annotation) : kind === '/Link' ? pictureOf(annotation) : !['/Popup', '/FileAttachment'].includes(kind)) covers('notes')
     if (kind !== '/Link') return []
     // Still a link, that shows nothing itself.
     const link = annotation.clone(context)
@@ -502,8 +525,8 @@ function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers,
     const parent = annotation instanceof PDFDict && String(annotation.get(name('Subtype'))) === '/Popup' && context.lookup(annotation.get(name('Parent')))
     return !(parent && taken.has(parent))
   }
-  if (annotations.length) node.set(name('Annots'), context.obj(left.filter(isLeft)))
-  return under
+  if (annotations.length) node.set(name('Annots'), context.obj(left.filter(isLeft).reverse()))
+  return under.reverse()
 }
 
 /** How to draw an annotation's picture where the annotation is, if that can be said. */
@@ -752,7 +775,7 @@ function fieldsOf(doc: PDFDocument) {
   }
 }
 
-// D16's, and Rendition, which plays media and can hold a script.
+// D16's and D74's: all but those that lead somewhere, which are left for the reader to choose.
 // Maps, as the file chooses the names that are looked up.
 const ACTIONS = new Map<string, Removed>([
   ['JavaScript', 'scripts'],
@@ -760,7 +783,14 @@ const ACTIONS = new Map<string, Removed>([
   ['GoToE', 'actions'], // it opens an attached file in place of the pages
   ['SubmitForm', 'actions'],
   ['ImportData', 'actions'],
-  ['Rendition', 'media'],
+  ['ResetForm', 'actions'],
+  ['Hide', 'actions'],
+  ['SetOCGState', 'actions'],
+  ['Rendition', 'media'], // it can hold a script too
+  ['Sound', 'media'],
+  ['Movie', 'media'],
+  ['GoTo3DView', 'media'],
+  ['RichMediaExecute', 'media'],
 ])
 const ANNOTATIONS = new Map<string, Removed>([
   ['RichMedia', 'media'],
@@ -887,6 +917,14 @@ function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
     }
   }
   for (const [, object] of context.enumerateIndirectObjects()) visit(object)
+
+  // This one runs by itself, so it may only say where to start.
+  const opens = context.lookup(catalog.get(name('OpenAction')))
+  const isPlace = opens instanceof PDFArray || (opens instanceof PDFDict && nameIn(opens, 'S') === 'GoTo' && !opens.has(name('Next')))
+  if (opens && !isPlace) {
+    catalog.delete(name('OpenAction'))
+    if (opens instanceof PDFDict && !emptied.has(opens)) removed.add('actions')
+  }
 
   const names = context.lookup(catalog.get(name('Names')))
   drop(names, 'JavaScript', 'scripts')

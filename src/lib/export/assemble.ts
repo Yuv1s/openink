@@ -10,13 +10,13 @@ import {
   PDFRef,
   PDFStream,
   PDFString,
-  decodePDFRawStream,
   type PDFContext,
   type PDFDocument,
   type PDFObject,
 } from '@cantoo/pdf-lib'
 import type { Rotation } from '../edit/geometry'
 import { loadPdf, normalizePdf, sweep, SAVE } from '../sign/pdf'
+import { unpack } from '../sign/room'
 
 /** A page of the document as it is put together: one of a source's, turned further, or an empty one, in points. */
 export type Part = { turn: Rotation } & (
@@ -401,7 +401,7 @@ function namesIn(content: Uint8Array) {
 
 export const decoded = (stream: PDFStream) => {
   if (!(stream instanceof PDFRawStream)) throw new Error('Part of this PDF cannot be read')
-  return decodePDFRawStream(stream).decode()
+  return unpack(stream)
 }
 
 const joined = (parts: readonly Uint8Array[]) => {

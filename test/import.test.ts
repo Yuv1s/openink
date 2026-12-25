@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { PDFDocument } from '@cantoo/pdf-lib'
-import { Certificate } from 'pkijs'
+import { AuthenticatedSafe, Certificate, type ECPrivateKey, EncryptedData, PFX, PrivateKeyInfo, SafeBag, SafeContents } from 'pkijs'
 import { expect, test, vi } from 'vitest'
 import { readCertificateFile } from '../src/lib/sign/import'
 import { createSessionId, normalizePdf, signPdf } from '../src/lib/sign'
@@ -79,6 +79,60 @@ test('takes the certificate that can sign now, when others for the same key last
   const { chain, validTo } = await read('renewed')
   expect(validTo).toEqual(new Date('2099-12-31T23:59:59Z'))
   expect(chain).toHaveLength(1)
+})
+
+test.each([
+  ["it is not a certificate's", 0, 'no-match', 1],
+  ['there is another', 1, 'no-key', 2],
+  ['what comes after it is too much', 100, 'not-certificate', 1],
+])('reads a key that is not locked by itself, and wipes it when %s', async (_, more, expected, read) => {
+  const { privateKey } = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign'])
+  const pkcs8 = await crypto.subtle.exportKey('pkcs8', privateKey)
+  const contents = (keys: number) => ({
+    privacyMode: 0,
+    value: new SafeContents({ safeBags: Array.from({ length: keys }, () => new SafeBag({ bagId: '1.2.840.113549.1.12.10.1.1', bagValue: PrivateKeyInfo.fromBER(pkcs8) })) }),
+  })
+  const pfx = new PFX({ parsedValue: { integrityMode: 0, authenticatedSafe: new AuthenticatedSafe({ parsedValue: { safeContents: [1, more].flatMap((keys) => (keys ? [contents(keys)] : [])) } }) } })
+  const password = Uint8Array.from(new TextEncoder().encode(PASSWORD)).buffer
+  await pfx.parsedValue!.authenticatedSafe!.makeInternalValues({ safeContents: more ? [{}, {}] : [{}] })
+  await pfx.makeInternalValues({ password, iterations: 1, pbkdf2HashAlgorithm: 'SHA-256', hmacHashAlgorithm: 'SHA-256' })
+  const filling = vi.spyOn(Uint8Array.prototype, 'fill')
+  const opening = vi.spyOn(SafeContents, 'fromBER')
+  expect(await reason(readCertificateFile(new Uint8Array(pfx.toSchema().toBER()), PASSWORD, NOW))).toBe(expected)
+  const wiped = (filling.mock.contexts as Uint8Array[]).filter(({ length }) => length === pkcs8.byteLength)
+  filling.mockRestore()
+  expect(wiped).toHaveLength(read)
+  expect(wiped.every((key) => key.every((byte) => !byte))).toBe(true)
+  // Nor is it left in what it was read out of.
+  const { calls, results } = opening.mock
+  const bags = results.flatMap(({ value }) => (value as SafeContents).safeBags.map(({ bagValue }) => bagValue as PrivateKeyInfo))
+  expect(bags).toHaveLength(1 + more)
+  const left = [
+    ...calls.map(([contents]) => contents as ArrayBuffer),
+    ...bags.flatMap(({ privateKey, parsedKey }) => [privateKey.valueBlock.valueHexView, (parsedKey as ECPrivateKey).privateKey.valueBlock.valueHexView]),
+  ]
+  opening.mockRestore()
+  expect(left.every((held) => Buffer.from(held as Uint8Array).every((byte) => !byte))).toBe(true)
+})
+
+test('wipes a key that it could not make out', async () => {
+  const { decrypt } = EncryptedData.prototype
+  let key = new Uint8Array()
+  const decrypting = vi.spyOn(EncryptedData.prototype, 'decrypt').mockImplementation(async function (this: EncryptedData, ...args) {
+    const opened = await decrypt.apply(this, args)
+    try {
+      PrivateKeyInfo.fromBER(opened)
+    } catch {
+      return opened // the certificates
+    }
+    key = new Uint8Array(opened)
+    key[0] = 4 // no longer a list
+    return opened
+  })
+  expect(await reason(read('p256'))).toBe('not-certificate')
+  decrypting.mockRestore()
+  expect(key.length).toBeGreaterThan(100)
+  expect(key.every((byte) => !byte)).toBe(true)
 })
 
 test.each(['long-chain', 'long-alone', 'many-certificates'])('refuses a file with too much in it: %s', async (name) => {

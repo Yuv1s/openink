@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { deflateSync } from 'node:zlib'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { readable } from '../src/lib/outside'
 import { timeIn, verifyPdf, type Checked } from '../src/lib/sign/verify'
@@ -248,7 +249,18 @@ const corpus: Record<string, [() => Promise<string> | string, openink: string | 
   'fields that never end': [() => sealed({ ...signedObjects(), 1: catalog('<< /Kids 10 0 R >>'), 10: '[<< /Kids 10 0 R >>]' }), 'unclear', ['Valid']],
   'a locked file': [() => seal(update('', signedObjects(), { trailer: '/Encrypt << /Filter /Standard >>' }), jane), 'locked', ['Valid']],
   'no signature at all': [() => update('', unsigned), [], []],
-  'an unsigned signature field': [() => update('', { ...signedObjects(), 6: field('Signature1', 7).replace('/V 7 0 R', '') }), [], []],
+  'an unsigned signature field': [() => update('', { ...signedObjects(undefined, 'null'), 6: field('Signature1', 7).replace('/V 7 0 R', '') }), [], []],
+
+  // A signature that the document's form doesn't hold: it can't be checked, and it can't be said that there is none.
+  'a signature no field holds': [() => sealed({ ...signedObjects(), 6: field('Signature1', 7).replace('/V 7 0 R', '') }), 'unclear', []],
+  'a signature whose field is on no list': [() => sealed({ ...signedObjects(), 1: catalog('') }), 'unclear', ['Valid']],
+  'a signature whose field does not say what it is': [() => sealed({ ...signedObjects(), 6: field('Signature1', 7).replace('/FT /Sig', '') }), 'unclear', []],
+  'a signature on no list, its range spelled another way': [
+    async () => (await sealed({ ...signedObjects(), 1: catalog('') })).replace('/ByteRange [', '/Byte#52ange ['),
+    'unclear',
+    ['Digest Mismatch, in part'],
+  ],
+  'one that only lets a reader do more': [() => sealed({ ...unsigned, 1: '<< /Type /Catalog /Pages 2 0 R /Perms << /UR3 7 0 R >> >>', 7: signatureDict() }), 'unclear', []],
 
   // What OpenInk doesn't check, or no longer trusts.
   'an old kind of signature': [() => sealed(signedObjects(undefined, signatureDict('', 'adbe.pkcs7.sha1'))), ['unknown, weak'], ['Valid']],
@@ -319,6 +331,18 @@ it('says who signed, when, where and which part, in the words of the file only',
   expect((await verifyPdf(bytesOf(signed))).signatures[0].signer).toEqual({ name: 'Jane Doe', email: '', issuer: undefined })
 })
 
+it('says when the time it gives is outside of the dates of the certificate', async () => {
+  const at = async (M: string) => {
+    const dict = signatureDict().replace(/\/M \(.*?\)/, `/M (${M})`)
+    const { signatures } = await verifyPdf(bytesOf(await sealed(signedObjects(undefined, dict))))
+    expect(signatures).toMatchObject([{ status: 'valid' }])
+    return signatures[0].outdated
+  }
+  expect(await at('D:20251231235959Z')).toBe(true)
+  expect(await at('D:20260101000000Z')).toBeUndefined()
+  expect(await at('D:20360101000001Z')).toBe(true)
+})
+
 it('names nobody until their key is known to have signed, and gives no time or place for what was changed', async () => {
   const forged = await seal(update('', signedObjects(undefined, signatureDict('/Location (Pune)'))), { ...jane, privateKey: omar.privateKey })
   for (const [pdf, status] of [[forged, 'invalid'], [once(forged, 'Pay 100', 'Pay 900'), 'changed']]) {
@@ -348,6 +372,21 @@ it('does not take packed objects that share their bytes', async () => {
   }
   expect(statuses(await verifyPdf(bytesOf(withSecondAt(root.length + 1))))).toEqual([])
   expect(statuses(await verifyPdf(bytesOf(withSecondAt(0))))).toBe('unclear')
+})
+
+it('does not say that there is no signature when one is packed away', async () => {
+  const withPacked = (dict: string) => {
+    const root = '<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 7 0 R >> >>'
+    const header = `1 0 7 ${root.length + 1} `
+    const body = deflateSync(`${header}${root} ${dict}`).toString('latin1')
+    const packed = `%PDF-1.7\n9 0 obj\n<< /Type /ObjStm /N 2 /First ${header.length} /Filter /FlateDecode /Length ${body.length} >>\nstream\n${body}\nendstream\nendobj\n`
+    const rows = String.fromCharCode(2, 9, 0, 2, 9, 1, 1, 9, 0)
+    return `${packed}10 0 obj\n<< /Type /XRef /Size 20 /Root 1 0 R /W [1 1 1] /Index [1 1 7 1 9 1] /Length ${rows.length} >>\nstream\n${rows}\nendstream\nendobj\nstartxref\n${packed.length}\n%%EOF\n`
+  }
+  expect(statuses(await verifyPdf(bytesOf(withPacked('<< /Type /Font >>'))))).toEqual([])
+  const dict = '<< /Type /Sig /ByteRange [0 1 2 3] >>'
+  expect(withPacked(dict)).not.toContain('ByteRange')
+  expect(statuses(await verifyPdf(bytesOf(withPacked(dict))))).toBe('unclear')
 })
 
 it('tells a locked file from a broken one', async () => {

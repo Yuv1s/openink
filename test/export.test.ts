@@ -6,6 +6,8 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { describe, expect, it, vi } from 'vitest'
 import { finish } from '../src/lib/export'
 import { until } from '../src/lib/writer/until'
+import { assemble } from '../src/lib/export/assemble'
+import { makeRoom } from '../src/lib/sign/room'
 import { PictureTooLarge, readPdf, writePdf, type Stamp } from '../src/lib/export/write'
 import { normalizePdf } from '../src/lib/sign'
 import { repoRoot } from './helpers/pdftools'
@@ -194,6 +196,59 @@ describe('what is placed', () => {
         expect(removed).toEqual(['notes'])
       }
     })
+    it('along with what was under it, which would come out on top of it otherwise', async () => {
+      const pdf = await source(({ context }, page) => {
+        const of = (shows: string, Rect: number[], over = {}) =>
+          context.register(context.obj({ Type: 'Annot', Subtype: 'FreeText', Rect, AP: { N: context.register(context.stream(shows, { BBox: [0, 0, 10, 10] })) }, ...over } as never))
+        const annotations = [
+          of('APART', [20, 20, 60, 60]),
+          of('LOWEST', [110, 560, 210, 610]), // only touches the next
+          of('LINK', [110, 600, 210, 650], { Subtype: 'Link' }),
+          of('PLAIN', [120, 640, 130, 650], { Subtype: 'Link', AP: {} }),
+          of('HIDDEN', [110, 600, 210, 650], { F: 2 }),
+          of('LOWER', [110, 600, 210, 710]),
+          of('TOUCHED', [110, 700, 210, 730]), // the stamp starts at 702
+          of('ABOVE', [110, 690, 210, 701]),
+        ]
+        page.node.set(name('Annots'), context.obj(annotations))
+      })
+      const { pdf: out, removed } = await write(pdf)
+      const page = (await read(out)).getPage(0)
+      const { lines, objects } = drawnOn(page)
+      const drawn = lines.flatMap((line) => line.match(/^q .* cm \/(\S+) Do Q$/)?.[1] ?? [])
+      expect(drawn.map((it) => decoded(objects.lookup(name(it))))).toEqual(['LOWEST', 'LINK', 'LOWER', 'TOUCHED'])
+      const left = page.node.Annots()!.asArray().map((_, index) => page.node.Annots()!.lookup(index, PDFDict))
+      const shows = left.map((one) => (one.lookup(name('AP')) as PDFDict | undefined)?.lookup(name('N')))
+      expect(shows.map((shown) => shown && decoded(shown))).toEqual(['APART', undefined, undefined, 'HIDDEN', 'ABOVE'])
+      expect(removed).toEqual([])
+    })
+    it('and what may still be printed or shown, whatever its flags say', async () => {
+      const flagged = [{ F: 1 }, { F: 32 }, { F: 36 }, { OC: { Type: 'OCG' } }]
+      const kinds = [{}, { Subtype: 'Link' }, { Subtype: 'Widget', FT: 'Tx' }]
+      for (const over of flagged.flatMap((flag) => kinds.map((kind) => ({ ...flag, ...kind })))) {
+        const pdf = await source(({ context }, page) => {
+          const of = (shows: string, Rect: number[], over = {}) =>
+            context.register(context.obj({ Type: 'Annot', Subtype: 'FreeText', Rect, AP: { N: context.register(context.stream(shows, { BBox: [0, 0, 10, 10] })) }, ...over } as never))
+          page.node.set(name('Annots'), context.obj([of('FLAGGED', [110, 600, 210, 650], over), of('LOWER', [110, 600, 210, 710])]))
+        })
+        const { pdf: out, removed } = await write(pdf)
+        const { node } = (await read(out)).getPage(0)
+        const left = node.Annots()?.asArray().map((_, index) => node.Annots()!.lookup(index, PDFDict)) ?? []
+        expect(left.map((one) => [String(one.get(name('Subtype'))), one.has(name('AP'))])).toEqual('Subtype' in over && over.Subtype === 'Link' ? [['/Link', false]] : [])
+        expect(removed).toEqual(['notes']) // it isn't shown on a screen, so it isn't drawn either
+      }
+    })
+    it('and the fields of a form that only touch it stay fields, as does a blank one under it', async () => {
+      const pdf = await source(({ context, catalog }, page) => {
+        const of = (T: string, Rect: number[], shows: string) =>
+          context.register(context.obj({ Type: 'Annot', Subtype: 'Widget', FT: 'Tx', T: PDFString.of(T), Rect, AP: { N: context.register(context.stream(shows, { BBox: [0, 0, 10, 10] })) } } as never))
+        const fields = [of('under', [110, 650, 210, 700.5], 'SAYS'), of('blank', [110, 650, 210, 701.5], '/Tx BMC EMC'), of('touched', [110, 700, 210, 730], 'SAYS')]
+        catalog.set(name('AcroForm'), context.obj({ Fields: fields }))
+        page.node.set(name('Annots'), context.obj(fields))
+      })
+      const page = (await read((await write(pdf)).pdf)).getPage(0)
+      expect(page.node.Annots()!.asArray().map((_, index) => String(page.node.Annots()!.lookup(index, PDFDict).get(name('T'))))).toEqual(['(under)', '(blank)'])
+    })
     it('even when the list of its strokes holds itself', async () => {
       const pdf = await source(({ context }, page) => {
         const InkList = context.obj([150, 720])
@@ -381,6 +436,52 @@ describe('attached files', () => {
   })
 })
 
+describe('what a file unpacks to', () => {
+  const MB = 2 ** 20
+  const drawing = (pages: number) =>
+    source(({ context }, page) => page.node.set(name('Contents'), context.obj(Array.from({ length: pages }, () => context.register(context.flateStream('0 g\n'.repeat(MB / 4)))))))
+
+  it('has a limit, in one stream or over many', async () => {
+    for (const [streams, room] of [[1, MB / 2], [8, 6 * MB]]) {
+      const pdf = await drawing(streams)
+      expect(pdf.length).toBeLessThan(MB / 10)
+      makeRoom(room)
+      await expect(assemble(pdf, [{ index: 0, turn: 0 }], true)).rejects.toThrow('more than there is room for')
+    }
+  })
+  it('has a limit while it is read, too', async () => {
+    const doc = await PDFDocument.create()
+    doc.catalog.set(name('Long'), doc.context.register(PDFString.of('x'.repeat(4 * MB))))
+    doc.addPage()
+    const pdf = await doc.save({ useObjectStreams: true })
+    expect(pdf.length).toBeLessThan(MB / 10) // so it is packed
+    for (const room of [MB, 3.9 * MB]) {
+      makeRoom(room) // the decoder's own buffer grows for the last time at 2 MB
+      await expect(normalizePdf(pdf)).rejects.toThrow('more than there is room for')
+    }
+    makeRoom(4.1 * MB)
+    await expect(normalizePdf(pdf)).resolves.toBeTruthy()
+  })
+  it('counts what was never packed, each time a page names it', async () => {
+    const pdf = await source(({ context }, page) => {
+      const plain = context.register(context.stream('0 g\n'.repeat(MB / 4)))
+      page.node.set(name('Contents'), context.obj(Array.from({ length: 8 }, () => plain)))
+    })
+    makeRoom(6 * MB)
+    await expect(assemble(pdf, [{ index: 0, turn: 0 }], true)).rejects.toThrow('more than there is room for')
+  })
+  it('counts no more than there is', async () => {
+    const pdf = await drawing(8)
+    makeRoom(8.1 * MB)
+    await expect(assemble(pdf, [{ index: 0, turn: 0 }], true)).resolves.toBeTruthy()
+  })
+  it('starts from nothing with each job', async () => {
+    const pdf = await drawing(1)
+    makeRoom(0)
+    await expect(write(pdf)).resolves.toBeTruthy()
+  })
+})
+
 describe('what is left out', () => {
   const active = (S: string) => ({ Type: 'Action', S, JS: PDFString.of('SECRET') })
 
@@ -399,6 +500,45 @@ describe('what is left out', () => {
     const text = latin1(out)
     expect(text).not.toMatch(/SECRET|JavaScript|Launch|SubmitForm|ImportData|Rendition|\/AA/)
     expect(text).toContain('https://example.com/kept')
+  })
+
+  it.each([
+    ['Launch', 'actions'],
+    ['GoToE', 'actions'],
+    ['SubmitForm', 'actions'],
+    ['ImportData', 'actions'],
+    ['ResetForm', 'actions'],
+    ['Hide', 'actions'],
+    ['SetOCGState', 'actions'],
+    ['Sound', 'media'],
+    ['Movie', 'media'],
+    ['Rendition', 'media'],
+    ['GoTo3DView', 'media'],
+    ['RichMediaExecute', 'media'],
+    ['JavaScript', 'scripts'],
+  ])('takes out %s, on opening and in a link', async (S, what) => {
+    const opening = await write(await source(({ context, catalog }) => catalog.set(name('OpenAction'), context.obj(active(S)))))
+    const link = await write(
+      await source(({ context }, page) => page.node.set(name('Annots'), context.obj([{ Type: 'Annot', Subtype: 'Link', Rect: [0, 0, 9, 9], A: active(S) }] as never))),
+    )
+    for (const { pdf, removed } of [opening, link]) {
+      expect(removed).toEqual([what])
+      expect(latin1(pdf)).not.toMatch(new RegExp(`SECRET|/${S}\\b`))
+    }
+    expect((await read(opening.pdf)).catalog.has(name('OpenAction'))).toBe(false)
+  })
+
+  it('lets a document that opens say only where to start', async () => {
+    const opens = async (make: (page: PDFPage) => object) => {
+      const { pdf, removed } = await write(await source(({ context, catalog }, page) => catalog.set(name('OpenAction'), context.obj(make(page) as never))))
+      return [(await read(pdf)).catalog.has(name('OpenAction')), removed]
+    }
+    expect(await opens(({ ref }) => [ref, 'Fit'])).toEqual([true, []])
+    expect(await opens(({ ref }) => ({ S: 'GoTo', D: [ref, 'Fit'] }))).toEqual([true, []])
+    expect(await opens(({ ref }) => ({ S: 'GoTo', D: [ref, 'Fit'], Next: { S: 'URI', URI: PDFString.of('https://example.com/') } }))).toEqual([false, ['actions']])
+    expect(await opens(() => ({ S: 'URI', URI: PDFString.of('https://example.com/') }))).toEqual([false, ['actions']])
+    expect(await opens(() => ({ S: 'Named', N: 'Print' }))).toEqual([false, ['actions']])
+    expect(await opens(() => ({ N: 'nothing it can do' }))).toEqual([false, ['actions']])
   })
 
   it('takes out XFA, media, attached files and old signatures, and their bytes with them', async () => {

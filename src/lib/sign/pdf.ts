@@ -13,6 +13,7 @@ import {
   type PDFObject,
 } from '@cantoo/pdf-lib'
 import { createCms } from './cms'
+import { mustHaveFit } from './room'
 
 export interface SignPdfOptions {
   privateKey: CryptoKey
@@ -34,7 +35,11 @@ const LOAD = { updateMetadata: false, parseSpeed: ParseSpeeds.Fastest }
 export const SAVE = { useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false, objectsPerTick: Infinity }
 
 /** Without a password it still opens a PDF that only limits what may be done with it, as every reader does. */
-export const loadPdf = (pdf: Uint8Array, password = '') => PDFDocument.load(pdf, { ...LOAD, password })
+export async function loadPdf(pdf: Uint8Array, password = '') {
+  const doc = await PDFDocument.load(pdf, { ...LOAD, password })
+  mustHaveFit()
+  return doc
+}
 
 /**
  * pdf-lib's normal save of what it reads in `pdf` (D5): one copy of each object, found through an exact classic xref.

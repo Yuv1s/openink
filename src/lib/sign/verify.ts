@@ -32,6 +32,8 @@ export interface CheckedSignature {
   signer?: { name: string; email: string; /** Absent when they made it themselves. */ issuer?: string }
   /** As the signer says, in milliseconds. Like the place and the ID, only there when what they signed is unchanged. */
   time?: number
+  /** Whether that time is outside of the certificate's own dates. */
+  outdated?: true
   location?: string
   sessionId?: Uint8Array
 }
@@ -69,7 +71,8 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
   try {
     updates = []
     // An update can take a signature off the list, and whoever checks the file should still hear of it.
-    for (const state of (await StrictPdf.open(bytes)).states()) {
+    const pdf = await StrictPdf.open(bytes)
+    for (const state of pdf.states()) {
       const removed = updates.length > 0
       updates.push(state.sections[0].offset)
       for (const placed of await placedSignatures(state)) {
@@ -85,6 +88,8 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
       for (const placed of skipped) if (!found.some(({ at }) => at?.start === placed.at?.start)) found.push({ ...placed, removed: true })
       need(found.length <= MAX_SIGNATURES)
     }
+    // Another reader may show one that isn't on the document's list, so it can't be said that there is none.
+    need(found.length || !(await pdf.hasRange()))
   } catch (error) {
     return { signatures: [], problem: error instanceof Unclear ? error.reason : 'unclear' }
   }
@@ -270,7 +275,10 @@ async function checkCms(cms: Uint8Array, covered: Uint8Array, dict: Dict, signat
   // Anyone can put someone else's certificate in a file, so it names nobody until its key is known to have signed.
   if (theirs) signature.signer = signerOf(certificate)
   if (!sameBytes(digest.valueBlock.valueHexView, await digestOf(hash, covered))) return 'changed'
-  return theirs ? 'valid' : 'invalid'
+  if (!theirs) return 'invalid'
+  const { time } = said(dict)
+  if (time !== undefined && (time < certificate.notBefore.value.getTime() || time > certificate.notAfter.value.getTime())) signature.outdated = true
+  return 'valid'
 }
 
 /** The one certificate that a signature says is its signer's, and its bytes as they came. */

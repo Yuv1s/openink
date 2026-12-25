@@ -392,6 +392,29 @@ export class StrictPdf {
     return bytes
   }
 
+  /** Whether a signature's range of bytes is written anywhere, also where it is packed. What can't be unpacked can't be told. */
+  async hasRange(): Promise<boolean> {
+    if (hasRange(this.bytes)) return true
+    const read = new Set<number>()
+    for (const [i, { entries }] of this.sections.entries()) {
+      const state = new StrictPdf(this.bytes)
+      state.sections.push(...this.sections.slice(i))
+      state.inflated = this.inflated
+      for (const entry of entries.values()) {
+        if (entry === 'free' || !('packedIn' in entry)) continue
+        const pack = state.entry(entry.packedIn)
+        need(pack && pack !== 'free' && 'offset' in pack)
+        if (read.has(pack.offset)) continue
+        read.add(pack.offset)
+        const { value: dict, stream } = await state.find(new Ref(entry.packedIn, pack.gen))
+        need(stream && dict instanceof Map)
+        if (hasRange(await state.decode(dict, stream))) return true
+      }
+      this.inflated = state.inflated
+    }
+    return false
+  }
+
   private async section(offset: number): Promise<Section> {
     need(offset > 0 && offset < this.bytes.length)
     const parser = new Parser(this.bytes, offset)
@@ -480,6 +503,16 @@ export function namedIndexes(bytes: Uint8Array): Set<number> {
     if (index) named.add(Number(index))
   }
   return named
+}
+
+/** Whether a signature's range of bytes is written here, however its name is spelled. */
+function hasRange(bytes: Uint8Array): boolean {
+  for (let at = bytes.indexOf(0x2f); at >= 0; at = bytes.indexOf(0x2f, at + 1)) {
+    if (bytes[at + 1] !== 0x42 && bytes[at + 1] !== 0x23) continue // B, or # for a letter written as a number
+    const read = charsOf(bytes.subarray(at + 1, at + 29)).replace(/#([\da-f]{2})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+    if (/^ByteRange(?![^\0\t\n\f\r ()<>[\]{}/%])/.test(read)) return true
+  }
+  return false
 }
 
 export function lastIndexOf(bytes: Uint8Array, word: string): number {

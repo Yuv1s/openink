@@ -8,12 +8,12 @@ import {
   EncryptedContentInfo,
   EncryptedData,
   getCrypto,
-  KeyBag,
   PBES2Params,
   PBKDF2Params,
   RSASSAPSSParams,
   PFX,
   PKCS8ShroudedKeyBag,
+  PrivateKeyInfo,
   SafeContents,
 } from 'pkijs'
 import { CertificateError, MAX_CHAIN_BYTES, type CertificateProblem } from './problem'
@@ -64,14 +64,15 @@ const KEY_USAGE = '2.5.29.15'
  */
 export async function readCertificateFile(file: Uint8Array, password: string, now = new Date()): Promise<ImportedCertificate> {
   must(file.length <= MAX_BYTES, 'not-certificate')
-  let held: Awaited<ReturnType<typeof open>>
+  const keys: ReturnType<typeof keyIn>[] = []
+  let certificates: Held[]
   try {
-    held = await open(Uint8Array.from(file).buffer, Uint8Array.from(new TextEncoder().encode(password)).buffer)
+    certificates = await open(Uint8Array.from(file).buffer, Uint8Array.from(new TextEncoder().encode(password)).buffer, keys)
+    must(keys.length === 1, 'no-key')
   } catch (error) {
+    for (const { pkcs8 } of keys) pkcs8.fill(0)
     throw error instanceof CertificateError ? error : new CertificateError('not-certificate', { cause: error })
   }
-  const { keys, certificates } = held
-  must(keys.length === 1, 'no-key')
   const [{ pkcs8, kind }] = keys
   try {
     const { algorithm, owns } = await signing(pkcs8, kind)
@@ -101,8 +102,8 @@ interface Held {
   der: Uint8Array
 }
 
-/** Everything in the file, once its password is known to be right. */
-async function open(file: ArrayBuffer, password: ArrayBuffer) {
+/** The certificates in the file, once its password is known to be right. Its keys go into `keys`, to be wiped also when this fails. */
+async function open(file: ArrayBuffer, password: ArrayBuffer, keys: ReturnType<typeof keyIn>[]) {
   const pfx = PFX.fromBER(file)
   must(pfx.authSafe.contentType === DATA && pfx.macData, 'not-certificate')
   const content = bytesOf(pfx.authSafe.content)
@@ -119,36 +120,55 @@ async function open(file: ArrayBuffer, password: ArrayBuffer) {
   })
   must(right, 'wrong-password')
 
-  const keys: ReturnType<typeof keyIn>[] = []
   const certificates: Held[] = []
   const { safeContents } = AuthenticatedSafe.fromBER(content)
   must(safeContents.length <= MAX_BAGS, 'not-certificate')
   let [rounds, bags] = [0, 0]
   const limited = (encryption: AlgorithmIdentifier) => must((rounds += roundsOf(encryption)) <= MAX_ROUNDS, 'not-certificate')
   for (const part of safeContents) {
-    const { safeBags } = SafeContents.fromBER(await opened(part, password, limited))
-    must((bags += safeBags.length) <= MAX_BAGS, 'not-certificate')
-    for (const { bagValue } of safeBags) {
-      if (bagValue instanceof PKCS8ShroudedKeyBag) {
-        const { encryptionAlgorithm: contentEncryptionAlgorithm, encryptedData: encryptedContent } = bagValue
-        limited(contentEncryptionAlgorithm)
-        const encryptedContentInfo = new EncryptedContentInfo({ contentType: DATA, contentEncryptionAlgorithm, encryptedContent })
-        keys.push(keyIn(await new EncryptedData({ encryptedContentInfo }).decrypt({ password })))
-      } else if (bagValue instanceof KeyBag) {
-        keys.push(keyIn(bagValue.toSchema().toBER()))
-      } else if (bagValue instanceof CertBag && bagValue.parsedValue instanceof Certificate) {
-        certificates.push({ certificate: bagValue.parsedValue, der: new Uint8Array(bytesOf(bagValue.certValue)) })
+    const contents = await opened(part, password, limited)
+    let safeBags: SafeContents['safeBags'] = []
+    try {
+      safeBags = SafeContents.fromBER(contents).safeBags
+      must((bags += safeBags.length) <= MAX_BAGS, 'not-certificate')
+      for (const { bagValue } of safeBags) {
+        if (bagValue instanceof PKCS8ShroudedKeyBag) {
+          const { encryptionAlgorithm: contentEncryptionAlgorithm, encryptedData: encryptedContent } = bagValue
+          limited(contentEncryptionAlgorithm)
+          const encryptedContentInfo = new EncryptedContentInfo({ contentType: DATA, contentEncryptionAlgorithm, encryptedContent })
+          keys.push(keyIn(await new EncryptedData({ encryptedContentInfo }).decrypt({ password })))
+        } else if (bagValue instanceof PrivateKeyInfo) {
+          keys.push(keyIn(bagValue.toSchema().toBER()))
+        } else if (bagValue instanceof CertBag && bagValue.parsedValue instanceof Certificate) {
+          certificates.push({ certificate: bagValue.parsedValue, der: new Uint8Array(bytesOf(bagValue.certValue)) })
+        }
       }
+    } finally {
+      new Uint8Array(contents).fill(0)
+      for (const { bagValue } of safeBags) if (bagValue instanceof PrivateKeyInfo) wipe(bagValue)
     }
   }
-  return { keys, certificates }
+  return certificates
 }
 
 /** A private key and what kind it is. pkijs's own reader fails on a kind it doesn't know, so it couldn't be named. */
-function keyIn(pkcs8: ArrayBuffer) {
-  const { result } = asn1js.fromBER(pkcs8)
-  must(result instanceof asn1js.Sequence, 'not-certificate')
-  return { pkcs8: new Uint8Array(pkcs8), kind: new AlgorithmIdentifier({ schema: result.valueBlock.value[1] }) }
+function keyIn(der: ArrayBuffer) {
+  const pkcs8 = new Uint8Array(der)
+  try {
+    const { result } = asn1js.fromBER(der, { copyInput: false }) // or a second copy of the key would stay behind
+    must(result instanceof asn1js.Sequence, 'not-certificate')
+    return { pkcs8, kind: new AlgorithmIdentifier({ schema: result.valueBlock.value[1] }) }
+  } catch (error) {
+    pkcs8.fill(0)
+    throw error
+  }
+}
+
+/** Wipes a key that pkijs has read: where it was read from, and the copy that its parts were read from. */
+function wipe({ privateKey, parsedKey }: PrivateKeyInfo) {
+  privateKey.valueBlock.valueHexView.fill(0)
+  const part = parsedKey && ('privateExponent' in parsedKey ? parsedKey.privateExponent : parsedKey.privateKey)
+  if (part) new Uint8Array(part.valueBlock.valueHexView.buffer).fill(0)
 }
 
 /** A part of the file as it is without its password. */
