@@ -59,6 +59,7 @@ export function FormShell<Made>({ title, about, submit, destructive, run, why, b
     const form = event.currentTarget
     const data = new FormData(form) // read before the fields are off, when it would be empty
     const set = (now: boolean) => flushSync(() => setWorking((busy.current = now)))
+    form.querySelector<HTMLElement>('[type=submit]')?.focus() // the fields go off, so none can keep the focus
     set(true)
     setFailure('')
     let made: Made | undefined

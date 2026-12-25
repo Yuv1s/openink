@@ -5,7 +5,7 @@ import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, Di
 const STEPS = [
   { icon: FileUp, mouse: 'Drop a PDF', finger: 'Open a PDF', about: 'Contracts, leases, forms: any PDF up to 100 MB.' },
   { icon: Signature, mouse: 'Drag in your signature', finger: 'Tap where you sign', about: 'Draw it, type it or use a photo of it.' },
-  { icon: Download, mouse: 'Finish and download', finger: 'Finish and download', about: 'You get a signed copy that shows if anyone changes it.' },
+  { icon: Download, mouse: 'Finish and download', finger: 'Finish and download', about: 'You get a signed copy. With the seal on, many PDF apps can tell if it was changed later.' },
 ]
 
 interface WelcomeProps {

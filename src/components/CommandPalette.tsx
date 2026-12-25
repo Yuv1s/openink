@@ -124,7 +124,7 @@ function Finder({ commands, onChoose }: { commands: Command[]; onChoose: (comman
         })}
       </ul>
       <p role="status" className={cn('text-pretty text-muted-foreground', !found.length && 'px-4 pb-4')}>
-        {!found.length && 'Nothing is called that. Try another word.'}
+        {!found.length && 'No tool or screen matches that. Try another word.'}
       </p>
     </>
   )

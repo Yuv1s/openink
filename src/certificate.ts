@@ -161,7 +161,7 @@ export function whyNotCertificate({ reason, when }: CertificateError): string {
     case 'no-match':
       return "The private key in this file doesn't belong to any certificate in it. Export them again together."
     case 'unsupported-key':
-      return "OpenInk can't sign with this kind of key. It takes RSA up to 8,192 bits, P-256, P-384 and P-521."
+      return "OpenInk can't sign with this kind of key. It works with RSA up to 8,192 bits, P-256, P-384 and P-521."
     case 'weak-key':
       return "This certificate's key is too short to be safe. OpenInk needs RSA of at least 2,048 bits."
     case 'weak-signature':

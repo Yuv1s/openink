@@ -320,8 +320,8 @@ function Certificate({ certificate, profile, onChanged }: CertificateProps) {
     <Section id="certificate" title="Certificate" said={said}>
       <p className="text-pretty text-muted-foreground">
         {certificate
-          ? 'OpenInk seals your finished PDFs with it, so other apps can tell if a file was changed after you signed it.'
-          : 'It seals your finished PDFs, so other apps can tell if a file was changed after you signed it. OpenInk makes one for you the first time you finish a document.'}
+          ? 'OpenInk can seal your signed PDFs with it, so other apps can tell if a file was changed after you signed it.'
+          : 'It can seal your signed PDFs, so other apps can tell if a file was changed after you signed it. OpenInk makes one for you the first time you finish a document.'}
       </p>
       {certificate && (
         <dl className="grid gap-4 sm:grid-cols-2 [&_dd]:wrap-anywhere [&_dt]:text-muted-foreground">
@@ -409,7 +409,7 @@ function Defaults({ profile, keep }: { profile: Profile; keep: Keep }) {
   const [said, save] = useKeeping(keep)
   return (
     <Section id="defaults" title="Defaults" said={said}>
-      <p className="text-pretty text-muted-foreground">How new things start. What you already placed doesn't change.</p>
+      <p className="text-pretty text-muted-foreground">What new items start with. What you've already placed doesn't change.</p>
       <div className="grid items-start gap-4 sm:grid-cols-2">
         <Choice label="Date format" value={profile.dateFormat ?? DATE_FORMATS[0]} options={formatsFor(today())} onChoose={(dateFormat) => void save({ dateFormat })} />
         <div className="grid gap-2.5 pointer-coarse:gap-2">
@@ -428,7 +428,7 @@ function Defaults({ profile, keep }: { profile: Profile; keep: Keep }) {
         Items snap to the page, its text and each other. Hold Alt to move one freely.
       </Tick>
       <Tick label="Flatten when you finish" checked={profile.flatten ?? true} onChecked={(flatten) => void save({ flatten })}>
-        What you placed becomes part of the page, so it can't be moved in another app.
+        What you placed becomes part of the page.
       </Tick>
     </Section>
   )
@@ -464,7 +464,7 @@ function Data({ documents, used, certificate }: Kept) {
         {documents === 0 ? 'No documents are' : documents === 1 ? '1 document is' : `${documents} documents are`} kept on this device.
         {used !== undefined && ` OpenInk takes up about ${megabytes(used)}, the app itself included.`}
       </p>
-      <p className="text-pretty text-muted-foreground">A backup is one file with all of it, which only your passphrase opens. Use it to move to another device, or in case you lose this one.</p>
+      <p className="text-pretty text-muted-foreground">A backup is one file with everything you keep here. Only your passphrase opens it. Use it to move to another device, or in case you lose this one.</p>
       <div className="flex flex-wrap gap-2">
         <Button ref={buttons.backUp} variant="outline" onClick={() => start('backUp')}>
           <Download className="size-5" strokeWidth={1.5} aria-hidden />

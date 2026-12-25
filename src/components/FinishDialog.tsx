@@ -37,12 +37,12 @@ const COUNTED: Record<ItemType, [one: string, more: string]> = {
 const LEFT_OUT: Record<Removed, string> = {
   scripts: 'scripts',
   actions: 'buttons and links that run something or send data',
-  xfa: 'an XFA form (most apps no longer show these)',
+  xfa: 'an old kind of form (XFA) that most apps no longer show',
   media: 'media (video, sound or 3D)',
   files: 'attached files',
   signatures: 'earlier digital signatures (any change breaks them)',
   portfolio: 'the portfolio view that lists its files',
-  notes: 'notes or filled-in fields that would cover what you added, or that OpenInk cannot draw',
+  notes: "notes or filled-in fields that would cover what you added, or that OpenInk can't draw",
   'covered-files': 'attached files whose icons were where you added something',
 }
 
@@ -65,7 +65,7 @@ function summary(items: readonly Item[]) {
 function whyNot(error: unknown, certificate?: CertificateRecord) {
   if (error instanceof OpenError && error.reason === 'other-certificate' && certificate) {
     const { name, email } = certificate
-    return `Another tab has just set up the seal for “${name}”${email && ` (${email})`}. If that's right, finish again.`
+    return `Another tab has just set up the seal for “${name}”${email && ` (${email})`}. If that's right, choose Finish and download again.`
   }
   if (error instanceof OpenError || error instanceof StoreError) return explain(error)
   if (error instanceof CertificateError) return "This certificate and its key don't belong together. Import your certificate again in Settings."
@@ -305,7 +305,7 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
           {/* A form that is drawn anew would lose any script Helvetica hasn't got. */}
           {!redraws && items.some((item) => textOf(item) !== undefined) && (
             <Tick label="Flatten" checked={flatten} onChecked={setFlatten}>
-              Makes everything you added a permanent part of the page. If you turn this off, text and dates you added can still be changed in other apps, unless something covers them.
+              Makes everything you added part of the page. If you turn this off, text and dates you added can still be changed in other apps, unless something covers them.
             </Tick>
           )}
           {files.length > MOST_LISTED && <p>This PDF has {files.length.toLocaleString('en')} files attached, too many to list here, so the copy leaves them out.</p>}

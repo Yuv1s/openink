@@ -11,7 +11,7 @@ import { explain, readAdded, type Added, type AskPassword } from '@/opening'
 const LOSES: Record<Added['loses'][number], string> = {
   bookmarks: 'Its bookmarks are left out.',
   files: 'The files attached to it are left out.',
-  fields: 'What is filled in on its form becomes part of the page.',
+  fields: "What's filled in on its form becomes part of the page.",
 }
 const pagesIn = (count: number) => (count === 1 ? '1 page' : `${count.toLocaleString('en')} pages`)
 

@@ -54,7 +54,7 @@ function Import({ was, onDone, busy, onCancel }: FormProps) {
     try {
       const kind = file && (await backupKind(file))
       setIsBackup(kind === 'certificate')
-      if (kind === 'everything') setWrong({ file: 'This is a backup of everything. Restore it under Data, further down.' })
+      if (kind === 'everything') setWrong({ file: 'This is a backup of everything. Close this, then choose Restore a backup under Data.' })
     } catch (error) {
       setIsBackup(false)
       if (error instanceof BackupError) setWrong({ file: whyNotBackup(error) })
@@ -69,7 +69,7 @@ function Import({ was, onDone, busy, onCancel }: FormProps) {
       submit={['Import', 'Importing…']}
     >
       <Field label="Certificate file" name="file" type="file" className="py-[7px] file:mr-3 pointer-coarse:py-[9px]" accept=".p12,.pfx,.openink,application/x-pkcs12" problem={wrong.file} onInput={(event) => void chosen(event.currentTarget.files?.[0])} onValue={() => {}} />
-      <Field label={isBackup ? 'Passphrase of the backup' : 'Password of the file'} name="password" type="password" autoComplete="off" problem={wrong.password} onValue={clear} />
+      <Field label={isBackup ? 'Backup passphrase' : 'File password'} name="password" type="password" autoComplete="off" problem={wrong.password} onValue={clear} />
       {!isBackup && (<Field
         label="New passphrase"
         name="passphrase"

@@ -144,11 +144,11 @@ function Open({ onDone, ...inside }: { onDone: (checked: Checked) => void } & In
       {...inside}
       {...{ run, onDone }}
       title="Restore a backup"
-      about="OpenInk checks the whole file first. Nothing on this device changes until you say so."
+      about="OpenInk checks the whole file first. Nothing on this device changes until you say so. Restore only a backup you made yourself."
       submit={['Check backup', 'Checking…']}
     >
       <Field label="Backup file" name="file" type="file" className="py-[7px] file:mr-3 pointer-coarse:py-[9px]" problem={wrong.file} onValue={clear} />
-      <Field label="Passphrase of the backup" name="passphrase" type="password" autoComplete="off" problem={wrong.passphrase} onValue={clear} />
+      <Field label="Backup passphrase" name="passphrase" type="password" autoComplete="off" problem={wrong.passphrase} onValue={clear} />
     </FormShell>
   )
 }
