@@ -1,4 +1,5 @@
 import { DATE_FORMATS } from '../edit/text'
+import { MOST_LETTERS, MOST_WRITTEN } from '../edit/form'
 import { MOST_PAGES } from '../edit/pages'
 import type { Step } from '../edit/items'
 import type { DocumentRecord, Everything, Profile, SourceRecord } from '../store'
@@ -11,6 +12,8 @@ import { BackupError } from './file'
 type Check = (value: unknown) => boolean
 
 const text: Check = (value) => typeof value === 'string'
+// More than a form takes, as a backup that is refused is lost: an input method can go over the most while it writes.
+const filled: Check = (value) => typeof value === 'string' && value.length <= MOST_LETTERS * 2
 const id: Check = (value) => typeof value === 'string' && value.length > 0 && value.length <= 100
 const number: Check = (value) => typeof value === 'number' && Number.isFinite(value)
 const size: Check = (value) => number(value) && (value as number) > 0
@@ -49,7 +52,7 @@ const item = both(
 )
 
 const patches = (check: Check) => list(both(shape({ at: count, before: maybe(check), after: maybe(check) }), (patch) => record(patch) && !!(patch.before ?? patch.after)))
-const step = either(patches(item), shape({ pages: patches(page), items: patches(item) }), shape({ field: text, before: maybe(text), after: maybe(text) }))
+const step = either(patches(item), shape({ pages: patches(page), items: patches(item) }), shape({ field: text, before: maybe(filled), after: maybe(filled) }))
 
 const signed = shape({
   revision,
@@ -74,7 +77,7 @@ const everything = shape({
       pages: both(list(page, MOST_PAGES), (pages) => (pages as unknown[]).length > 0),
       baseId: maybe(id),
       items: list(item),
-      formValues: (value) => record(value) && Object.values(value).every(text),
+      formValues: (value) => record(value) && Object.values(value).every(filled) && Object.values(value).join('').length <= MOST_WRITTEN * 5,
       createdAt: number,
       updatedAt: number,
       thumbnail: maybe(file('image/png')),

@@ -71,6 +71,9 @@ test.each<[string, Parameters<typeof broken>[0]]>([
   ['two histories of a document', ({ history }) => history.push({ ...history[0] })],
   ['a revision that none can come after', ({ documents }) => (documents[0].revision = Number.MAX_SAFE_INTEGER)],
   ['a filled-in field that is no text', ({ documents }) => (documents[0].formValues = { 'person.name': { toString: 1 } })],
+  ['a filled-in field that is far too long', ({ documents }) => (documents[0].formValues = { 'person.name': 'a'.repeat(20_001) })],
+  ['a field to come back to that is far too long', ({ history }) => (history[0].undo = [{ field: 'person.name', before: 'a'.repeat(20_001) }])],
+  ['more filled in than anyone types', ({ documents }) => (documents[0].formValues = Object.fromEntries(Array.from({ length: 101 }, (_, n) => [`f${n}`, 'a'.repeat(10_000)])))],
   ['a field to come back to that is no text', ({ history }) => (history[0].undo = [{ field: 'person.name', before: 1 }])],
   ['a profile that is a list', (all) => (all.profile = [])],
 ])('refuses %s', (_, change) => {

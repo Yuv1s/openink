@@ -71,8 +71,8 @@ export const saysOf = (field: Field, value: string) =>
 // Far more than a form for people has, so that no file can hold up the page (§9).
 const MOST_FIELDS = 5_000
 const MOST_OPTIONS = 50_000 // of all its dropdowns together
-const MOST_LETTERS = 10_000 // of a value
-const MOST_WRITTEN = 200_000 // letters in all its values together
+export const MOST_LETTERS = 10_000 // of a value
+export const MOST_WRITTEN = 200_000 // letters in all its values together
 const MOST_CELLS = 200 // of a field
 const TIME_LIMIT_MS = 5_000
 
@@ -252,7 +252,7 @@ export function layField(field: Field, value: string): Look {
   const line = text.replaceAll('\n', ' ')
   const letters = field.cells ? [...line] : [line]
   const cell = field.cells ? w / Math.max(field.cells, letters.length) : w - pad.x * 2
-  const widest = Math.max(0, ...letters.map((letter) => widthOf(letter, 1)))
+  const widest = letters.reduce((most, letter) => Math.max(most, widthOf(letter, 1)), 0)
   const size = Math.min(most, (h - pad.y * 2) / LINE_HEIGHT, widest ? cell / widest : Infinity)
   const y = (h - size * LINE_HEIGHT) / 2 + baselineIn(size)
   const lines = letters.map((text, n) => ({ text, x: field.cells ? cell * (n + 0.5) - widthOf(text, size) / 2 : startOf(field, text, size, w, pad.x), y }))

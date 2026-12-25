@@ -59,7 +59,7 @@ export function widthOf(text: string, size: number, font = FONTS.plain) {
   const measure = rulerNow()
   measure.textRendering = 'geometricPrecision' // as typeIn draws it
   measure.font = `100px ${font}`
-  return (Math.max(...linesIn(text).map((line) => measure.measureText(line).width)) * size) / 100
+  return (linesIn(text).reduce((most, line) => Math.max(most, measure.measureText(line).width), 0) * size) / 100
 }
 
 /** Breaks lines that are wider than `room`: at a space, which goes, or in a word that is wider than that by itself. */
@@ -68,8 +68,13 @@ export function breakLines(text: string, room: number, size: number, font?: stri
   return linesIn(text)
     .map((line) => {
       let broken = ''
-      while (line.length > 1 && !fits(line)) {
-        let [most, over] = [1, line.length]
+      for (;;) {
+        // Only as far as a line reaches, as measuring all that is left for each line takes seconds for a long text.
+        let [most, over] = [1, 2]
+        while (over < line.length && fits(line.slice(0, over))) [most, over] = [over, over * 2]
+        // All of it can fit where its start doesn't: an emoji of several is wider in parts.
+        if (over * 4 >= line.length && (line.length < 2 || fits(line))) break
+        over = Math.min(over, line.length)
         while (over - most > 1) {
           const half = (most + over) >> 1
           if (fits(line.slice(0, half))) most = half

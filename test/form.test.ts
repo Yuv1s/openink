@@ -6,6 +6,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { filledIn, isMark, isMissing, layField, readForm, saysOf, type Field } from '../src/lib/edit/form'
+import { breakLines } from '../src/lib/edit/text'
 import { readPdf, writePdf, type Filled } from '../src/lib/export/write'
 import { createSelfSignedCertificate, createSessionId, signPdf } from '../src/lib/sign'
 import { checkSignedPdf, outDir } from './helpers/pdftools'
@@ -478,10 +479,31 @@ describe('what is filled in on a form', () => {
   })
 })
 
+it('looks only at the start of a tooltip that is very long', async () => {
+  const pdf = await source((doc, page) => {
+    addWidget(doc, page, { FT: 'Tx', T: PDFString.of('a'), TU: PDFString.of('x'.repeat(100_000)) })
+  })
+  expect([...(await readPdf([{ pdf }])).form.tips.values()]).toEqual([`${'x'.repeat(200)}… (100000 characters)`])
+})
+
+it('reads a tooltip that many fields share only once', async () => {
+  const pdf = await source((doc, page) => {
+    const tip = doc.context.register(PDFString.of('Shared by all'))
+    for (let n = 0; n < 20; n++) addWidget(doc, page, { FT: 'Tx', T: PDFString.of(`f${n}`), TU: tip })
+  })
+  const decode = vi.spyOn(PDFString.prototype, 'decodeText')
+  const { tips } = (await readPdf([{ pdf }])).form
+  const times = decode.mock.results.filter(({ value }) => value === 'Shared by all').length
+  decode.mockRestore()
+  expect([tips.size, times]).toEqual([20, 1])
+})
+
 describe('how a field looks', () => {
   // Every letter is half as wide as the text is high, and stands four fifths down its line.
+  let measured = 0 // letters
   beforeAll(() => {
     const ruler = { font: '', measureText: (text: string) => {
+      measured += text.length
       const size = Number(/^(\d+)px/.exec(ruler.font)![1])
       return { width: (text.length * size) / 2, fontBoundingBoxAscent: size, fontBoundingBoxDescent: size / 4 }
     } }
@@ -514,6 +536,36 @@ describe('how a field looks', () => {
     for (const line of lines) expect((line.text.length * size) / 2).toBeLessThanOrEqual(100)
     expect(lines.at(-1)!.y).toBeLessThan(39)
     expect(look('one\ntwo', { h: 60, multiLine: true })).toMatchObject({ size: 12, lines: [{ text: 'one', x: 2, y: 13 }, { text: 'two', x: 2, y: 28 }] })
+  })
+
+  it('looks at a long text only a few times, however narrow its field', () => {
+    for (const [w, h] of [[6, 14_000], [24, 2_000], [204, 100]]) {
+      measured = 0
+      const { lines } = look('some words '.repeat(900), { w, h, multiLine: true })
+      expect(lines.length).toBeGreaterThan(5)
+      expect(measured).toBeLessThan(500_000) // it was millions
+    }
+    expect(look('\n'.repeat(200_000), { multiLine: true }).lines).toHaveLength(200_001)
+  })
+
+  it('breaks lines at a space, else in a word, and never in one that fits', () => {
+    const broken = (text: string, letters: number) => breakLines(text, letters * 5, 10)
+    for (const [text, letters, lines] of [
+      ['', 3, ''],
+      ['a', 0, 'a'],
+      ['abc', 0, 'a\nb\nc'],
+      ['abcdefg', 3, 'abc\ndef\ng'],
+      ['one two three', 7, 'one two\nthree'],
+      [' ab cd', 3, ' ab\ncd'],
+      ['one\n\ntwo', 9, 'one\n\ntwo'],
+      ['a😀b', 2, 'a😀\nb'],
+    ] as const) expect(broken(text, letters)).toBe(lines)
+    // A family is one picture, narrower than what it is made of.
+    const ruler = document.createElement('canvas').getContext('2d')!
+    const usual = ruler.measureText
+    ruler.measureText = (text) => usual(text === '👨‍👩‍👧' ? 'ab' : text)
+    expect(broken('👨‍👩‍👧', 2)).toBe('👨‍👩‍👧')
+    ruler.measureText = usual
   })
 
   it('has a size to type in while it is empty', () => {

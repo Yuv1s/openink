@@ -331,6 +331,9 @@ it('names nobody until their key is known to have signed, and gives no time or p
 it('marks what does not show, and leaves what a letter needs', () => {
   for (const hidden of ['\u3164', '\u115f', '\uffa0', '\u2800', '\u2028', '\u202e', '\u200b', '\u034f']) expect(readable(`A${hidden}B`)).toBe('A\ufffdB')
   for (const name of ['\u2764\ufe0f', '\u845b\u{e0100}', '\u0915\u094d\u200d\u0937', 'Zo\u00eb']) expect(readable(name)).toBe(name)
+  const start = 'a'.repeat(200)
+  for (const length of [256, 512, 513, 1_000_000]) expect(readable('a'.repeat(length))).toBe(`${start}… (${length} characters)`)
+  expect(readable('a'.repeat(255))).toHaveLength(255)
 })
 
 it('does not take packed objects that share their bytes', async () => {

@@ -270,7 +270,7 @@ function destinations(context: PDFContext, catalog: PDFDict) {
   return places
 }
 
-export const nameOf = (value: PDFObject | undefined) =>
+const nameOf = (value: PDFObject | undefined) =>
   value instanceof PDFName || value instanceof PDFString || value instanceof PDFHexString ? value.decodeText() : undefined
 
 /** Has a link say where it goes by the page itself, and takes off one to a page that is gone. */

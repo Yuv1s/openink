@@ -16,7 +16,7 @@ import {
 import type { Rect, Rotation } from '../edit/geometry'
 import { readable } from '../outside'
 import { formOf, hex, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
-import { assemble, contentOf, decoded, join, nameOf, type Part } from './assemble'
+import { assemble, contentOf, decoded, join, type Part } from './assemble'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
 export interface PageBox {
@@ -583,10 +583,10 @@ function statesOf(button: PDFDict) {
 }
 
 /** What a widget or a field above it is called for people. */
-function tipOf(widget: PDFDict) {
+function tipOf(widget: PDFDict, shown: ReturnType<typeof readOnce>) {
   let from: PDFObject | undefined = widget
   for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
-    const tip = nameOf(from.lookup(name('TU')))
+    const tip = shown(from.lookup(name('TU')))
     if (tip) return tip
     from = from.lookup(name('Parent'))
   }
@@ -596,6 +596,7 @@ const TABS = new Map<string, 'rows' | 'columns'>([['/R', 'rows'], ['/C', 'column
 
 function formIn(doc: PDFDocument): FormPlaces {
   const redrawn = redraws(doc)
+  const shown = readOnce()
   const form: FormPlaces = { pages: [], buttons: new Map(), tips: new Map() }
   doc.getPages().forEach(({ node }, index) => {
     for (const entry of annotationsOf(node)) {
@@ -603,7 +604,7 @@ function formIn(doc: PDFDocument): FormPlaces {
       if (!(widget instanceof PDFDict) || widget.lookup(name('Subtype')) !== name('Widget')) continue
       if (form.pages.at(-1)?.index !== index) form.pages.push({ index, tabs: TABS.get(String(node.lookup(name('Tabs')))) })
       if (!(entry instanceof PDFRef)) continue
-      const tip = tipOf(widget)
+      const tip = tipOf(widget, shown)
       if (tip) form.tips.set(idOf(entry), tip)
       const { states, ons, now, on } = statesOf(widget)
       if (!(states instanceof PDFDict && ons.length)) continue
@@ -775,11 +776,10 @@ const TRIGGERED = new Set(
 )
 const FILE_KEYS = ['F', 'UF', 'DOS', 'Mac', 'Unix']
 
-/** What the attached files that are left after `clean` are called: once for each file that something names. */
-function attachedTo({ context }: PDFDocument) {
-  const files: string[] = []
-  const read = new Map<PDFObject, string>() // a million files can share one long name
-  const nameOf = (text: PDFObject | undefined) => {
+/** Reads names as they can be shown, each only once: a million files or fields can share one long name. */
+function readOnce() {
+  const read = new Map<PDFObject, string>()
+  return (text: PDFObject | undefined) => {
     if (!(text instanceof PDFString || text instanceof PDFHexString)) return ''
     let shown = read.get(text)
     if (shown === undefined) {
@@ -788,6 +788,12 @@ function attachedTo({ context }: PDFDocument) {
     }
     return shown
   }
+}
+
+/** What the attached files that are left after `clean` are called: once for each file that something names. */
+function attachedTo({ context }: PDFDocument) {
+  const files: string[] = []
+  const nameOf = readOnce()
   const visit = (object: PDFObject | undefined) => {
     if (object instanceof PDFStream) return visit(object.dict)
     if (object instanceof PDFArray) return object.asArray().forEach(visit)
