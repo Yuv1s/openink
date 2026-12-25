@@ -116,7 +116,11 @@ test('a document is opened, signed and downloaded with only the keyboard', async
   await expect(pad).toBeVisible()
   if (!(await pad.getByRole('tab', { name: 'Type' }).and(focused).count())) {
     if (!(await pad.getByRole('tab').and(focused).count())) await tabTo(/^(Draw|Type|Upload)$/)
-    for (let n = 0; n < 3 && !(await pad.getByRole('tab', { name: 'Type', selected: true }).count()); n++) await page.keyboard.press('ArrowRight')
+    for (let n = 0; n < 3 && !(await pad.getByRole('tab', { name: 'Type', selected: true }).and(focused).count()); n++) {
+      const from = (await focused.elementHandle())!
+      await page.keyboard.press('ArrowRight')
+      await expect.poll(() => from.evaluate((one) => one === document.activeElement)).toBe(false) // the tabs move the focus a moment later
+    }
   }
   await tabTo('Use signature')
   await page.keyboard.press('Enter')
