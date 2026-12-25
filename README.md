@@ -4,7 +4,7 @@ Sign PDFs in your browser. Drop one in, add your signature, and download it. You
 
 **Use it:** https://yuv1s.github.io/openink/
 
-OpenInk is free and open source. It has no account, no server to upload to, and no analytics. After your first visit it works offline, and most browsers can install it as an app.
+OpenInk is free and open source. It has no account, no server to upload to, and no analytics; [here is how that was checked](docs/local-proof.md). After your first visit it works offline, and most browsers can install it as an app.
 
 <p>
   <img src="docs/images/laptop.png" height="400" alt="An offer letter open in OpenInk on a laptop, with a signature, name and date filled in">
