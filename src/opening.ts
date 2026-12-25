@@ -1,4 +1,4 @@
-import { ownCertificate } from '@/certificate'
+import { hasEnded, ownCertificate, signingKeyOf } from '@/certificate'
 import { PagesError, type Editor } from '@/lib/edit/editor'
 import { MOST_PAGES, partsOf, samePages, sourcesOf } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
@@ -6,7 +6,7 @@ import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
+import { addDocument, getCertificate, getDocument, getEdit, getSources, keepSigned, StoreError, type CertificateRecord, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
 import { askWriter, until } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
@@ -14,7 +14,7 @@ const VERIFY_TIMEOUT_MS = 20_000
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate' | 'no-password' | 'too-large-together' | 'too-many-together'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate' | 'ended-certificate' | 'no-password' | 'too-large-together' | 'too-many-together'
 
   constructor(reason: OpenError['reason']) {
     super(`Can't open: ${reason}`)
@@ -209,8 +209,8 @@ export interface FinishChoices {
   flatten: boolean
   /** Leaves in the files attached to the original (D34). */
   keepFiles: boolean
-  /** Seals it with this device's certificate, which is made for this person if there is none yet. */
-  seal?: { name: string; email: string; location: string }
+  /** Seals it with the certificate that has this fingerprint, or with one that is made for this person if there is none yet. */
+  seal?: { location: string } & ({ fingerprint: string } | { name: string; email: string })
 }
 
 export interface Finished {
@@ -222,6 +222,11 @@ export interface Finished {
 
 const noSpace = (error: unknown) => error instanceof StoreError && error.reason === 'no-space'
 const notShown = (error: unknown) => (error instanceof StoreError && error.reason === 'changed' ? new OpenError('not-shown') : error)
+
+const isOf = ({ kind, name, email, fingerprint }: CertificateRecord, seal: NonNullable<FinishChoices['seal']>) =>
+  'fingerprint' in seal ? fingerprint === seal.fingerprint : kind === 'self' && name === seal.name && email === seal.email
+
+const chainOf = (certificate: CertificateRecord) => [certificate.certificate, ...(certificate.kind === 'imported' ? certificate.issuers : [])]
 
 /**
  * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12). Only
@@ -236,11 +241,13 @@ export async function finishDocument(
   signal: AbortSignal,
 ): Promise<Finished> {
   const { signer, flatten, keepFiles, seal } = choices
-  const [stored, edit, certificate] = await until(signal, Promise.all([getDocument(id), getEdit(id), seal && ownCertificate(seal, signal)]))
+  const [stored, edit, certificate] = await until(signal, Promise.all([getDocument(id), getEdit(id), seal && ('fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))]))
   if (!stored || !edit) throw new OpenError('gone')
   if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
-  // Made in another tab meanwhile, for someone else than the dialog says.
-  if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
+  // Changed in another tab meanwhile, so it isn't what the dialog says.
+  const privateKey = certificate && signingKeyOf(certificate)
+  if (seal && !(privateKey && isOf(certificate, seal))) throw new OpenError('other-certificate')
+  if (certificate && hasEnded(certificate)) throw new OpenError('ended-certificate')
   const { items, pictures } = edit
   const made = { revision, signer, flatten, keepFiles, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
   const files = await until(signal, filesOf(stored, pages))
@@ -262,7 +269,7 @@ export async function finishDocument(
     sessionId,
     flatten,
     keepFiles,
-    seal: seal && certificate && { certificate, location: seal.location },
+    seal: seal && privateKey && { privateKey, certificateChain: chainOf(certificate), location: seal.location },
     signal,
   })
   const pdf = new Blob([written as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
@@ -308,6 +315,8 @@ export function explain(error: unknown): string {
       return "This document isn't on this device anymore."
     case 'moved-on':
       return 'This document changed in another tab. Look at it again below, then download it.'
+    case 'ended-certificate':
+      return "Your certificate has ended, so it can't seal this. Import a new one in Settings, or finish without the seal."
     case 'not-shown':
       return 'This document changed in another tab. Go back to Home and open it again to see it as it is now, then finish.'
     case 'no-password':

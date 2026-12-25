@@ -4,7 +4,7 @@ import { inkOf, NAMES, type Item, type ItemType } from '../edit/items'
 import { lineOf } from '../edit/parts'
 import { partsOf } from '../edit/pages'
 import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today } from '../edit/text'
-import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
+import type { PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine } from './paint'
 import type { Job, Source, Stamp, Written } from './write'
@@ -33,7 +33,7 @@ export interface Finishing {
   /** Leaves in the files attached to the first source (D34). */
   keepFiles: boolean
   /** Seals it with a digital signature. */
-  seal?: { certificate: CertificateRecord; location: string }
+  seal?: { privateKey: CryptoKey; /** DER, the signer's first. */ certificateChain: readonly Uint8Array[]; location: string }
   signal: AbortSignal
 }
 
@@ -44,10 +44,8 @@ export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
     over,
     prepare(rest, over).then((write) => {
       if (!seal) return askWriter({ write }, over)
-      const { signingKey: privateKey, certificate } = seal.certificate
       const { sessionId } = rest
-      const signing = { privateKey, certificateChain: [certificate], sessionId, signingTime: new Date(), location: seal.location || undefined }
-      return askWriter({ write, seal: signing }, over)
+      return askWriter({ write, seal: { ...seal, sessionId, signingTime: new Date(), location: seal.location || undefined } }, over)
     }),
   )
 }

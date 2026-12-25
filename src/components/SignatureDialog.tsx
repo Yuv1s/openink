@@ -31,6 +31,11 @@ export interface Picking {
   askName: boolean
   /** It can be left out, and what comes after it still asked for. */
   skips?: boolean
+  /** One is made to be kept, not to be placed now. */
+  keeps?: boolean
+  /** What the person said they are, where they aren't the first letters of the name. */
+  initials?: string
+  ink?: string
 }
 
 interface PickerProps {
@@ -97,8 +102,8 @@ function Picker({ picking, isOver, onName, onCancel, onSkip, onUse }: PickerProp
   const leave = picking.skips ? { says: 'Skip', go: onSkip } : { says: 'Cancel', go: onCancel }
   const [saved, setSaved] = useState(picking.saved)
   const [name, setName] = useState(picking.name)
-  const [step, setStep] = useState<'name' | 'saved' | 'new'>(picking.askName ? 'name' : 'saved')
-  const [ink, setInk] = useState(INKS[0].color)
+  const [step, setStep] = useState<'name' | 'saved' | 'new'>(picking.askName ? 'name' : picking.keeps ? 'new' : 'saved')
+  const [ink, setInk] = useState(picking.ink ?? INKS[0].color)
   const [wanted, setWanted] = useState(true)
   const busy = useRef(false) // one at a time, whichever tab it is from: a second click would save it twice
 
@@ -140,7 +145,7 @@ function Picker({ picking, isOver, onName, onCancel, onSkip, onUse }: PickerProp
       busy.current = false
     }
   }
-  const maker = { kind, ink, onInk: setInk, finish: { kind, unable, wanted, onWanted: setWanted, leave, onFinish: finish } }
+  const maker = { kind, ink, onInk: setInk, finish: { kind, unable, wanted, keeps: picking.keeps, onWanted: setWanted, leave, onFinish: finish } }
   return (
     <Tabs defaultValue="draw" className="min-w-0 short:gap-2">
       <div className="grid gap-4 short:grid-cols-[1fr_auto] short:items-center">
@@ -161,7 +166,7 @@ function Picker({ picking, isOver, onName, onCancel, onSkip, onUse }: PickerProp
         <DrawSignature {...maker} />
       </TabsContent>
       <TabsContent value="type" forceMount tabIndex={-1}>
-        <TypeSignature {...maker} name={name} />
+        <TypeSignature {...maker} name={name} initials={picking.initials} />
       </TabsContent>
       <TabsContent value="upload" forceMount tabIndex={-1}>
         <UploadSignature {...maker} />
@@ -189,6 +194,8 @@ interface FinishProps {
   kind: SignatureKind
   /** Why it can't be saved. */
   unable: string | false
+  /** It is only kept, so there is nothing to choose. */
+  keeps?: boolean
   wanted: boolean
   onWanted: (wanted: boolean) => void
   leave: Leave
@@ -205,7 +212,7 @@ export interface MakerProps {
 }
 
 /** Whether to keep what was made, and using it. `make` is there once there is something to use. */
-export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }: FinishProps & { make?: () => Promise<NewSignature> }) {
+export function Finish({ make, kind, unable, keeps, wanted, onWanted, leave, onFinish }: FinishProps & { make?: () => Promise<NewSignature> }) {
   const [problem, setProblem] = useState<string>()
 
   const finish = async () => {
@@ -213,7 +220,7 @@ export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }
     try {
       await onFinish(make)
     } catch (error) {
-      const unsaved = error instanceof StoreError ? ' Or untick the box below to use it here without saving it.' : ''
+      const unsaved = error instanceof StoreError && !keeps ? ' Or untick the box below to use it here without saving it.' : ''
       setProblem(explain(error) + unsaved)
     }
   }
@@ -227,7 +234,7 @@ export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }
         </p>
       )}
       <PickerFooter>
-        {!unable && (
+        {!unable && !keeps && (
           <label className="mr-auto flex items-center gap-2.5 max-sm:w-full pointer-coarse:min-h-11 short:w-auto">
             <input
               type="checkbox"
@@ -242,7 +249,7 @@ export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }
           {leave.says}
         </Button>
         <Button aria-disabled={!make} onClick={finish}>
-          Use {kind}
+          {keeps ? 'Save' : 'Use'} {kind}
         </Button>
       </PickerFooter>
     </div>

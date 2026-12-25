@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, FileText, ShieldCheck, Trash2 } from 'lucide-react'
+import { Download, FileText, Settings, ShieldCheck, Trash2 } from 'lucide-react'
 import { BlobImage } from '@/components/BlobImage'
 import { DropZone } from '@/components/DropZone'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
@@ -95,10 +95,16 @@ export function Home() {
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 sm:px-8">
       <header className="flex h-16 shrink-0 items-center justify-between">
         <h1 className="text-lg font-semibold">OpenInk</h1>
-        <a href="#/verify" className={cn(buttonVariants({ variant: 'ghost' }), '-mr-2')}>
-          <ShieldCheck className="size-5" strokeWidth={1.5} aria-hidden />
-          Verify a PDF
-        </a>
+        <nav aria-label="OpenInk" className="-mr-2 flex">
+          <a href="#/verify" className={buttonVariants({ variant: 'ghost' })}>
+            <ShieldCheck className="size-5" strokeWidth={1.5} aria-hidden />
+            Verify a PDF
+          </a>
+          <a href="#/settings" title="Settings" className={cn(buttonVariants({ variant: 'ghost' }), 'pointer-coarse:min-w-11')}>
+            <Settings className="size-5" strokeWidth={1.5} aria-hidden />
+            <span className="max-sm:sr-only">Settings</span>
+          </a>
+        </nav>
       </header>
 
       <main className="flex flex-1 flex-col gap-12 pt-2 pb-12 sm:pt-6">
@@ -148,7 +154,11 @@ export function Home() {
         )}
       </main>
 
-      <footer className="pb-6 text-center text-sm text-muted-foreground">Your files never leave this device.</footer>
+      <footer className="pb-6 text-center text-sm text-muted-foreground">
+        <a href="#/settings/about" className="rounded-xs underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+          Your files never leave this device.
+        </a>
+      </footer>
 
       {dialog}
     </div>

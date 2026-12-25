@@ -1,4 +1,4 @@
-import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
+import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
 import { samePages } from '../edit/pages'
 import type { Item, ProfileField, SignatureKind, Step } from '../edit/items'
 import type { DateFormat } from '../edit/text'
@@ -61,20 +61,39 @@ export interface SignedCopy {
 /** Whether the finished copy is of the document as it is now (D11). */
 export const isSigned = ({ revision, signed }: DocumentRecord) => signed?.revision === revision
 
-/** The certificate this device signs with (D3, D6). */
-export interface CertificateRecord {
-  kind: 'self'
+interface AnyCertificate {
   name: string
   email: string
   /** DER. */
   certificate: Uint8Array
   /** SHA-256 of the certificate, in hex. */
   fingerprint: string
+}
+
+/** The free one that OpenInk makes (D3, D6). */
+export interface OwnCertificate extends AnyCertificate {
+  kind: 'self'
   signingKey: CryptoKey
   /** Opens `encryptedKey`, the PKCS#8 private key, which is only for making a backup. */
   deviceKey: CryptoKey
   encryptedKey: { nonce: Uint8Array; ciphertext: ArrayBuffer }
 }
+
+/** One the person brought, whose key only their passphrase opens (D6, D17). Its email can be empty. */
+export interface BroughtCertificate extends AnyCertificate {
+  kind: 'imported'
+  /** DER: who issued it, who issued that, and so on. */
+  issuers: Uint8Array[]
+  issuer?: string
+  /** In milliseconds. */
+  validTo: number
+  algorithm: RsaHashedImportParams | EcKeyImportParams
+  /** The PKCS#8 private key. */
+  encryptedKey: { salt: Uint8Array<ArrayBuffer>; nonce: Uint8Array<ArrayBuffer>; ciphertext: ArrayBuffer }
+}
+
+/** The certificate this device signs with. */
+export type CertificateRecord = OwnCertificate | BroughtCertificate
 
 /** A picture placed in a document, never changed. The document has its own copy, so it needs nothing from elsewhere. */
 export interface PictureRecord {
@@ -120,8 +139,15 @@ export type NewSignature = Omit<SignatureRecord, 'isDefault' | 'createdAt'>
 
 /** What the person said about themselves. `name` is there once they were asked for it, even if they said nothing. */
 export interface Profile extends Partial<Record<ProfileField, string>> {
+  initials?: string
   /** The one last chosen, which the next date starts with. */
   dateFormat?: DateFormat
+  /** The color of what is placed next. */
+  ink?: string
+  /** Whether these start on, which they do until the person says otherwise. */
+  idLine?: boolean
+  flatten?: boolean
+  snap?: boolean
 }
 
 interface Schema extends DBSchema {
@@ -158,6 +184,10 @@ function retire() {
   opening.catch(() => {})
 }
 
+let deleted = false
+/** Whether another tab has deleted everything. There is nothing left to save then, and this page is about to load again. */
+export const isDeleted = () => deleted
+
 function database(): Promise<IDBPDatabase<Schema>> {
   opening ??= openDB<Schema>(NAME, VERSION, {
     // Each step runs once, in order, from whatever version this device has (D14).
@@ -178,9 +208,12 @@ function database(): Promise<IDBPDatabase<Schema>> {
       // 5 and 6 change nothing here: they keep an OpenInk that takes pages to be as they came, or all from one file, away from others (D68, D69).
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
-    blocking(_current, _blocked, event) {
+    blocking(_current, wanted, event) {
       ;(event.target as IDBDatabase).close()
       retire()
+      if (wanted !== null) return
+      deleted = true // so nothing of it may stay on the screen or in memory
+      location.reload()
     },
     // The browser closed it (storage cleared, or the disk went away): open again next time.
     terminated() {
@@ -424,6 +457,30 @@ export async function addCertificate(made: CertificateRecord, signal?: AbortSign
   const known = await tx.store.get('me')
   await commit(tx, known ? [] : [() => tx.store.put(made, 'me')], signal)
   return known ?? made
+}
+
+/** Puts a certificate in place of the one with the fingerprint `was`, or of none. Refused when another tab has changed it. */
+export async function replaceCertificate(made: CertificateRecord, was: string | undefined): Promise<void> {
+  const tx = (await database()).transaction('certificate', 'readwrite')
+  const known = await tx.store.get('me')
+  if (known?.fingerprint !== was) throw new StoreError('changed')
+  await commit(tx, [() => tx.store.put(made, 'me')])
+}
+
+/**
+ * Deletes everything OpenInk keeps on this device. The storage is closed from then on, until the page loads again, which
+ * every other tab does by itself.
+ */
+export async function deleteEverything(): Promise<void> {
+  const current = await database()
+  retire()
+  current.close()
+  try {
+    await deleteDB(NAME)
+  } catch (cause) {
+    opening = undefined
+    throw new StoreError('unavailable', { cause })
+  }
 }
 
 /**

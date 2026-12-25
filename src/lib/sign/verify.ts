@@ -201,7 +201,7 @@ const HASHES = new Map([
   ['2.16.840.1.101.3.4.2.2', 'SHA-384'],
   ['2.16.840.1.101.3.4.2.3', 'SHA-512'],
 ])
-const WEAK = ['1.3.14.3.2.26', '1.2.840.113549.2.5', '1.2.840.113549.1.1.5', '1.2.840.113549.1.1.4', '1.2.840.10045.4.1'] // SHA-1 and MD5
+export const WEAK = ['1.3.14.3.2.26', '1.2.840.113549.2.5', '1.2.840.113549.1.1.5', '1.2.840.113549.1.1.4', '1.2.840.10045.4.1'] // SHA-1 and MD5
 const RSA = new Map([
   ['1.2.840.113549.1.1.11', 'SHA-256'],
   ['1.2.840.113549.1.1.12', 'SHA-384'],
@@ -230,7 +230,7 @@ function hashNamed(oid: string): string {
   return hash
 }
 
-const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i])
+export const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, i) => byte === b[i])
 const digestOf = async (hash: string, bytes: Uint8Array) => new Uint8Array(await crypto.subtle.digest(hash, Uint8Array.from(bytes)))
 
 /** Checks a detached CMS signature over what is covered, and adds who made it, by its certificate. */
@@ -344,7 +344,7 @@ const [COMMON_NAME, ORGANIZATION, EMAIL] = ['2.5.4.3', '2.5.4.10', '1.2.840.1135
 const partOf = ({ typesAndValues }: RelativeDistinguishedNames, type: string) =>
   readable(typesAndValues.filter((part) => part.type === type).map(({ value }) => String((value as asn1js.Utf8String).valueBlock.value)).join(', '))
 
-function signerOf(certificate: Certificate): CheckedSignature['signer'] {
+export function signerOf(certificate: Certificate): NonNullable<CheckedSignature['signer']> {
   const { subject, issuer, extensions } = certificate
   const nameOf = (names: RelativeDistinguishedNames) => partOf(names, COMMON_NAME) || partOf(names, ORGANIZATION)
   const others = (extensions?.find(({ extnID }) => extnID === '2.5.29.17')?.parsedValue as { altNames?: GeneralName[] } | undefined)?.altNames

@@ -167,6 +167,13 @@ test('a PDF is still there after closing the browser and going offline', async (
   await page.goto(`${HOME}?utm_source=somewhere`)
   await page.locator('input[type=file]').setInputFiles(await pdf('Opened offline'))
   await expect(pageOne(page)).toBeVisible()
+  await page.goto(`${HOME}#/settings`)
+  await page.getByRole('button', { name: 'Import a certificate' }).click()
+  await page.getByLabel('Certificate file').setInputFiles(fileURLToPath(new URL('../fixtures/certificates/p256.p12', import.meta.url)))
+  await page.getByLabel('Password of the file').fill('påss word 1')
+  await page.getByLabel('New passphrase').fill('correct horse')
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(page.getByRole('button', { name: 'Make a new one' })).toBeVisible()
 
   // Every file of the build is there, byte for byte: pdf.js's fonts, character maps and decoders among them.
   const hashes = await page.evaluate(

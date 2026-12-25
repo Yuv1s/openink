@@ -94,9 +94,9 @@ interface Placing {
   png?: Blob
 }
 
-const signatureToPlace = ({ id, kind, ink, png, width, height }: NewSignature): Placing => {
+const signatureToPlace = ({ id, kind, ink, png, width, height }: NewSignature, idLine = true): Placing => {
   const props = { pictureId: id, ink }
-  return { content: { type: kind, props: kind === 'signature' ? { ...props, idLine: true } : props }, width, height, png }
+  return { content: { type: kind, props: kind === 'signature' ? { ...props, idLine } : props }, width, height, png }
 }
 
 const textToPlace = (content: Content): Placing => {
@@ -391,6 +391,7 @@ export function Viewer({ id }: { id: string }) {
     setPercent(percentOf(view))
   }
 
+  const ink = profile?.ink ?? INKS[0].color
   const keepProfile = (change: Profile) => {
     setProfile((now) => ({ ...now, ...change }))
     // Not kept, it is of use now all the same, and goes with the next change.
@@ -413,7 +414,6 @@ export function Viewer({ id }: { id: string }) {
     setPropertiesOpen(false)
     setDrawing(false)
     const turn = ++choice.current
-    const ink = INKS[0].color
     if (type === 'drawing') {
       setPlacing(undefined)
       lastDrawing.current = new Map()
@@ -447,9 +447,9 @@ export function Viewer({ id }: { id: string }) {
     const saved = await listSignatures(type).catch(() => undefined) // one can still be made and placed
     if (turn !== choice.current) return
     const usual = saved?.find(({ isDefault }) => isDefault)
-    if (usual && !change) return signatureToPlace(usual)
+    if (usual && !change) return signatureToPlace(usual, known.idLine)
     const askName = known.name === undefined && saved?.length === 0
-    setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', askName, skips })
+    setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', initials: known.initials, ink, askName, skips })
     setPlacing(undefined) // the picker says what is placed now; what was may be deleted in it
     setPickerOpen(true)
   }
@@ -930,6 +930,7 @@ export function Viewer({ id }: { id: string }) {
               editor={shown.editor}
               shownPages={shownPages}
               pages={shown.record.pages}
+              snaps={profile?.snap ?? true}
               signer={profile?.name ?? ''}
               placing={drawing || (placing ?? carried) !== undefined} // its bar would be in the way
               writing={writing}
@@ -943,7 +944,7 @@ export function Viewer({ id }: { id: string }) {
             />
           )}
           {shown && drawing && !error && (
-            <DrawOnPage editor={shown.editor} column={shown.view.overlay} pages={shown.record.pages} lastRef={lastDrawing} {...{ shownPages }} />
+            <DrawOnPage ink={ink} editor={shown.editor} column={shown.view.overlay} pages={shown.record.pages} lastRef={lastDrawing} {...{ shownPages }} />
           )}
           {shown && suggesting && suggested && !looking && !placing && !carried && !drawing && !error && (
             <Spots editor={shown.editor} shownPages={shownPages} overlay={shown.view.overlay} spots={suggested.spots} onFill={(spots) => void fill(spots)} />
@@ -1100,7 +1101,7 @@ export function Viewer({ id }: { id: string }) {
         }}
         onUse={(signature) => {
           setPickerOpen(false)
-          take(signatureToPlace(signature))
+          take(signatureToPlace(signature, profile?.idLine))
         }}
         onClosed={onDialogClosed}
       />
@@ -1131,7 +1132,7 @@ export function Viewer({ id }: { id: string }) {
         onAnswer={(type, text) => {
           keepProfile({ [type]: text })
           setAskOpen(false)
-          take(textToPlace({ type, props: { text, ink: INKS[0].color } }))
+          take(textToPlace({ type, props: { text, ink } }))
         }}
         onClosed={onDialogClosed}
       />

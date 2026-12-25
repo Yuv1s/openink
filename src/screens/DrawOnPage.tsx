@@ -1,7 +1,6 @@
 import { useRef, useState, type PointerEvent, type RefObject } from 'react'
 import { createPortal, flushSync } from 'react-dom'
 import type { StoreApi } from 'zustand'
-import { INKS } from '@/lib/ink'
 import { drawOn } from '@/lib/edit/drawing'
 import type { Editor } from '@/lib/edit/editor'
 import { pageAt, pointOn, toColumn, type ShownPage } from '@/lib/edit/geometry'
@@ -9,6 +8,7 @@ import { lineArt, PEN, type Item } from '@/lib/edit/items'
 import type { PageRecord } from '@/lib/store'
 
 interface DrawOnPageProps {
+  ink: string
   editor: Editor
   column: HTMLElement
   shownPages: StoreApi<{ pages: ShownPage[] }>
@@ -32,7 +32,7 @@ const takeTouches = (sheet: HTMLElement | null) => sheet?.addEventListener('touc
 
 /** A sheet over the pages that is drawn on. Each line is on the page as soon as it ends, as one step to undo. */
 // shortcut: a finger draws, so it can't scroll meanwhile; let two fingers scroll if people ask.
-export function DrawOnPage({ editor, column, shownPages, pages, lastRef }: DrawOnPageProps) {
+export function DrawOnPage({ ink: usual, editor, column, shownPages, pages, lastRef }: DrawOnPageProps) {
   const now = useRef<Line>(undefined)
   const [line, setLine] = useState<Line>()
 
@@ -74,7 +74,7 @@ export function DrawOnPage({ editor, column, shownPages, pages, lastRef }: DrawO
     const longer = goesOn && drawOn(line.page, line.points, goesOn)
     const { place, drawing: drawn } = longer ?? drawOn(line.page, line.points)!
     const id = longer ? goesOn.id : crypto.randomUUID()
-    const ink = longer && goesOn.type === 'drawing' ? goesOn.props.ink : INKS[0].color
+    const ink = longer && goesOn.type === 'drawing' ? goesOn.props.ink : usual
     const item: Item = { ...place, pageId, id, type: 'drawing', props: { ...drawn, ink } }
     lastRef.current = new Map(lastRef.current).set(pageId, id)
     flushSync(() => {
@@ -100,7 +100,7 @@ export function DrawOnPage({ editor, column, shownPages, pages, lastRef }: DrawO
           aria-hidden
           viewBox={`0 0 ${art.w} ${art.h}`}
           fill="none"
-          stroke={INKS[0].color}
+          stroke={usual}
           strokeWidth={art.width}
           strokeLinecap="round"
           strokeLinejoin="round"

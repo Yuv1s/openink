@@ -1,10 +1,11 @@
-import { useEffect, useId, useRef, useState, type ComponentProps, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { flushSync } from 'react-dom'
 import { useStore } from 'zustand'
-import { problemWith } from '@/certificate'
+import { day, hasEnded, problemWith, signingKeyOf, unlock } from '@/certificate'
+import { Field, Tick } from '@/components/Field'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
 import { emptyPages, namePages, type Item, type ItemType } from '@/lib/edit/items'
@@ -62,7 +63,8 @@ function summary(items: readonly Item[]) {
 
 function whyNot(error: unknown, certificate?: CertificateRecord) {
   if (error instanceof OpenError && error.reason === 'other-certificate' && certificate) {
-    return `Another tab has just set up the seal for “${certificate.name}” (${certificate.email}). If that's right, finish again.`
+    const { name, email } = certificate
+    return `Another tab has just set up the seal for “${name}”${email && ` (${email})`}. If that's right, finish again.`
   }
   if (error instanceof OpenError || error instanceof StoreError) return explain(error)
   return "OpenInk couldn't make the signed copy. Your document is still here and unchanged. Try again."
@@ -109,17 +111,22 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
   const [failure, setFailure] = useState('')
   const [certificate, setCertificate] = useState<CertificateRecord | 'none'>() // undefined until it is known
   const [seal, setSeal] = useState(true)
-  const [flatten, setFlatten] = useState(true)
+  const [flatten, setFlatten] = useState(profile?.flatten ?? true)
   const [keepFiles, setKeepFiles] = useState(false)
   const [owner, setOwner] = useState({ name: profile?.name ?? '', email: profile?.email ?? '' })
   const [location, setLocation] = useState('')
-  const [wrong, setWrong] = useState<ReturnType<typeof problemWith>>({})
+  const [passphrase, setPassphrase] = useState('')
+  const [wrong, setWrong] = useState<ReturnType<typeof problemWith> & { passphrase?: string }>({})
   const working = useRef<AbortController>(undefined)
   const submit = useRef<HTMLButtonElement>(null)
   const done = useRef<HTMLButtonElement>(null)
   const id = useId()
   const name = signedName(title)
-  const asks = seal && certificate === 'none'
+  const known = typeof certificate === 'object' ? certificate : undefined
+  const ended = known?.kind === 'imported' && hasEnded(known) ? known : undefined
+  const seals = seal && !ended
+  const asks = seals && certificate === 'none'
+  const opens = seals && known?.kind === 'imported' && !signingKeyOf(known) ? known : undefined // with its passphrase
   useEffect(() => {
     // Unread, it counts as none: finishing reads it again, and says so if that fails.
     getCertificate().then((known) => setCertificate(known ?? 'none'), () => setCertificate('none'))
@@ -134,32 +141,42 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
     if (!open || state === 'working' || !saved || !certificate) return
     let signer = profile?.name ?? ''
     let sealing: FinishChoices['seal']
-    if (seal) {
-      const { name, email } = certificate === 'none' ? { name: owner.name.trim(), email: owner.email.trim() } : certificate
-      if (certificate === 'none') {
-        const problems = problemWith({ name, email })
-        setWrong(problems)
-        const first = problems.name ? 'name' : problems.email && 'email'
-        if (first) return (event.currentTarget.elements.namedItem(first) as HTMLElement).focus()
-        onProfile({ name, email })
-        signer = name
-      }
+    if (asks) {
+      const [name, email] = [owner.name.trim(), owner.email.trim()]
+      const problems = problemWith({ name, email })
+      setWrong(problems)
+      const first = problems.name ? 'name' : problems.email && 'email'
+      if (first) return (event.currentTarget.elements.namedItem(first) as HTMLElement).focus()
+      onProfile({ name, email })
+      signer = name
       sealing = { name, email, location: location.trim() }
+    } else if (seals && known) {
+      sealing = { fingerprint: known.fingerprint, location: location.trim() }
     }
     const { signal } = (working.current = new AbortController())
+    const { elements } = event.currentTarget
     submit.current?.focus() // the choices can't be changed now, so none can keep the focus
     setState('working')
     setFailure('')
     try {
+      if (opens && !(await unlock(opens, passphrase))) {
+        if (signal.aborted) return
+        flushSync(() => {
+          setWrong({ passphrase: 'Wrong passphrase.' })
+          setState('ready')
+        })
+        return (elements.namedItem('passphrase') as HTMLElement).focus()
+      }
+      setPassphrase('')
       const written = await finish({ signer, flatten, keepFiles, seal: sealing }, signal)
       if (signal.aborted) return
       download(written.pdf, name)
       setState(written)
     } catch (error) {
-      const known = await getCertificate().catch(() => undefined) // it may be there now, whatever went wrong after
+      const now = await getCertificate().then((one) => one ?? 'none', () => undefined) // it may be there now, whatever went wrong after
       if (signal.aborted) return
-      if (known) setCertificate(known)
-      setFailure(whyNot(error, known))
+      if (now) setCertificate(now)
+      setFailure(whyNot(error, now === 'none' ? undefined : now))
       setState('ready')
     }
   }
@@ -225,9 +242,28 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
           )}
           {locked && <p>This document needs a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}
           {removes.length > 0 && <p>{leavesOut(removes)}</p>}
-          <Choice label="Seal with a digital signature" checked={seal} onChecked={setSeal}>
-            Many PDF apps can then tell if the file was changed after you signed it.
-          </Choice>
+          {ended ? (
+            <p>Your certificate ended on {day(ended.validTo)}, so this copy won't have a digital signature. Import a new one in Settings to seal it.</p>
+          ) : (
+            <Tick label="Seal with a digital signature" checked={seal} onChecked={setSeal}>
+              Many PDF apps can then tell if the file was changed after you signed it.
+            </Tick>
+          )}
+          {opens && (
+            <Field
+              label="Certificate passphrase"
+              name="passphrase"
+              aria-required
+              type="password"
+              autoComplete="off"
+              value={passphrase}
+              problem={wrong.passphrase}
+              onValue={(passphrase) => {
+                setPassphrase(passphrase)
+                setWrong({})
+              }}
+            />
+          )}
           {asks && (
             <>
               <p>Your name and email go into the seal, and anyone with the file can read them. OpenInk remembers them on this device.</p>
@@ -258,25 +294,25 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
               />
             </>
           )}
-          {seal && <Field label="Signed at (optional)" name="place" placeholder="Mumbai, India" maxLength={100} value={location} onValue={setLocation} />}
-          {seal && typeof certificate === 'object' && profile?.name && profile.name !== certificate.name && (
+          {seals && <Field label="Signed at (optional)" name="place" placeholder="Mumbai, India" maxLength={100} value={location} onValue={setLocation} />}
+          {seals && known && profile?.name && profile.name !== known.name && (
             <p className="[overflow-wrap:anywhere]">
-              The seal will say “{certificate.name}”, not “{profile.name}”. It keeps the name it was first made with.
+              The seal will say “{known.name}”, not “{profile.name}”. {known.kind === 'self' ? 'It keeps the name it was first made with.' : "That's the name in your certificate."}
             </p>
           )}
           {/* A form that is drawn anew would lose any script Helvetica hasn't got. */}
           {!redraws && items.some((item) => textOf(item) !== undefined) && (
-            <Choice label="Flatten" checked={flatten} onChecked={setFlatten}>
+            <Tick label="Flatten" checked={flatten} onChecked={setFlatten}>
               Makes everything you added a permanent part of the page. If you turn this off, text and dates you added can still be changed in other apps, unless something covers them.
-            </Choice>
+            </Tick>
           )}
           {files.length > MOST_LISTED && <p>This PDF has {files.length.toLocaleString('en')} files attached, too many to list here, so the copy leaves them out.</p>}
           {files.length > 0 && files.length <= MOST_LISTED && (
             <div className="grid gap-1">
-              <Choice label="Keep attached files" checked={keepFiles} onChecked={setKeepFiles}>
+              <Tick label="Keep attached files" checked={keepFiles} onChecked={setKeepFiles}>
                 {files.length === 1 ? 'The PDF has this file attached. ' : `The PDF has these ${files.length} files attached. `}
                 OpenInk can't check what's inside, so the copy leaves {files.length === 1 ? 'it' : 'them'} out unless you tick this box.
-              </Choice>
+              </Tick>
               <ul aria-label="Attached files" tabIndex={0} className="max-h-28 list-disc overflow-y-auto rounded-sm pl-5 outline-none [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50">
                 {files.map((file, index) => (
                   <li key={index}>
@@ -305,63 +341,5 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
         )}
       </PickerFooter>
     </form>
-  )
-}
-
-interface ChoiceProps {
-  label: string
-  checked: boolean
-  onChecked: (checked: boolean) => void
-  /** What it does. */
-  children: ReactNode
-}
-
-function Choice({ label, checked, onChecked, children }: ChoiceProps) {
-  const id = useId()
-  return (
-    <div className="grid gap-1">
-      <label className="flex items-center gap-2.5 font-medium pointer-coarse:min-h-11">
-        <input
-          type="checkbox"
-          checked={checked}
-          onChange={(event) => onChecked(event.target.checked)}
-          aria-describedby={id}
-          className="size-4 accent-primary outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-        />
-        {label}
-      </label>
-      <p id={id} className="text-muted-foreground [overflow-wrap:anywhere]">
-        {children}
-      </p>
-    </div>
-  )
-}
-
-interface FieldProps extends Omit<ComponentProps<'input'>, 'onChange'> {
-  label: string
-  problem?: string
-  onValue: (value: string) => void
-}
-
-function Field({ label, problem, onValue, ...input }: FieldProps) {
-  const id = useId()
-  return (
-    <div className="grid gap-1.5">
-      <label htmlFor={id} className="font-medium">
-        {label}
-      </label>
-      <Input
-        {...input}
-        id={id}
-        onChange={(event) => onValue(event.target.value)}
-        aria-invalid={problem ? true : undefined}
-        aria-describedby={problem && `${id}-problem`}
-      />
-      {problem && (
-        <p id={`${id}-problem`} className="text-destructive">
-          {problem}
-        </p>
-      )}
-    </div>
   )
 }

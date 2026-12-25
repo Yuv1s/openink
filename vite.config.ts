@@ -78,6 +78,7 @@ export default defineConfig(({ mode }) => ({
   root: ROOT,
   base: './',
   resolve: { alias: { '@': here('src') } },
+  define: { 'import.meta.env.VITE_VERSION': JSON.stringify(JSON.parse(readFileSync(here('package.json'), 'utf8')).version) },
   ...(mode === 'harness' && { root: harness.root }),
   build: {
     sourcemap: false,

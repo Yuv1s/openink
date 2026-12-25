@@ -24,6 +24,12 @@ export function formatDay(day: string, format: DateFormat) {
   }[format]
 }
 
+// 9/7 and 7/9 look alike.
+const ORDER: Partial<Record<DateFormat, string>> = { 'MM/dd/yyyy': ' (month first)', 'dd/MM/yyyy': ' (day first)' }
+
+/** Every way to write a day, to choose from. */
+export const formatsFor = (day: string) => DATE_FORMATS.map((format): [DateFormat, string] => [format, formatDay(day, format) + (ORDER[format] ?? '')])
+
 /** What an item says. Undefined for one that shows ink or a mark. */
 export const textOf = ({ props }: Content) =>
   'text' in props ? props.text : 'day' in props ? formatDay(props.day, props.format) : undefined

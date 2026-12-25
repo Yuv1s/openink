@@ -3431,8 +3431,299 @@ test('a PDF that could not be saved with its pages is saved on trying again', as
   expect(await storedFiles(page)).toEqual(['Full.pdf', 'Second.pdf'])
 })
 
+const certificateFile = (name: string) => fileURLToPath(new URL(`../fixtures/certificates/${name}.p12`, import.meta.url))
+const FILE_PASSWORD = 'påss word 1' // of every one of those files
+const PASSPHRASE = 'correct horse'
+const section = (page: Page, name: string) => page.getByRole('region', { name, exact: true })
+async function openSettings(page: Page) {
+  await page.goto('/#/settings')
+  await expect(section(page, 'Profile')).toBeVisible()
+}
+/** Imports a certificate in Settings, which is open. */
+async function importOne(page: Page, name = 'chain') {
+  await section(page, 'Certificate').getByRole('button', { name: 'Import a certificate' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import a certificate' })
+  await dialog.getByLabel('Certificate file').setInputFiles(certificateFile(name))
+  await dialog.getByLabel('Password of the file').fill(FILE_PASSWORD)
+  await dialog.getByLabel('New passphrase').fill(PASSPHRASE)
+  await dialog.getByRole('button', { name: 'Import', exact: true }).click()
+  return dialog
+}
+
+test('Settings keeps who you are as each field is left, and it is filled in on a page', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await expect(page).toHaveTitle('Settings · OpenInk')
+  const profile = section(page, 'Profile')
+  await profile.getByLabel('Full name').fill('  Jane Doe ')
+  await expect(profile.getByLabel('Initials')).toHaveAttribute('placeholder', 'JD')
+  await profile.getByLabel('Full name').press('Tab')
+  await expect(profile.getByRole('status')).toHaveText('Saved')
+  await profile.getByLabel('Initials').fill('JQD')
+  await profile.getByLabel('Company').fill('Acme Studio')
+  await profile.getByLabel('Company').press('Enter')
+  await expect(profile.getByRole('status')).toHaveText('Saved')
+  await profile.getByLabel('Job title').fill('Owner')
+  await page.goBack() // with that field still in use
+  await page.getByRole('link', { name: 'Settings' }).click()
+  await expect(profile.getByLabel('Job title')).toHaveValue('Owner')
+  await page.reload()
+  await expect(profile.getByLabel('Full name')).toHaveValue('Jane Doe')
+  await expect(profile.getByLabel('Initials')).toHaveValue('JQD')
+
+  await open(page, 'Lease', await pdf(1))
+  await chooseTool(page, 'Company')
+  await expect(page.getByText('Click where your company goes')).toBeVisible()
+  await page.mouse.click(600, 300)
+  await expect(page.getByRole('button', { name: /^Company, page 1: Acme Studio/ })).toBeVisible()
+  // Typed initials start as the person's own, not the first letters of the name.
+  await chooseTool(page, 'Initials')
+  const dialog = page.getByRole('dialog', { name: 'Add your initials' })
+  await dialog.getByRole('tab', { name: 'Type' }).click()
+  await expect(dialog.getByRole('textbox')).toHaveValue('JQD')
+})
+
+test('signatures are made, chosen and deleted in Settings, up to five', async ({ page }) => {
+  await openSettings(page)
+  const mine = section(page, 'My signatures')
+  const make = mine.getByRole('button', { name: 'New signature' })
+  const dialog = page.getByRole('dialog', { name: 'Add your signature' })
+  for (const [index, name] of ['One', 'Two', 'Three', 'Four', 'Five'].entries()) {
+    await make.click()
+    await dialog.getByRole('tab', { name: 'Type' }).click()
+    await dialog.getByRole('textbox').fill(name)
+    await expect(dialog.getByRole('checkbox')).toHaveCount(0) // it is only made to be kept
+    await dialog.getByRole('button', { name: 'Save signature' }).click()
+    await expect(mine.getByRole('listitem')).toHaveCount(index + 1)
+    await expect(dialog).toBeHidden()
+    if (index < 4) await expect(make).toBeFocused()
+  }
+  await expect(make).toHaveCount(0)
+  await expect(mine).toContainText('5 is the most OpenInk keeps.')
+  await expect(page.getByRole('heading', { name: 'My signatures' })).toBeFocused()
+
+  await mine.getByRole('button', { name: /^Make signature 3 the default/ }).click()
+  await expect(mine.getByText('Default', { exact: true })).toHaveCount(1)
+  await mine.getByRole('button', { name: 'Delete signature 1' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(mine.getByRole('listitem')).toHaveCount(4)
+  await expect(make).toBeVisible()
+
+  await open(page, 'Lease', await pdf(1))
+  await chooseTool(page, 'Signature')
+  await expect(page.getByText('Click where your signature goes')).toBeVisible() // the default, with nothing asked
+  await page.mouse.click(600, 300)
+  await expect.poll(async () => (await storedItems(page)).length).toBe(1)
+})
+
+test('defaults are what new things start with, and what is there stays', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Lease', await pdf(1))
+  await placeDate(page, 600, 500)
+  await saved(page)
+  await openSettings(page)
+  const defaults = section(page, 'Defaults')
+  await defaults.getByLabel('Date format').selectOption({ label: '2026-09-07' })
+  await expect(defaults.getByRole('status')).toHaveText('Saved')
+  await defaults.getByTitle('Blue').click()
+  for (const name of ['Name, date and ID under signatures', 'Line things up as you drag', 'Flatten when you finish']) {
+    await defaults.getByRole('checkbox', { name }).uncheck()
+    await expect(defaults.getByRole('status')).toHaveText('Saved')
+  }
+  await page.reload()
+  await expect(defaults.getByTitle('Blue').getByRole('radio')).toBeChecked()
+  await expect(defaults.getByRole('checkbox', { name: 'Line things up as you drag' })).not.toBeChecked()
+
+  await page.goto('/')
+  await card(page, 'Lease').getByRole('link').click()
+  await expect(pageOne(page)).toBeVisible()
+  await placeDate(page, 600, 300)
+  await expect(page.getByRole('button', { name: /^Date, page 1: 2026-09-07/ })).toBeVisible()
+  await tool(page).click()
+  await answerName(page, 'Jane Doe')
+  await expect(pad(page).getByTitle('Blue').getByRole('radio')).toBeChecked()
+  await draw(page)
+  await pad(page).getByRole('button', { name: 'Use signature' }).click()
+  await expect(pad(page)).toBeHidden()
+  await page.mouse.click(600, 420)
+  await expect.poll(async () => (await storedItems(page)).length).toBe(3)
+  const [first, second, signature] = (await storedItems(page)) as unknown as { props: Record<string, unknown> }[]
+  expect(first.props).toMatchObject({ format: 'd MMM yyyy', ink: '#16181d' })
+  expect(second.props).toMatchObject({ format: 'yyyy-MM-dd', ink: '#1f3d99' })
+  expect(signature.props).toMatchObject({ idLine: false })
+
+  // Dragged to 3 pixels from the margin, where it would otherwise snap.
+  const date = page.getByRole('button', { name: /^Date, page 1: 2026-09-07/ })
+  const [x, y] = await middle(date)
+  const shown = await boxOf(pageOne(page))
+  const { width } = await boxOf(date)
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(shown.x + 96 + 3 + width / 2 - 4, y, { steps: 6 })
+  await expect.poll(async () => (await middle(date))[0]).not.toBeCloseTo(x, 0)
+  await expect(page.locator('[data-guide]')).toHaveCount(0)
+  await page.mouse.up()
+
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page).getByRole('checkbox', { name: 'Flatten' })).not.toBeChecked()
+})
+
+test('a certificate from a file seals the copy, and asks for its passphrase once in each page', async ({ page }) => {
+  await openSettings(page)
+  const mine = section(page, 'Certificate')
+  await mine.getByRole('button', { name: 'Import a certificate' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Import a certificate' })
+  const submit = dialog.getByRole('button', { name: 'Import', exact: true })
+  await submit.click()
+  await expect(dialog).toContainText('Choose a file.')
+  await expect(dialog).toContainText('Use at least 8 characters.')
+  await expect(dialog.getByLabel('Certificate file')).toBeFocused()
+  await dialog.getByLabel('Certificate file').setInputFiles(certificateFile('expired'))
+  await dialog.getByLabel('Password of the file').fill('not it')
+  await dialog.getByLabel('New passphrase').fill(PASSPHRASE)
+  await submit.click()
+  await expect(dialog).toContainText('Wrong password.')
+  await expect(dialog.getByLabel('Password of the file')).toBeFocused()
+  await dialog.getByLabel('Password of the file').fill(FILE_PASSWORD)
+  await submit.click()
+  await expect(dialog).toContainText('This certificate ended on')
+  await dialog.getByLabel('Certificate file').setInputFiles(certificateFile('chain'))
+  await submit.click()
+  await expect(dialog).toBeHidden()
+  await expect(mine).toContainText('Example Middle')
+  await expect(mine.getByRole('button', { name: 'Import a certificate' })).toBeFocused()
+
+  // Its key is open in this page still, so nothing is asked.
+  await page.getByRole('link', { name: 'Home' }).click()
+  await choose(page, 'Lease.pdf', await pdf(1))
+  await expect(pageOne(page)).toBeVisible()
+  await placeDate(page, 600, 300)
+  await saved(page)
+  const passphrase = finishDialog(page).getByLabel('Certificate passphrase')
+  const { buffer } = await finish(page, () => expect(passphrase).toBeHidden())
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, 'app-imported.pdf')
+  writeFileSync(at, buffer)
+  expect(checkSignedPdf(at).pdfsig).toContain('Jané Doe')
+
+  await page.reload()
+  await expect(pageOne(page)).toBeVisible()
+  await placeDate(page, 600, 420)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await passphrase.fill('wrong horse')
+  const seal = finishDialog(page).getByRole('button', { name: 'Finish and download' })
+  await seal.click()
+  await expect(finishDialog(page)).toContainText('Wrong passphrase.')
+  await expect(passphrase).toBeFocused()
+  await passphrase.fill(PASSPHRASE)
+  let downloading = page.waitForEvent('download')
+  await passphrase.press('Enter')
+  await downloading
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await placeDate(page, 600, 200)
+  await saved(page)
+  await finish(page, () => expect(passphrase).toBeHidden())
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+
+  // Once it has ended it seals nothing, and the copy can still be made.
+  await page.clock.setFixedTime(new Date(2101, 0, 1))
+  await page.reload()
+  await expect(pageOne(page)).toBeVisible()
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText('ended')
+  await expect(finishDialog(page).getByRole('checkbox', { name: 'Seal with a digital signature' })).toHaveCount(0)
+  await expect(passphrase).toHaveCount(0)
+  downloading = page.waitForEvent('download')
+  await seal.click()
+  expect(readFileSync(await (await downloading).path()).includes('/ByteRange')).toBe(false)
+  await openSettings(page)
+  await expect(mine).toContainText("It can't seal new PDFs.")
+})
+
+test('a new certificate takes the place of the old one, unless another tab was first', async ({ page, context }) => {
+  await openSettings(page)
+  const other = await context.newPage()
+  await openSettings(other)
+  const make = async (page: Page, button: string, name: string) => {
+    await section(page, 'Certificate').getByRole('button', { name: button }).click()
+    const dialog = page.getByRole('dialog', { name: /^Make a/ })
+    await dialog.getByLabel('Full name').fill(name)
+    await dialog.getByLabel('Email').fill('jane@example.com')
+    await dialog.getByRole('button', { name: 'Make certificate' }).click()
+    return dialog
+  }
+  await expect(await make(page, 'Make one now', 'Jane Doe')).toBeHidden()
+  await expect(section(page, 'Certificate')).toContainText('You, on this device')
+  // The other tab still shows none. It doesn't take the place of one it never showed.
+  const dialog = await make(other, 'Make one now', 'Bob Roe')
+  await expect(dialog.getByRole('alert')).toContainText('Your certificate changed in another tab.')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(section(other, 'Certificate')).toContainText('Jane Doe')
+  await expect(await make(other, 'Make a new one', 'Bob Roe')).toBeHidden()
+  await expect(section(other, 'Certificate')).toContainText('Bob Roe')
+  expect(await certificates(page)).toMatchObject([{ name: 'Bob Roe', readable: [false, false] }])
+})
+
+test('Delete everything leaves nothing, in this tab or another', async ({ page, context }) => {
+  await open(page, 'Lease', await pdf(1))
+  await placeDate(page, 600, 300)
+  await saved(page)
+  await finish(page)
+  const other = await context.newPage()
+  await other.goto('/')
+  await card(other, 'Lease').getByRole('link').click()
+  await expect(pageOne(other)).toBeVisible()
+  await openSettings(page) // so the other tab may change it
+  await other.evaluate(() => {
+    IDBObjectStore.prototype.put = () => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    }
+  })
+  await placeDate(other, 600, 500) // a change that isn't saved, so it would ask before it goes
+  await expect(other.getByRole('banner')).not.toContainText('Saved')
+  other.on('dialog', (dialog) => void dialog.dismiss()) // stays, if it is asked
+
+  const data = section(page, 'Data')
+  await expect(data).toContainText('1 document is kept on this device.')
+  await data.getByRole('button', { name: 'Delete everything' }).click()
+  const sure = page.getByRole('alertdialog')
+  await expect(sure).toContainText('and your certificate')
+  await sure.getByRole('button', { name: 'Cancel' }).click()
+  await expect(data).toContainText('1 document is kept')
+  await data.getByRole('button', { name: 'Delete everything' }).click()
+  await sure.getByRole('button', { name: 'Delete everything' }).click()
+
+  await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Lease' })).toHaveCount(0)
+  await expect(pageOne(other)).toHaveCount(0) // it went from the screen of the other tab too
+  await openSettings(page)
+  await expect(section(page, 'Profile').getByLabel('Full name')).toHaveValue('')
+  await expect(section(page, 'Certificate').getByRole('button', { name: 'Make one now' })).toBeVisible()
+  await expect(data).toContainText('No documents are kept')
+  // Both tabs work again.
+  await open(other, 'Next', await pdf(1))
+})
+
+test('the promise on Home leads to About', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Your files never leave this device.' }).click()
+  await expect(page.getByRole('heading', { name: 'About' })).toBeFocused()
+  await expect(section(page, 'About')).toBeInViewport()
+  await expect(section(page, 'About')).toContainText(/Version \d+\.\d+\.\d+/)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
+
+  test('Settings fits, and imports a certificate', async ({ page }) => {
+    await page.goto('/')
+    await page.getByRole('link', { name: 'Settings' }).tap()
+    await expect(await importOne(page)).toBeHidden()
+    await expect(section(page, 'Certificate')).toContainText('Example Middle')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+  })
 
   test('adds another PDF', async ({ page }) => {
     await open(page, 'First', await shapes())

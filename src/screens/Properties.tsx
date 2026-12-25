@@ -1,22 +1,20 @@
 import { useId, useRef, useState, type ChangeEvent, type CompositionEvent, type RefObject } from 'react'
 import { CopyPlus, Lock, LockOpen, Trash2, X } from 'lucide-react'
 import { useStore } from 'zustand'
+import { Choice } from '@/components/Field'
 import { InkRow } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { Change, Editor } from '@/lib/edit/editor'
 import { keepOn, LEAST, toShown, upright, type Paper } from '@/lib/edit/geometry'
 import { COVERS, HIGHLIGHTS, inkOf, isCover, NAMES, type Item } from '@/lib/edit/items'
-import { boxFor, breakLines, DATE_FORMATS, fontOf, formatDay, roomAcross, roomBelow, showBroken, sizeIn, textOf, type DateFormat, type FontName } from '@/lib/edit/text'
+import { boxFor, breakLines, fontOf, formatsFor, roomAcross, roomBelow, showBroken, sizeIn, textOf, type DateFormat, type FontName } from '@/lib/edit/text'
 import { onEveryPage } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
 import type { PdfView } from '@/lib/render'
 import type { PageRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { useFocusBack } from '@/screens/useFocusBack'
-
-// 9/7 and 7/9 look alike.
-const ORDER: Partial<Record<DateFormat, string>> = { 'MM/dd/yyyy': ' (month first)', 'dd/MM/yyyy': ' (day first)' }
 
 interface PropertiesProps {
   ref: RefObject<HTMLElement | null>
@@ -120,7 +118,7 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
           <Choice
             label="Format"
             value={one.props.format}
-            options={DATE_FORMATS.map((format) => [format, formatDay(one.props.day, format) + (ORDER[format] ?? '')])}
+            options={formatsFor(one.props.day)}
             onChoose={(format) => {
               change({ format })
               onFormat(format)
@@ -195,30 +193,6 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
           Delete
         </Button>
       </div>
-    </div>
-  )
-}
-
-/** One of a few, in the device's own list. */
-function Choice<Value extends string>({ label, value, options, onChoose }: { label: string; value: Value; options: [Value, string][]; onChoose: (value: Value) => void }) {
-  const id = useId()
-  return (
-    <div className="grid min-w-0 gap-2">
-      <label htmlFor={id} className="font-medium">
-        {label}
-      </label>
-      <select
-        id={id}
-        value={value}
-        onChange={(event) => onChoose(event.target.value as Value)}
-        className="h-10 w-full min-w-0 rounded-md border border-input bg-background px-2 text-base outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
-      >
-        {options.map(([value, says]) => (
-          <option key={value} value={value}>
-            {says}
-          </option>
-        ))}
-      </select>
     </div>
   )
 }

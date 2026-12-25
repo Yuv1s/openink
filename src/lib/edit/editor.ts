@@ -1,5 +1,5 @@
 import { createStore } from 'zustand/vanilla'
-import { beforeClosing, getEdit, saveEdit, StoreError, type PageRecord, type PictureRecord, type SourceRecord } from '../store'
+import { beforeClosing, getEdit, isDeleted, saveEdit, StoreError, type PageRecord, type PictureRecord, type SourceRecord } from '../store'
 import { applyPatches, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
 import { samePages, type PageChange } from './pages'
 import type { DateFormat, FontName } from './text'
@@ -282,7 +282,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     },
   )
   const warn = (event: BeforeUnloadEvent) => {
-    if (!getState().saved || mode === 'arranging') event.preventDefault()
+    if (!isDeleted() && (!getState().saved || mode === 'arranging')) event.preventDefault()
   }
   window.addEventListener('beforeunload', warn)
 

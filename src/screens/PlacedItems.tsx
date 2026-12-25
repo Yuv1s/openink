@@ -69,6 +69,8 @@ interface PlacedItemsProps {
   /** The pages near enough to the view to be drawn, which the view keeps up to date. */
   shownPages: StoreApi<{ pages: ShownPage[] }>
   pages: PageRecord[]
+  /** What is dragged lines up with what is there. */
+  snaps: boolean
   /** Who the ID lines name. */
   signer: string
   /** Something is about to be placed, so a press goes through to the page, even onto another item. */
@@ -123,7 +125,7 @@ const meets = (a: Box, b: Box) =>
 
 /** What has been placed on the pages that are drawn, over them. */
 export function PlacedItems(props: PlacedItemsProps) {
-  const { view, editor, shownPages, pages, signer, placing, writing, propertiesOpen, scroller } = props
+  const { view, editor, shownPages, pages, signer, snaps, placing, writing, propertiesOpen, scroller } = props
   const { onWrite, onWritten, onProperties, focusItem, onDuplicate } = props
   const { mode, items, pictures, selected } = useStore(editor.state)
   const shown = useStore(shownPages, (state) => state.pages)
@@ -168,7 +170,7 @@ export function PlacedItems(props: PlacedItemsProps) {
     if (now.corner) return drag
     const all = sheets()
     const moving = onSheets(chosen.filter((item) => moves(item, drag)), all)
-    if (now.loose) return { ...drag, places: dropBy(moving, by, all) }
+    if (now.loose || !snaps) return { ...drag, places: dropBy(moving, by, all) }
     // A copy doesn't snap to its originals either, or it could land exactly on top of them and print twice (D54).
     const still = items.filter((item) => !moving.some((one) => one.item === item))
     const snapped = snapBy(now.id, moving, by, all, still, (page) => view.textLines(page.index))

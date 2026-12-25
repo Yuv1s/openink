@@ -44,9 +44,9 @@ function fitWidth(text: HTMLElement) {
 }
 
 /** The person's name or initials in a choice of handwriting. */
-export function TypeSignature({ kind, name, ink, onInk, finish }: MakerProps & { name: string }) {
+export function TypeSignature({ kind, name, initials: said, ink, onInk, finish }: MakerProps & { name: string; initials?: string }) {
   const initials = kind === 'initials'
-  const [typed, setTyped] = useState(initials ? initialsOf(name) : name)
+  const [typed, setTyped] = useState(initials ? said || initialsOf(name) : name)
   const [family, setFamily] = useState(HANDS[0].family)
   const id = useId()
   const text = typed.trim()
