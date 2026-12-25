@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { CommandPalette } from '@/components/CommandPalette'
 import { UpdateNotice } from '@/components/UpdateNotice'
+import { Help } from '@/screens/Help'
 import { Home } from '@/screens/Home'
 import { Settings } from '@/screens/Settings'
 import { Verify } from '@/screens/Verify'
@@ -16,7 +17,7 @@ export default function App() {
   const id = /^#\/doc\/([\w-]+)$/.exec(hash)?.[1]
   return (
     <>
-      {id ? <Viewer key={id} id={id} /> : hash === '#/verify' ? <Verify /> : /^#\/settings(\/(about|data))?$/.test(hash) ? <Settings at={hash.split('/')[2]} /> : <Home />}
+      {id ? <Viewer key={id} id={id} /> : hash === '#/verify' ? <Verify /> : hash === '#/help' ? <Help /> : /^#\/settings(\/(about|data))?$/.test(hash) ? <Settings at={hash.split('/')[2]} /> : <Home />}
       <CommandPalette />
       <UpdateNotice />
     </>

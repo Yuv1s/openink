@@ -4397,6 +4397,21 @@ test('a certificate goes to another device in its own backup, made here or broug
   await context.close()
 })
 
+test('Help answers what people ask, and leads to where it is done', async ({ page }) => {
+  await page.goto('/')
+  await page.getByRole('link', { name: 'Help' }).click()
+  await expect(page).toHaveTitle('Help · OpenInk')
+  const files = page.getByRole('region', { name: 'Your files' })
+  const answer = files.getByRole('link', { name: 'Back up' })
+  await expect(answer).toBeHidden()
+  await files.getByText('Can I lose them?').click()
+  await answer.click()
+  await expect(page.getByRole('heading', { name: 'Data' })).toBeFocused()
+  await page.getByRole('region', { name: 'About' }).getByRole('link', { name: 'Help' }).click()
+  await page.getByText('Tools', { exact: true }).click()
+  await expect(page.getByRole('definition').filter({ hasText: 'Whiteout' })).toBeVisible()
+})
+
 test('Ctrl+K finds every tool and screen by name, and only where nothing else is asked', async ({ page }) => {
   await page.goto('/')
   const palette = page.getByRole('dialog', { name: 'Commands' })
@@ -4404,7 +4419,7 @@ test('Ctrl+K finds every tool and screen by name, and only where nothing else is
   const options = palette.getByRole('option')
   await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
   await page.keyboard.press('Control+k')
-  await expect(options).toHaveText(['Open a PDF', 'Verify a PDF', 'Settings', 'Back up or restore'])
+  await expect(options).toHaveText(['Open a PDF', 'Verify a PDF', 'Settings', 'Back up or restore', 'Help'])
   await page.keyboard.press('Control+k')
   await expect(palette).toBeHidden()
 

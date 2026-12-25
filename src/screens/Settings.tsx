@@ -519,7 +519,11 @@ function About() {
       <div className="grid gap-4 text-pretty">
         <p>
           <strong className="font-medium">Your files never leave this device.</strong> OpenInk opens, edits and signs them in your browser, and has no server to send
-          them to.
+          them to.{' '}
+          <a className={link} href={`${SOURCE}/blob/main/docs/local-proof.md`} target="_blank" rel="noreferrer">
+            See how that was checked
+          </a>
+          .
         </p>
         <p>Anyone who can use this browser profile can open what's kept here and sign with a certificate OpenInk made. Use it only on a device you trust.</p>
         <p className="pointer-coarse:hidden">Press {MOD}K on any screen to find a tool by its name.</p>
@@ -527,10 +531,18 @@ function About() {
         <p>
           You can also run your own copy. Build it from the source code and put the finished folder on any web server that uses HTTPS.
         </p>
+        <p>
+          Nothing in OpenInk is legal advice. Whether an electronic signature holds depends on the document, the place and how it was signed. For something important, ask a qualified
+          person.
+        </p>
         <p className="text-muted-foreground">
           Version {import.meta.env.VITE_VERSION} ·{' '}
           <a className={link} href={SOURCE} target="_blank" rel="noreferrer">
             Source code
+          </a>{' '}
+          ·{' '}
+          <a className={link} href="#/help">
+            Help
           </a>{' '}
           ·{' '}
           <a className={link} href={`${SOURCE}/blob/main/LICENSE`} target="_blank" rel="noreferrer">

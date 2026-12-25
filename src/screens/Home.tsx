@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Download, FileText, FileUp, Settings, ShieldCheck, Trash2 } from 'lucide-react'
+import { CircleHelp, Download, FileText, FileUp, Settings, ShieldCheck, Trash2 } from 'lucide-react'
 import { useCommands } from '@/commands'
 import { BlobImage } from '@/components/BlobImage'
 import { DropZone } from '@/components/DropZone'
@@ -119,6 +119,10 @@ export function Home() {
           <a href="#/settings" title="Settings" className={cn(buttonVariants({ variant: 'ghost' }), 'pointer-coarse:min-w-11')}>
             <Settings className="size-5" strokeWidth={1.5} aria-hidden />
             <span className="max-sm:sr-only">Settings</span>
+          </a>
+          <a href="#/help" title="Help" className={cn(buttonVariants({ variant: 'ghost' }), 'pointer-coarse:min-w-11')}>
+            <CircleHelp className="size-5" strokeWidth={1.5} aria-hidden />
+            <span className="max-sm:sr-only">Help</span>
           </a>
         </nav>
       </header>

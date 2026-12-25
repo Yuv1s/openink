@@ -29,7 +29,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
-import { MOD, useCommands } from '@/commands'
+import { LETTER, LETTERS, MOD, useCommands } from '@/commands'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
 import { FinishDialog } from '@/components/FinishDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
@@ -107,25 +107,6 @@ const textToPlace = (content: Content): Placing => {
   const { w, h } = boxFor(textOf(content) ?? '', TEXT_SIZE)
   return { content, width: w, height: h }
 }
-
-// What places each in the middle of the view (D54).
-const LETTERS: Record<string, ItemType> = {
-  s: 'signature',
-  i: 'initials',
-  d: 'date',
-  n: 'name',
-  e: 'email',
-  c: 'company',
-  j: 'title',
-  t: 'text',
-  v: 'check',
-  x: 'cross',
-  w: 'whiteout',
-  h: 'highlight',
-  g: 'image',
-  p: 'drawing',
-}
-const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<ItemType, string>
 
 /** A PNG or JPEG file, in its own colours. */
 async function imageToPlace(file: File): Promise<Placing> {

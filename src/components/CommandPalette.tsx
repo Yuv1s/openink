@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
-import { Archive, Home, Search, Settings, ShieldCheck } from 'lucide-react'
+import { Archive, CircleHelp, Home, Search, Settings, ShieldCheck } from 'lucide-react'
 import { commandsHere, type Command } from '@/commands'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { cn } from '@/lib/utils'
@@ -9,6 +9,7 @@ const SCREENS = [
   { name: 'Verify a PDF', icon: ShieldCheck, hash: '#/verify' },
   { name: 'Settings', icon: Settings, hash: '#/settings' },
   { name: 'Back up or restore', icon: Archive, hash: '#/settings/data' },
+  { name: 'Help', icon: CircleHelp, hash: '#/help' },
 ]
 
 /** Every tool and screen by name, on Ctrl+K or ⌘K. */
