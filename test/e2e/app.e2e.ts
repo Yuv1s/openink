@@ -32,7 +32,8 @@ async function pdf(pages = 3) {
 }
 
 const file = (name: string, buffer: Buffer) => ({ name, mimeType: 'application/pdf', buffer })
-const choose = (page: Page, name: string, buffer: Buffer) => page.locator('input[type=file]').setInputFiles(file(name, buffer))
+/** By Home's input: the document that was just left has one for pictures. */
+const choose = (page: Page, name: string, buffer: Buffer) => page.locator('input[type=file][accept*=pdf]').setInputFiles(file(name, buffer))
 const pageOne = (page: Page) => page.locator('canvas[data-page="1"][data-drawn="worker"]')
 const card = (page: Page, title: string) => page.getByRole('listitem').filter({ has: page.getByRole('link', { name: title }) })
 
@@ -2994,6 +2995,231 @@ test('Verify says it could not check when the check stops or takes too long', as
     await expect(page.getByText("OpenInk couldn't finish checking this PDF.")).toBeVisible()
     await page.evaluate(() => (document.title = ''))
   }
+})
+
+// The pages: turning, moving, deleting and adding them.
+
+const SHAPES = [[612, 792], [600, 300], [300, 300]]
+/** Three pages, told apart by their shape and what they say. */
+async function shapes() {
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  for (const [index, size] of SHAPES.entries()) {
+    doc.addPage(size as [number, number]).drawText(`Page ${index + 1}`, { x: 72, y: size[1] - 92, size: 24, font })
+  }
+  return Buffer.from(await doc.save())
+}
+const strip = (page: Page) => page.getByRole('navigation', { name: 'Pages' })
+const pageTool = (page: Page, name: string) => page.getByRole('group', { name: 'Page', exact: true }).getByRole('button', { name })
+/** How wide each page is for its height, by the strip once it is drawn, and by the page itself in the middle of the view. */
+const ratios = (page: Page) =>
+  strip(page)
+    .locator('canvas')
+    .evaluateAll((all) => (all as HTMLCanvasElement[]).map(({ width, height }) => (width === 3 ? 0 : Math.round((width / height) * 10) / 10)))
+const ONE = 0.8
+const TWO = 2
+const THREE = 1
+async function haveOrder(page: Page, ...order: number[]) {
+  await expect.poll(() => ratios(page)).toEqual(order)
+  await expect(page.getByText(`of ${order.length}`)).toBeVisible()
+}
+/** What each page of a file says, and how it is turned. */
+async function pagesIn(buffer: Buffer) {
+  const doc = await PDFDocument.load(buffer)
+  return doc.getPages().map((page) => {
+    // What was there before is drawn from a form of its own once something is placed on the page.
+    const forms = page.node.Resources()?.lookupMaybe(PDFName.of('XObject'), PDFDict)
+    const contents = page.node.Contents()
+    const refs = [...(contents && 'asArray' in contents ? contents.asArray() : [contents]), ...(forms?.values() ?? [])]
+    const streams = refs.map((ref) => doc.context.lookup(ref))
+    const said = streams.map((stream) => (stream instanceof PDFRawStream ? Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1') : '')).join('')
+    const [text] = [...said.matchAll(/<([0-9A-F]+)> Tj/gi)].map(([, hex]) => PDFHexString.of(hex).decodeText())
+    return [text, page.getRotation().angle]
+  })
+}
+
+test('pages are turned, moved, added and deleted, and taken back, and the finished copy has them so', async ({ page }) => {
+  await open(page, 'Pages', await shapes())
+  await haveOrder(page, ONE, TWO, THREE)
+  await drawSignature(page)
+  await page.mouse.click(600, 300) // on page 1
+  await expect(placed(page)).toBeVisible()
+
+  // The buttons keep the focus, so a page can be moved on and on.
+  await pageTool(page, 'Move page 1 later').click()
+  await haveOrder(page, TWO, ONE, THREE)
+  await expect(pageTool(page, 'Move page 2 later')).toBeFocused()
+  await expect(page.getByText('Moved to page 2.')).toBeAttached()
+  await page.keyboard.press('Enter')
+  await haveOrder(page, TWO, THREE, ONE)
+  await expect(placed(page, 3)).toBeVisible() // what is on a page goes along
+  await expect(pageTool(page, 'Move page 3 later')).toHaveAttribute('aria-disabled', 'true')
+
+  await pageTool(page, 'Turn page 3').click()
+  await haveOrder(page, TWO, THREE, 1.3)
+  await expect(placed(page, 3)).toBeVisible()
+  await strip(page).getByRole('button', { name: 'Page 1', exact: true }).click()
+  await pageTool(page, 'Add a blank page after page 1').click()
+  await haveOrder(page, TWO, TWO, THREE, 1.3)
+  await expect(page.getByText('Page 2 of 4')).toBeVisible()
+
+  await strip(page).getByRole('button', { name: 'Page 3', exact: true }).click()
+  await pageTool(page, 'Delete page 3').click()
+  await haveOrder(page, TWO, TWO, 1.3)
+
+  // Kept, with every step.
+  await saved(page)
+  await page.reload()
+  await haveOrder(page, TWO, TWO, 1.3)
+  await expect(placed(page, 3)).toBeAttached()
+  const { buffer } = await finish(page)
+  expect(await pagesIn(buffer)).toEqual([['Page 2', 0], [undefined, 0], ['Page 1', 90]])
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, 'app-pages.pdf')
+  writeFileSync(at, buffer)
+  checkSignedPdf(at)
+  await page.getByRole('button', { name: 'Done', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+
+  for (const order of [[TWO, TWO, THREE, 1.3], [TWO, THREE, 1.3], [TWO, THREE, ONE], [TWO, ONE, THREE], [ONE, TWO, THREE]]) {
+    await undo(page).click()
+    await haveOrder(page, ...order)
+  }
+  await expect(placed(page)).toBeVisible()
+  await named(page, 'Redo').click()
+  await haveOrder(page, TWO, ONE, THREE)
+})
+
+test('deleting a page takes what is on it along, undo brings both back, and the last page stays', async ({ page }) => {
+  await open(page, 'Delete', await shapes())
+  await haveOrder(page, ONE, TWO, THREE)
+  await drawSignature(page)
+  await page.mouse.click(600, 300)
+  await saved(page)
+  await pageTool(page, 'Delete page 1').click()
+  await haveOrder(page, TWO, THREE)
+  await expect(page.getByRole('button', { name: /^Signature, page/ })).toHaveCount(0)
+  expect(await storedItems(page)).toHaveLength(0)
+  await undo(page).click()
+  await haveOrder(page, ONE, TWO, THREE)
+  await expect(placed(page)).toBeVisible()
+  await named(page, 'Redo').click()
+  await haveOrder(page, TWO, THREE)
+  await pageTool(page, 'Delete page 1').click()
+  await haveOrder(page, THREE)
+  await expect(pageTool(page, 'Delete page 1')).toHaveAttribute('aria-disabled', 'true')
+  await pageTool(page, 'Delete page 1').click({ force: true })
+  await haveOrder(page, THREE)
+})
+
+test('a page is dragged to another place in the strip, and a mouse has the tools of the page under it', async ({ page }) => {
+  await open(page, 'Drag', await shapes())
+  await haveOrder(page, ONE, TWO, THREE)
+  const [first, , third] = await Promise.all([0, 1, 2].map((at) => middle(strip(page).locator('canvas').nth(at))))
+  await dragAlong(page, first, third)
+  await haveOrder(page, TWO, THREE, ONE)
+  await dragAlong(page, third, [third[0], 200]) // let go away from the strip: nothing
+  await haveOrder(page, TWO, THREE, ONE)
+
+  await page.mouse.move(first[0], first[1])
+  await strip(page).getByTitle('Delete page 1').click()
+  await haveOrder(page, THREE, ONE)
+})
+
+test('the tools stay with the page they were used on, also where the pages cannot be scrolled', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  for (const width of [300, 200, 100]) doc.addPage([width, 100])
+  await open(page, 'Small', Buffer.from(await doc.save()))
+  await haveOrder(page, 3, 2, 1)
+  await strip(page).getByRole('button', { name: 'Page 3', exact: true }).click()
+  await expect(page.getByText('Page 3 of 3')).toBeVisible()
+  await pageTool(page, 'Move page 3 earlier').click()
+  await haveOrder(page, 3, 1, 2)
+  await pageTool(page, 'Move page 2 earlier').click()
+  await haveOrder(page, 1, 3, 2)
+  await pageTool(page, 'Delete page 1').click()
+  await haveOrder(page, 3, 2)
+})
+
+test('a change of the pages that could not be saved is saved on trying again', async ({ page }) => {
+  await canFillUp(page)
+  await open(page, 'Full', await shapes())
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await pageTool(page, 'Delete page 1').click()
+  await expect(page.getByText('This device is out of space.')).toBeVisible()
+  await haveOrder(page, TWO, THREE)
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  await page.getByRole('button', { name: 'Try again' }).click()
+  await saved(page)
+  await page.reload()
+  await haveOrder(page, TWO, THREE)
+})
+
+test('a document whose stored pages are not the ones on the screen is not finished', async ({ page }) => {
+  await open(page, 'Other pages', await pdf(1))
+  await placeDate(page, 600, 300)
+  await saved(page)
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const documents = opening.result.transaction('documents', 'readwrite').objectStore('documents')
+          const all = documents.getAll()
+          all.onsuccess = () => {
+            const [record] = all.result
+            record.pages[0].rotation = 90
+            documents.put(record).onsuccess = () => {
+              opening.result.close()
+              resolve()
+            }
+          }
+        }
+      }),
+  )
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await finishDialog(page).getByRole('checkbox', { name: 'Seal with' }).uncheck()
+  await finishDialog(page).getByRole('button', { name: 'Finish and download' }).click()
+  await expect(finishDialog(page)).toContainText('This document changed in another tab.')
+})
+
+test('pages that cannot be taken apart stay as they were, and are said to', async ({ page }) => {
+  const doc = await PDFDocument.load(await shapes())
+  const { context } = doc
+  const broken = context.register(PDFRawStream.of(context.obj({ Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 9, 9], Filter: 'FlateDecode' }) as PDFDict, new Uint8Array([1, 2, 3, 4])))
+  const drawn = context.register(context.stream('/Broken Do'))
+  doc.getPages()[1].node.set(PDFName.of('Resources'), context.obj({ XObject: { Broken: broken } }))
+  doc.getPages()[1].node.set(PDFName.of('Contents'), drawn)
+  await open(page, 'Broken', Buffer.from(await doc.save()))
+  await pageTool(page, 'Delete page 1').click()
+  await expect(page.getByText("OpenInk can't change the pages of this PDF that way, so it left them as they were.")).toBeVisible()
+  await expect(page.getByText('Page 1 of 3')).toBeVisible()
+  await expect(undo(page)).toHaveAttribute('aria-disabled', 'true')
+  await expect(tool(page)).toBeEnabled()
+})
+
+test('a second tab goes on from the pages as the first one left them', async ({ page, context }) => {
+  await open(page, 'Two tabs', await shapes())
+  const other = await context.newPage()
+  await other.goto(page.url())
+  await expect(other.getByText('This document is open in another tab.')).toBeVisible()
+  await expect(other.getByRole('group', { name: 'Page', exact: true })).toHaveCount(0)
+  await pageTool(page, 'Delete page 1').click()
+  await haveOrder(page, TWO, THREE)
+  await saved(page)
+  await page.close()
+  await expect(tool(other)).toBeEnabled()
+  await haveOrder(other, TWO, THREE)
+  await pageTool(other, 'Turn page 1').click()
+  await haveOrder(other, 0.5, THREE)
+})
+
+test('leaving in the middle of a change of the pages loses nothing', async ({ page }) => {
+  await open(page, 'Leave', await shapes())
+  await pageTool(page, 'Move page 1 later').click()
+  await page.getByRole('link', { name: 'Home' }).click()
+  await card(page, 'Leave').getByRole('link').click()
+  await haveOrder(page, TWO, ONE, THREE)
 })
 
 test.describe('on a phone', () => {

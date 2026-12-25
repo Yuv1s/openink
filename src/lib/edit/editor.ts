@@ -1,11 +1,16 @@
 import { createStore } from 'zustand/vanilla'
-import { beforeClosing, getEdit, saveEdit, StoreError, type PictureRecord } from '../store'
-import { applyStep, invertStep, MOST_STEPS, passNext, type Content, type Item, type Place, type Step } from './items'
+import { beforeClosing, getEdit, saveEdit, StoreError, type PageRecord, type PictureRecord } from '../store'
+import { applyPatches, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
+import { samePages, type PageChange } from './pages'
 import type { DateFormat, FontName } from './text'
 
 export interface Editing {
-  /** 'elsewhere' while another tab edits the document, 'stopped' once nothing more can be saved from this page. */
-  mode: 'opening' | 'edit' | 'elsewhere' | 'stopped'
+  /**
+   * 'arranging' while a change of the pages is got ready, and nothing else can change. 'elsewhere' while another tab
+   * edits the document, 'stopped' once nothing more can be saved from this page.
+   */
+  mode: 'opening' | 'edit' | 'arranging' | 'elsewhere' | 'stopped'
+  pages: PageRecord[]
   items: Item[]
   undo: Step[]
   redo: Step[]
@@ -34,14 +39,27 @@ export interface Adding {
 
 export type Editor = ReturnType<typeof startEditor>
 
+/**
+ * Gets these pages ready to be shown, calls `now`, which has the editor go over to them, and shows them in the same
+ * moment. Where it rejects, everything stays as it is.
+ */
+export type ShowPages = (pages: PageRecord[], now: () => void) => Promise<void>
+
+/** The document can't be shown with its pages changed, so they weren't. Its cause says why. */
+export class PagesError extends Error {}
+
 // Closed, but with their last changes perhaps not saved, by document id.
 const left = new Map<string, Editor>()
 
-/** The editor of one stored document: the one it was left with, while that has changes that couldn't be saved. */
-export function openEditor(documentId: string): Editor {
-  const editor = left.get(documentId) ?? startEditor(documentId)
+/**
+ * The editor of one stored document: the one it was left with, while that has changes that couldn't be saved. `pages` are
+ * the ones on the screen, and `show` is asked for others.
+ */
+export function openEditor(documentId: string, pages: PageRecord[], show: ShowPages): Editor {
+  const known = left.get(documentId)
   left.delete(documentId)
-  return editor
+  known?.attach(pages, show)
+  return known ?? startEditor(documentId, pages, show)
 }
 
 /** Tries again to save what documents were left with, as there may be room for it now. */
@@ -52,9 +70,10 @@ export const saveLeft = () => Promise.all([...left.values()].map((editor) => edi
  * time; changes made during a write go together in the next. One tab edits a document at a time, by a Web Lock: the
  * others read it, and take over when that tab lets go.
  */
-function startEditor(documentId: string) {
+function startEditor(documentId: string, onScreen: PageRecord[], showPages?: ShowPages) {
   const state = createStore<Editing>(() => ({
     mode: 'opening',
+    pages: onScreen,
     items: [],
     undo: [],
     redo: [],
@@ -67,8 +86,10 @@ function startEditor(documentId: string) {
   let unsaved = false
   let newPictures: PictureRecord[] = []
   let saving: Promise<void> | undefined
+  let arranging: Promise<void> | undefined
   let closed = false
   let mode: Editing['mode'] = 'opening'
+  let unshown = false // stopped as its pages couldn't be shown, and as good as ever once they can
   let updating = false // the mode shown is 'stopped' then, whatever it turns into meanwhile
   const setMode = (next: Editing['mode']) => {
     mode = next
@@ -78,27 +99,51 @@ function startEditor(documentId: string) {
   const released = new Promise<void>((resolve) => (release = resolve))
   const leaving = new AbortController()
 
+  /** Has nothing be changed while `work` runs. */
+  const hold = async (work: () => Promise<void>) => {
+    const holds = mode === 'edit'
+    if (holds) setMode('arranging')
+    try {
+      await work()
+    } finally {
+      if (holds && mode === 'arranging') setMode('edit')
+    }
+  }
+
+  /** Goes over to these pages once they can be shown (D68). `commit` is what changes with them. */
+  const goTo = async (pages: PageRecord[], commit: () => void) => {
+    if (!showPages || samePages(pages, onScreen)) return commit()
+    const show = showPages
+    await show(pages, () => {
+      commit()
+      if (show === showPages) onScreen = pages
+    })
+  }
+
   const load = async () => {
     const edit = await getEdit(documentId)
     if (!edit) throw new StoreError('gone')
     if (closed) return
-    const pictures = new Map(getState().pictures)
-    for (const { id, png } of edit.pictures) if (!pictures.has(id)) pictures.set(id, URL.createObjectURL(png))
-    const { items, undo, redo } = edit
-    revision = edit.revision
-    unsaved = false
-    newPictures = []
-    setState({ items, undo, redo, pictures, selected: [], saved: true })
+    const { pages, items, undo, redo } = edit
+    await goTo(pages, () => {
+      if (closed) return
+      const pictures = new Map(getState().pictures)
+      for (const { id, png } of edit.pictures) if (!pictures.has(id)) pictures.set(id, URL.createObjectURL(png))
+      revision = edit.revision
+      unsaved = false
+      newPictures = []
+      setState({ pages, items, undo, redo, pictures, selected: [], saved: true })
+    })
   }
 
   const save = async () => {
     while (unsaved) {
       unsaved = false
-      const { items, undo, redo } = getState()
+      const { pages, items, undo, redo } = getState()
       const pictures = newPictures
       newPictures = []
       try {
-        revision = await saveEdit(documentId, revision, { items, undo, redo, pictures })
+        revision = await saveEdit(documentId, revision, { pages, items, undo, redo, pictures })
       } catch (error) {
         unsaved = true
         newPictures = [...pictures, ...newPictures]
@@ -111,8 +156,11 @@ function startEditor(documentId: string) {
   // What isn't saved stays on screen to be tried again, unless the stored document moved on or can't be written any more.
   const saveFailed = async (error: unknown) => {
     const reason = error instanceof StoreError ? error.reason : undefined
-    if (reason === 'changed') await load().catch(() => setMode('stopped'))
-    if (reason === 'outdated' || reason === 'gone') setMode('stopped')
+    if (reason === 'changed') await hold(load).catch(() => setMode('stopped'))
+    if (reason === 'outdated' || reason === 'gone') {
+      unshown = false
+      setMode('stopped')
+    }
     setState({ problem: error })
   }
 
@@ -130,9 +178,29 @@ function startEditor(documentId: string) {
     selected: selected.filter((id) => items.some((item) => item.id === id)),
   })
 
-  const commit = (step: Step, selected?: string[]) => {
+  const commit = (step: Patch<Item>[], selected?: string[]) => {
     const { items, undo } = getState()
-    changed({ ...show(applyStep(items, step), selected), undo: [...undo, step].slice(-MOST_STEPS), redo: [] })
+    changed({ ...show(applyPatches(items, step), selected), undo: [...undo, step].slice(-MOST_STEPS), redo: [] })
+  }
+
+  /**
+   * Changes the pages, to what `make` gives for the document as it is once everything before that is saved. Whether it
+   * did.
+   */
+  const rearrange = async (make: () => (Partial<Editing> & { pages: PageRecord[] }) | undefined) => {
+    if (getState().mode !== 'edit') return false
+    let done = false
+    const work = hold(async () => {
+      await saving
+      const next = mode === 'arranging' ? make() : undefined // the last save can have stopped it
+      if (!next) return
+      await goTo(next.pages, () => {
+        changed(next)
+        done = true
+      })
+    })
+    await (arranging = work.catch((cause: unknown) => setState({ problem: new PagesError('The pages stay as they were', { cause }) })))
+    return done
   }
 
   const add = (adds: readonly Adding[], select: boolean) => {
@@ -151,11 +219,18 @@ function startEditor(documentId: string) {
   }
 
   const travel = (from: 'undo' | 'redo', to: 'undo' | 'redo') => {
-    const { mode, items, [from]: steps, [to]: others } = getState()
-    const step = steps.at(-1)
-    if (mode !== 'edit' || !step) return
-    const now = applyStep(items, from === 'undo' ? invertStep(step) : step)
-    changed({ ...show(now), [from]: steps.slice(0, -1), [to]: [...others, step] })
+    const last = getState()[from].at(-1)
+    if (getState().mode !== 'edit' || !last) return
+    const make = () => {
+      const { pages, items, [from]: steps, [to]: others } = getState()
+      if (steps.at(-1) !== last) return undefined // another tab changed it meanwhile
+      const go = <T>(list: T[], patches: Patch<T>[]) => applyPatches(list, from === 'undo' ? invertPatches(patches) : patches)
+      const moved = { [from]: steps.slice(0, -1), [to]: [...others, last] }
+      if (Array.isArray(last)) return { pages, ...show(go(items, last)), ...moved }
+      return { pages: go(pages, last.pages), ...show(go(items, last.items)), ...moved }
+    }
+    if (Array.isArray(last)) changed(make()!)
+    else void rearrange(make)
   }
 
   const edit = async () => {
@@ -183,13 +258,14 @@ function startEditor(documentId: string) {
   })
 
   // A change that can still be saved, once there is room.
-  const waiting = () => unsaved && mode === 'edit'
+  const waiting = () => unsaved && (unshown || mode === 'edit' || mode === 'arranging')
 
   // An update closes the storage for good (D31), so no change may start after the last save.
   const dontWait = beforeClosing(
     async () => {
       updating = true
       setMode(mode)
+      await arranging
       await flush()
       return !waiting()
     },
@@ -199,7 +275,7 @@ function startEditor(documentId: string) {
     },
   )
   const warn = (event: BeforeUnloadEvent) => {
-    if (!getState().saved) event.preventDefault()
+    if (!getState().saved || mode === 'arranging') event.preventDefault()
   }
   window.addEventListener('beforeunload', warn)
 
@@ -210,6 +286,36 @@ function startEditor(documentId: string) {
     get revision() {
       return revision
     },
+
+    /** Is told what is on the screen, and what to ask for other pages, in place of what it was left with. */
+    attach(pages: PageRecord[], show: ShowPages) {
+      onScreen = pages
+      showPages = show
+      const before = arranging
+      arranging = (async () => {
+        await before
+        await hold(() =>
+          goTo(getState().pages, () => {
+            if (!unshown) return
+            unshown = false
+            setMode('edit')
+            void flush() // what it was left with
+          }),
+        )
+      })().catch((problem: unknown) => {
+        unshown ||= mode === 'edit' // and not one that another tab has
+        setMode('stopped')
+        setState({ problem })
+      })
+    },
+
+    /** Changes the pages, as one step. Whether it did. */
+    arrange: (change: PageChange) =>
+      rearrange(() => {
+        const { pages, items, undo } = getState()
+        const step = change(pages, items)
+        return step && { pages: applyPatches(pages, step.pages), ...show(applyPatches(items, step.items)), undo: [...undo, step].slice(-MOST_STEPS), redo: [] }
+      }),
 
     select: (selected: string[]) => setState({ selected }),
 
@@ -228,12 +334,12 @@ function startEditor(documentId: string) {
       const now = items.findIndex((item) => item.id === id)
       const before: Item | undefined = items[now]
       if (mode !== 'edit' || before?.locked || !(before || after)) return
-      const last = undo.at(-1)
+      const last = itemsStep(undo)
       const began = held && !redo.length && last?.length === 1 && (last[0].after ?? last[0].before)?.id === id && last[0].after === before ? last[0] : undefined
       const patch = { at: before ? now : (began?.at ?? items.length), before, after }
       if (!began) return commit([patch], [id])
       const longer = began.before || after ? [[{ ...patch, before: began.before }]] : []
-      changed({ ...show(applyStep(items, [patch]), [id]), undo: [...undo.slice(0, -1), ...longer] })
+      changed({ ...show(applyPatches(items, [patch]), [id]), undo: [...undo.slice(0, -1), ...longer] })
     },
 
     /**
@@ -255,13 +361,13 @@ function startEditor(documentId: string) {
         return same(rest, before) && same(props, before.props)
       }
       if (step.every(unchanged)) return
-      const last = undo.at(-1)
+      const last = itemsStep(undo)
       // With something to redo, the last step is one that undo came back to, and not part of this.
       const goesOn =
         held && !redo.length && last?.length === step.length && step.every(({ before }, n) => last[n].before && last[n].after === before)
       if (!goesOn) return commit(step)
       const longer = step.map((patch, n) => ({ ...patch, before: last[n].before }))
-      changed({ items: applyStep(items, step), undo: [...undo.slice(0, -1), longer], redo: [] })
+      changed({ items: applyPatches(items, step), undo: [...undo.slice(0, -1), longer], redo: [] })
     },
 
     /** Puts a copy of each of these items at its new place, in front of everything, and selects the copies. */
@@ -305,7 +411,10 @@ function startEditor(documentId: string) {
     redo: () => travel('redo', 'undo'),
 
     /** Tries again to save what couldn't be saved. */
-    retry: flush,
+    async retry() {
+      await arranging // or what it saves could be read again beneath a change of the pages
+      await flush()
+    },
 
     dismiss: () => setState({ problem: undefined }),
 
@@ -313,6 +422,7 @@ function startEditor(documentId: string) {
     async close() {
       left.set(documentId, editor)
       setState({ selected: [] })
+      await arranging
       await flush()
       if (left.get(documentId) !== editor || waiting()) return
       left.delete(documentId)
@@ -325,6 +435,12 @@ function startEditor(documentId: string) {
     },
   }
   return editor
+}
+
+/** The last step, if it changed only items. */
+const itemsStep = (undo: readonly Step[]) => {
+  const last = undo.at(-1)
+  return Array.isArray(last) ? last : undefined
 }
 
 // Near enough for a place that went through a turned page and back.

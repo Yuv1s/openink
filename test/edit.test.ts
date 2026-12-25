@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { drawOn, MOST_POINTS } from '../src/lib/edit/drawing'
 import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, pageAt, pointOn, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
 import { baselinesOf, snap, snapBy } from '../src/lib/edit/guides'
-import { applyStep, emptyPages, invertStep, lineArt, passNext, type Item, type Step } from '../src/lib/edit/items'
+import { applyPatches, emptyPages, invertPatches, lineArt, passNext, type Item, type Patch } from '../src/lib/edit/items'
 import { align, copyBeside, dropBy, nudge, onEveryPage, onSheets, type Sheet } from '../src/lib/edit/together'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
@@ -204,7 +204,7 @@ describe('steps', () => {
   const items = [item('a'), item('b'), item('c')]
 
   it('add, change and remove, and are taken back in order', () => {
-    const steps: [Step, string][] = [
+    const steps: [Patch<Item>[], string][] = [
       [[{ at: 3, after: item('d') }], 'a0 b0 c0 d0'],
       [[{ at: 1, before: items[1], after: item('b', 5) }], 'a0 b5 c0'],
       [[{ at: 1, before: items[1] }], 'a0 c0'],
@@ -214,9 +214,9 @@ describe('steps', () => {
       [[{ at: 0, before: items[0] }, { at: 2, after: items[0] }], 'b0 c0 a0'],
     ]
     for (const [step, after] of steps) {
-      const now = applyStep(items, step)
+      const now = applyPatches(items, step)
       expect(now.map(({ id, x }) => id + x).join(' ')).toBe(after)
-      expect(applyStep(now, invertStep(step))).toEqual(items)
+      expect(applyPatches(now, invertPatches(step))).toEqual(items)
     }
     expect(items).toHaveLength(3) // the old list is left as it was
   })
@@ -231,8 +231,8 @@ describe('the order on a page', () => {
   const order = (id: string, by: 1 | -1) => {
     const step = passNext(items, id, by)
     if (!step) return undefined
-    const now = applyStep(items, step)
-    expect(applyStep(now, invertStep(step))).toEqual(items)
+    const now = applyPatches(items, step)
+    expect(applyPatches(now, invertPatches(step))).toEqual(items)
     return now.map(({ id }) => id).join('')
   }
 

@@ -32,9 +32,10 @@ import { FinishDialog } from '@/components/FinishDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
-import { openEditor, type Editor } from '@/lib/edit/editor'
+import { openEditor, type Editor, type ShowPages } from '@/lib/edit/editor'
 import { dropAt, keepOn, LEAST, pageAt, pointOn, toColumn, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { HIGHLIGHTS, isCover, isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
+import { samePages } from '@/lib/edit/pages'
 import { fitIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
@@ -48,14 +49,16 @@ import {
   updateProfile,
   type DocumentRecord,
   type NewSignature,
+  type PageRecord,
   type Profile,
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, explainPhoto, finishDocument, hasFiles, openDocument } from '@/opening'
+import { explain, explainPhoto, finishDocument, hasFiles, openDocument, openPages } from '@/opening'
 import { DrawOnPage } from '@/screens/DrawOnPage'
 import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
+import { PageTools } from '@/screens/PageTools'
 import { Spots, SpotsBar, type Suggested } from '@/screens/Spots'
 import { Thumbnails } from '@/screens/Thumbnails'
 import type { Writing } from '@/screens/WriteText'
@@ -81,7 +84,6 @@ interface Shown {
   locked: boolean
   view: PdfView
   editor: Editor
-  count: number
 }
 
 /** What is put down where the person says, and its size in points. */
@@ -153,7 +155,24 @@ const WHAT: Record<ItemType, string> = {
   drawing: 'the drawing goes',
 }
 
-// The picture Recent shows, made the first time a document opens.
+/** The page in view, and how many points down it the middle of the view is, which can be above or below it. */
+function placeIn({ view, record }: Shown, { scrollTop, clientHeight }: HTMLElement) {
+  const middle = scrollTop + clientHeight / 2
+  const index = Math.max(view.page - 1, 0)
+  const { top, height } = view.layout.boxes[index]
+  return { index, pageId: record.pages[index].pageId, down: ((middle - top) / height) * (view.paperOf(index)?.height ?? 0) }
+}
+
+/** Shows the page that is new or turned, or else the one that was in view before, wherever it is now. */
+function goBackTo({ index, pageId, down }: ReturnType<typeof placeIn>, before: readonly PageRecord[], { record: { pages }, view }: Shown) {
+  const changed = pages.findIndex((page) => !before.some((other) => other.pageId === page.pageId && other.rotation === page.rotation))
+  if (changed >= 0) return view.scrollToPage(changed + 1)
+  const at = pages.findIndex((page) => page.pageId === pageId)
+  if (at >= 0) view.scrollToPage(at + 1, down)
+  else view.scrollToPage(index + 1) // it is deleted, so the one that took its place
+}
+
+// The picture Recent shows, made the first time a document opens, and again for another page 1.
 async function keepThumbnail(view: PdfView, id: string) {
   const canvas = document.createElement('canvas')
   await view.thumbnail(1, canvas, { width: 240, height: 480 }) // the width of a card, and no page is much longer
@@ -204,15 +223,44 @@ export function Viewer({ id }: { id: string }) {
   const [opening, setOpening] = useState(false)
   const [atRisk, setAtRisk] = useState(false)
   const [incomplete, setIncomplete] = useState<{ page?: number }>() // something couldn't be shown, on this page if it is known
+  const dismissed = useRef(false) // that notice, which isn't given again when the pages change
   const [page, setPage] = useState(1)
   const [percent, setPercent] = useState(100)
-  const [stripOpen, setStripOpen] = useState(() => window.matchMedia('(min-width: 48rem)').matches)
+  const [stripOpen, setStripOpen] = useState<boolean>()
   const { ask, close, dialog } = usePasswordPrompt()
   const view = shown?.view
+
+  /** Finds the spots of every page. Undefined when it is no longer wanted. */
+  const look = async ({ view, record }: Shown) => {
+    const run = ++search.current
+    setLooking(true)
+    const [spots, unread]: [PageSpot[], number[]] = [[], []]
+    for (const [index, { pageId }] of record.pages.entries()) {
+      const page = index + 1
+      try {
+        const found = await view.spotsOn(index)
+        spots.push(...found.spots.map((spot, n) => ({ ...spot, id: `${pageId} ${n}`, pageId, page, paper: found.paper })))
+      } catch {
+        unread.push(page)
+      }
+      if (run !== search.current) return undefined
+    }
+    setSuggested({ spots, unread })
+    setLooking(false)
+    return spots
+  }
+
+  // What was found on the last pages is out of place on these.
+  const onSwap = useEffectEvent((now: Shown) => {
+    if (!suggested && !looking) return
+    setSuggested(undefined)
+    void look(now)
+  })
 
   useEffect(() => {
     let live = true
     let end = () => {}
+    let failed = false
     const open = async () => {
       setOpening(true)
       try {
@@ -222,24 +270,56 @@ export function Viewer({ id }: { id: string }) {
         if (!opened) return window.location.replace('#/') // the password was cancelled
         const { pdf, record, isNew, locked } = opened
         end = () => void pdf.close()
-        const view = new PdfView(scroller.current!, pdf, {
-          maxFit: REAL_SIZE,
-          onPageChange: setPage,
-          onPagesShown: (pages) => shownPages.setState({ pages }),
-          onError: (error) => setError(explain(error)),
-          onIncomplete: (page) => setIncomplete({ page }),
-        })
-        const editor = openEditor(id)
+        const viewOf = (pdf: OpenPdf) =>
+          new PdfView(scroller.current!, pdf, {
+            maxFit: REAL_SIZE,
+            onPageChange: setPage,
+            onPagesShown: (pages) => shownPages.setState({ pages }),
+            onError: (error) => {
+              failed = true
+              setError(explain(error))
+            },
+            onIncomplete: (page) => !dismissed.current && setIncomplete({ page }),
+          })
+        let now: Shown
+        const showPages: ShowPages = async (pages, change) => {
+          const pdf = await openPages(id, pages)
+          if (!live || failed) {
+            change() // it can be shown, so it is kept
+            return void pdf.close()
+          }
+          // All at once, as what is placed is drawn by where its page is.
+          const before = now
+          flushSync(() => {
+            const at = placeIn(before, scroller.current!)
+            change()
+            before.view.destroy()
+            void before.pdf.close()
+            setIncomplete(undefined)
+            const view = viewOf(pdf)
+            view.setZoom(before.view.zoom)
+            now = { ...before, record: { ...before.record, pages }, pdf, view }
+            goBackTo(at, before.record.pages, now)
+            setShown(now)
+            setPercent(percentOf(view))
+            onSwap(now)
+          })
+          if (!locked && !samePages(pages.slice(0, 1), before.record.pages.slice(0, 1))) keepThumbnail(now.view, id).catch(() => {})
+        }
+        const view = viewOf(pdf)
+        const editor = openEditor(id, record.pages, showPages)
+        now = { record, pdf, locked, view, editor }
         end = () => {
           ++search.current // nothing is found, or filled in, in a document that is closed
           ++choice.current
           answer.current = undefined
           void editor.close()
-          view.destroy()
-          void pdf.close()
+          now.view.destroy()
+          void now.pdf.close()
         }
         setProfile(known)
-        setShown({ record, pdf, locked, view, editor, count: pdf.doc.numPages })
+        setShown(now)
+        setStripOpen((open) => open ?? (record.pages.length > 1 && window.matchMedia('(min-width: 48rem)').matches))
         // Said once, after the import (D12). From then on Home says it, beside the download.
         if (isNew) void isPersisted().then((persisted) => live && setAtRisk(persisted === false))
         // Recent shows an icon without one. The next open tries again, except for a PDF its password keeps private.
@@ -269,6 +349,8 @@ export function Viewer({ id }: { id: string }) {
         if (mode !== 'edit') {
           setWriting(undefined)
           setDrawing(false)
+          stretch.current = undefined
+          setStretched(undefined)
         }
       }),
     [state],
@@ -403,7 +485,7 @@ export function Viewer({ id }: { id: string }) {
   /** Puts something with its middle at a point of the window. */
   const place = (what: Placing, x: number, y: number) => {
     const { pages } = shownPages.getState()
-    if (!shown || !pages.length) return
+    if (!shown || !pages.length || shown.editor.state.getState().mode === 'arranging') return
     const { content: chosen } = what
     // Its tool may have been chosen before midnight.
     const dated = chosen.type === 'date' && textToPlace({ ...chosen, props: { ...chosen.props, day: today() } })
@@ -524,28 +606,14 @@ export function Viewer({ id }: { id: string }) {
     setDrawing(false)
     setPropertiesOpen(false)
     setSuggesting(true)
-    const { view, record, editor } = shown
+    const { view, editor } = shown
     const show = (spots: PageSpot[]) => {
       const first = openSpots(spots, editor.state.getState().items)[0]
       if (first) view.scrollToPage(first.page, first.rect.y)
     }
     if (suggested && !suggested.unread.length) return show(suggested.spots)
-    const run = ++search.current
-    setLooking(true)
-    const [spots, unread]: [PageSpot[], number[]] = [[], []]
-    for (const [index, { pageId }] of record.pages.entries()) {
-      const page = index + 1
-      try {
-        const found = await view.spotsOn(index)
-        spots.push(...found.spots.map((spot, n) => ({ ...spot, id: `${pageId} ${n}`, pageId, page, paper: found.paper })))
-      } catch {
-        unread.push(page)
-      }
-      if (run !== search.current) return
-    }
-    setSuggested({ spots, unread })
-    setLooking(false)
-    show(spots)
+    const spots = await look(shown)
+    if (spots) show(spots)
   }
   const stopSuggesting = () => {
     ++search.current
@@ -731,7 +799,8 @@ export function Viewer({ id }: { id: string }) {
   useEffect(() => {
     if (!view) return
     const container = scroller.current!
-    container.focus({ preventScroll: true }) // so the arrow and page keys scroll the document at once
+    // So the arrow and page keys scroll the document at once. Not away from the page tools.
+    if (document.activeElement === document.body) container.focus({ preventScroll: true })
     const events = new AbortController()
     const { signal } = events
     window.addEventListener('keydown', (event) => onKeyDown(event), { signal })
@@ -744,6 +813,8 @@ export function Viewer({ id }: { id: string }) {
       resize.disconnect()
     }
   }, [view])
+
+  const pageTools = shown && { view: shown.view, editor: shown.editor, pages: shown.record.pages, current: page }
 
   return (
     <div className="flex h-dvh flex-col">
@@ -761,7 +832,11 @@ export function Viewer({ id }: { id: string }) {
         )}
         {shown && !error && (
           <Changes editor={shown.editor}>
-            <Button ref={finishButton} className="ml-1" onClick={() => setFinishOpen(true)}>
+            <Button
+              ref={finishButton}
+              className="ml-1"
+              onClick={() => shown.editor.state.getState().mode === 'edit' && setFinishOpen(true)}
+            >
               Finish
             </Button>
           </Changes>
@@ -777,6 +852,7 @@ export function Viewer({ id }: { id: string }) {
           <Notice
             action="OK"
             onAction={() => {
+              dismissed.current = true
               setIncomplete(undefined)
               scroller.current?.focus()
             }}
@@ -966,16 +1042,15 @@ export function Viewer({ id }: { id: string }) {
         // The strip is above the controls but after them in the tab order, so 300 pages don't stand before the zoom.
         <footer className="flex shrink-0 flex-col-reverse border-t">
           <div className="flex h-14 items-center gap-1 px-2 sm:px-3">
-            {shown.count > 1 && (
-              <Button variant="ghost" aria-expanded={stripOpen} onClick={() => setStripOpen(!stripOpen)}>
-                <GalleryHorizontalEnd className="size-5" strokeWidth={1.5} aria-hidden />
-                Pages
-              </Button>
-            )}
+            <Button variant="ghost" aria-expanded={!!stripOpen} onClick={() => setStripOpen(!stripOpen)}>
+              <GalleryHorizontalEnd className="size-5" strokeWidth={1.5} aria-hidden />
+              Pages
+            </Button>
             <p className="px-2 text-sm whitespace-nowrap text-muted-foreground tabular-nums">
               <span className="sr-only sm:not-sr-only">Page </span>
-              {page} of {shown.count}
+              {page} of {shown.record.pages.length}
             </p>
+            {stripOpen && <PageTools {...pageTools!} className="max-md:hidden" />}
             <div role="group" aria-label="Zoom" className="ml-auto flex items-center">
               <Button variant="ghost" size="icon" aria-label="Zoom out" title="Zoom out" onClick={zoomOut}>
                 <Minus className="size-5" strokeWidth={1.5} />
@@ -994,7 +1069,12 @@ export function Viewer({ id }: { id: string }) {
               </Button>
             </div>
           </div>
-          {stripOpen && shown.count > 1 && <Thumbnails view={shown.view} count={shown.count} current={page} />}
+          {stripOpen && (
+            <div className="border-b">
+              <PageTools {...pageTools!} className="justify-center pt-1 md:hidden" />
+              <Thumbnails view={shown.view} editor={shown.editor} pages={shown.record.pages} current={page} />
+            </div>
+          )}
         </footer>
       )}
       {dialog}
@@ -1065,15 +1145,16 @@ function Changes({ editor, children }: { editor: Editor; children: ReactNode }) 
   const [slow, setSlow] = useState(false)
   // Most saves are over before anyone could read "Saving…".
   useEffect(() => {
-    if (saved) return
+    if (saved && mode !== 'arranging') return
     const timer = setTimeout(() => setSlow(true), 300)
     return () => {
       clearTimeout(timer)
       setSlow(false)
     }
-  }, [saved])
-  if (mode !== 'edit') return null
-  const unsaved = !saved && (problem ? 'Not saved' : slow && 'Saving…')
+  }, [saved, mode])
+  const arranging = mode === 'arranging'
+  if (mode !== 'edit' && !arranging) return null
+  const unsaved = !(saved && !arranging) && (problem && !arranging ? 'Not saved' : slow && 'Saving…')
   return (
     <div className="ml-auto flex shrink-0 items-center">
       <p className="flex items-center gap-1.5 px-2 text-sm text-muted-foreground">
@@ -1084,10 +1165,10 @@ function Changes({ editor, children }: { editor: Editor; children: ReactNode }) 
           </>
         )}
       </p>
-      <Button variant="ghost" size="icon" aria-label="Undo" title="Undo" aria-disabled={!undo.length} onClick={editor.undo}>
+      <Button variant="ghost" size="icon" aria-label="Undo" title="Undo" aria-disabled={arranging || !undo.length} onClick={editor.undo}>
         <Undo2 className="size-5" strokeWidth={1.5} />
       </Button>
-      <Button variant="ghost" size="icon" aria-label="Redo" title="Redo" aria-disabled={!redo.length} onClick={editor.redo}>
+      <Button variant="ghost" size="icon" aria-label="Redo" title="Redo" aria-disabled={arranging || !redo.length} onClick={editor.redo}>
         <Redo2 className="size-5" strokeWidth={1.5} />
       </Button>
       {children}

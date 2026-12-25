@@ -5,11 +5,9 @@ import {
   PDFHexString,
   PDFName,
   PDFNumber,
-  PDFRawStream,
   PDFRef,
   PDFStream,
   PDFString,
-  decodePDFRawStream,
   type PDFDocument,
   type PDFImage,
   type PDFObject,
@@ -18,6 +16,7 @@ import {
 import type { Rect, Rotation } from '../edit/geometry'
 import { readable } from '../outside'
 import { formOf, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
+import { assemble, contentOf, type Part } from './assemble'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
 export interface PageBox {
@@ -44,6 +43,8 @@ export interface Stamp extends Rect {
 export interface Job {
   source: Uint8Array
   password?: string
+  /** What its pages are, unless they are the source's as they came. */
+  parts?: readonly Part[]
   pages: readonly PageBox[]
   /** PNG files. */
   pictures: readonly Uint8Array[]
@@ -69,8 +70,8 @@ const MOST_PIXELS = 2 ** 26 // 67 megapixels: an A4 or US Legal page scanned at 
 /** A picture in the PDF is too large to show (D41). */
 export class PictureTooLarge extends Error {}
 
-/** Reads a PDF as it will be shown. */
-export async function readPdf(source: Uint8Array, password?: string): Promise<Read> {
+/** Reads a PDF as it will be shown, with its pages as `parts` says. */
+export async function readPdf(source: Uint8Array, password?: string, parts?: readonly Part[]): Promise<Read> {
   const pdf = await normalizePdf(source, password)
   const doc = await loadPdf(pdf)
   // Refused here, as pdf.js would leave it out without a word, and it would still be in the finished copy.
@@ -83,8 +84,12 @@ export async function readPdf(source: Uint8Array, password?: string): Promise<Re
       }))
     if (side('Width', 'W') * side('Height', 'H') > MOST_PIXELS) throw new PictureTooLarge()
   }
-  const removes = [...clean(doc, true)]
-  return { pdf, removes, files: attachedTo(doc), redraws: redraws(doc) }
+  const removes = [...clean(doc, true)] // of the whole source, also what only a page that was left out had
+  if (!parts) return { pdf, removes, files: attachedTo(doc), redraws: redraws(doc) }
+  const assembled = await assemble(pdf, parts)
+  const shown = await loadPdf(assembled)
+  clean(shown, true)
+  return { pdf: assembled, removes, files: attachedTo(shown), redraws: redraws(shown) }
 }
 
 /** What the finished copy leaves out (D16, D21, D34, D58). `covered-files` are kept ones whose pin was where something was placed. */
@@ -100,10 +105,12 @@ type Covers = (what: Removed) => void
 const name = PDFName.of
 
 /** Builds the finished PDF from the source, which stays as it is: what was placed becomes part of the pages, or of its form. */
-export async function writePdf({ source, password, pages, pictures, stamps, keepFiles }: Job): Promise<Written> {
-  const doc = await loadPdf(await normalizePdf(source, password)) // as it was shown
+export async function writePdf({ source, password, parts, pages, pictures, stamps, keepFiles }: Job): Promise<Written> {
+  const whole = await normalizePdf(source, password)
+  const doc = await loadPdf(parts ? await assemble(whole, parts) : whole) // as it was shown
   if (doc.getPageCount() !== pages.length) throw new Error('pdf-lib and pdf.js count different pages')
   const removed = clean(doc, keepFiles)
+  if (parts) for (const what of clean(await loadPdf(whole), keepFiles)) removed.add(what) // as readPdf says
   const attached = keepFiles ? attachedTo(doc).length : 0
   const images = await Promise.all(pictures.map((png) => doc.embedPng(png)))
   let tags: Tagged | undefined
@@ -145,7 +152,7 @@ function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImag
   const id = `OpenInk${crypto.randomUUID()}`
   const parents = context.lookup(node.get(name('StructParents')))
   const form = context.register(
-    context.flateStream(contentOf(page), {
+    context.flateStream(contentOf(context, node), {
       Type: 'XObject',
       Subtype: 'Form',
       BBox: [...box.view],
@@ -169,22 +176,6 @@ function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImag
   })
   node.set(name('Resources'), context.obj({ XObject: xObjects, ExtGState: { [`${id}m`]: { Type: 'ExtGState', BM: 'Multiply' } } }))
   node.set(name('Contents'), context.register(context.stream([`/${id} Do`, ...under, ...drawn].join('\n'))))
-}
-
-/** A page's own content as one stream. */
-function contentOf({ node, doc: { context } }: PDFPage) {
-  const contents = node.Contents()
-  const streams = contents instanceof PDFArray ? contents.asArray().map((ref) => context.lookup(ref)) : [contents]
-  const parts = streams.flatMap((stream) =>
-    stream instanceof PDFRawStream ? [decodePDFRawStream(stream).decode(), new Uint8Array([10])] : [],
-  )
-  const whole = new Uint8Array(parts.reduce((size, part) => size + part.length, 0))
-  let at = 0
-  for (const part of parts) {
-    whole.set(part, at)
-    at += part.length
-  }
-  return whole
 }
 
 /** For each page of a tagged PDF, by its StructParents: the structure elements its content belongs to. */

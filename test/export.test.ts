@@ -565,7 +565,7 @@ describe('waiting for something', () => {
     const start = (signal: AbortSignal) => {
       const doc = { getPage } as unknown as PDFDocumentProxy
       const pages = [{ pageId: 'a', sourceId: 's', sourceIndex: 0 }] as never
-      return finish({ doc, source: new Uint8Array(), pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
+      return finish({ doc, source: new Uint8Array(), sourcePages: 1, pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
     }
     try {
       const control = new AbortController()

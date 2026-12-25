@@ -1,17 +1,17 @@
 import { openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
+import { samePages } from '../edit/pages'
 import type { Item, ProfileField, SignatureKind, Step } from '../edit/items'
 import type { DateFormat } from '../edit/text'
 
 // The local data model (§8, D11): sources are the files as they came, never changed; a document is what the
 // person sees and edits, built from them, and the signed copy is made from that.
 
-/** One page in display order (D10). */
-export interface PageRecord {
+/** One page in display order (D10): one of a source's, or an empty one, in points. What it holds never changes, only how it is turned. */
+export type PageRecord = {
   pageId: string
-  sourceId: string
-  sourceIndex: number // 0-based, in the source
+  /** How far it was turned here, on top of how it came. */
   rotation: 0 | 90 | 180 | 270
-}
+} & ({ sourceId: string; /** 0-based, in the source. */ sourceIndex: number } | { width: number; height: number })
 
 /** A file as it was dropped: the original, or one merged in later. */
 export interface SourceRecord {
@@ -90,6 +90,7 @@ interface HistoryRecord {
 
 /** What editing a document changes. */
 export interface Edit extends Omit<HistoryRecord, 'documentId'> {
+  pages: PageRecord[]
   items: Item[]
   pictures: PictureRecord[]
 }
@@ -141,7 +142,7 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-const VERSION = 4
+const VERSION = 5
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
@@ -170,6 +171,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
         db.createObjectStore('profile')
       }
       if (oldVersion < 4) db.createObjectStore('certificate')
+      // 5 changes nothing here: it keeps an OpenInk that takes pages to be as they came away from ones that were moved (D68).
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, _blocked, event) {
@@ -267,7 +269,7 @@ export async function getSources(documentId: string): Promise<SourceRecord[]> {
 // Every picture of one document: its id, then anything.
 const picturesOf = (documentId: string) => IDBKeyRange.bound([documentId], [documentId, []])
 
-/** What has been placed in a document, its undo history and its revision, all from the same moment. */
+/** The pages of a document, what has been placed on them, its undo history and its revision, all from the same moment. */
 export async function getEdit(documentId: string): Promise<(Edit & { revision: number }) | undefined> {
   const tx = (await database()).transaction(['documents', 'history', 'pictures'])
   const [document, history, pictures] = await Promise.all([
@@ -276,16 +278,16 @@ export async function getEdit(documentId: string): Promise<(Edit & { revision: n
     tx.objectStore('pictures').getAll(picturesOf(documentId)),
   ])
   if (!document) return undefined
-  const { items, revision } = document
-  return { items, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
+  const { pages, items, revision } = document
+  return { pages, items, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
 }
 
 /**
- * Commits a change to a document: its items, its history and any new pictures, in one transaction, and returns the new
+ * Commits a change to a document: its pages, its items, its history and any new pictures, in one transaction, and returns the new
  * revision. Nothing is written when the stored revision isn't `revision`, as another tab changed it meanwhile (D35).
  */
 export async function saveEdit(documentId: string, revision: number, edit: Edit): Promise<number> {
-  const { items, undo, redo, pictures } = edit
+  const { pages, items, undo, redo, pictures } = edit
   const tx = (await database()).transaction(['documents', 'history', 'pictures'], 'readwrite')
   const documents = tx.objectStore('documents')
   const document = await documents.get(documentId)
@@ -294,8 +296,9 @@ export async function saveEdit(documentId: string, revision: number, edit: Edit)
     throw new StoreError(document ? 'changed' : 'gone')
   }
   const updatedAt = await nextTime(documents)
+  const thumbnail = samePages(pages.slice(0, 1), document.pages.slice(0, 1)) ? document.thumbnail : undefined
   await commit(tx, [
-    () => documents.put({ ...document, items, revision: revision + 1, updatedAt }),
+    () => documents.put({ ...document, thumbnail, pages, items, revision: revision + 1, updatedAt }),
     () => tx.objectStore('history').put({ documentId, undo, redo }),
     ...pictures.map((picture) => () => tx.objectStore('pictures').put(picture)),
   ])

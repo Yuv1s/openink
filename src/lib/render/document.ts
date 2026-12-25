@@ -9,12 +9,13 @@ import {
 // Bundled (not copied) so the build minifies them like the app and strips their console calls (D43).
 import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
+import { MOST_PAGES } from '../edit/pages'
+import type { Part } from '../export/assemble'
 import type { Removed } from '../export/write'
 import { askWriter, until, workerScript, WriterError, writerScript } from '../writer'
 
 // Limits on untrusted input (§9, D25).
 const MAX_BYTES = 100 * 1024 * 1024
-const MAX_PAGES = 1000
 const OPEN_TIMEOUT_MS = 20_000
 
 /** Why a PDF can't be opened or shown. The UI chooses the words. */
@@ -57,18 +58,19 @@ const dataUrl = (dir: string) => new URL(`${import.meta.env.BASE_URL}pdfjs/${dir
  * Opens a PDF in fresh workers: one reads it into the form that is signed later, so that what is shown is what is signed
  * (D58), one parses that and one draws its pages. So a hostile file can't hold up the page. Rejects with a PdfError when
  * the file is too big, has too many pages, is broken or needs a password it wasn't given, or when opening it takes longer
- * than `timeoutMs`; the workers are then stopped (D25).
+ * than `timeoutMs`; the workers are then stopped (D25). `parts` says what its pages are, unless they are the file's as
+ * they came (D68).
  */
 export async function openPdf(
   bytes: Uint8Array,
-  { timeoutMs = OPEN_TIMEOUT_MS, password }: { timeoutMs?: number; password?: string } = {},
+  { timeoutMs = OPEN_TIMEOUT_MS, password, parts }: { timeoutMs?: number; password?: string; parts?: readonly Part[] } = {},
 ): Promise<OpenPdf> {
   if (bytes.length > MAX_BYTES) throw new PdfError('too-large')
   const [parserScript, rendererScript] = await Promise.all([workerScript(parserUrl), workerScript(rendererUrl), writerScript()])
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
   try {
-    const { pdf, removes, files, redraws } = await askWriter({ read: bytes, password }, control.signal)
+    const { pdf, removes, files, redraws } = await askWriter({ read: bytes, password, parts }, control.signal)
     return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), removes, files, redraws }
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
@@ -125,7 +127,7 @@ async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promis
 
   try {
     const doc = await until(signal, task.promise)
-    if (doc.numPages > MAX_PAGES) throw new PdfError('too-many-pages')
+    if (doc.numPages > MOST_PAGES) throw new PdfError('too-many-pages')
     const first = await until(signal, doc.getPage(1))
     let closing: Promise<void> | undefined
     return {

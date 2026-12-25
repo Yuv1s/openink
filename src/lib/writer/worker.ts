@@ -3,7 +3,7 @@ import { signPdf } from '../sign/pdf'
 import { verifyPdf } from '../sign/verify'
 import type { Answer, Job } from '.'
 
-const answerTo = (job: Job) => ('write' in job ? finish(job) : 'verify' in job ? verifyPdf(job.verify) : readPdf(job.read, job.password))
+const answerTo = (job: Job) => ('write' in job ? finish(job) : 'verify' in job ? verifyPdf(job.verify) : readPdf(job.read, job.password, job.parts))
 
 const finish = async ({ write, seal }: Extract<Job, { write: unknown }>) => {
   const written = await writePdf(write)

@@ -2,6 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geometry'
 import { inkOf, NAMES, type Item, type ItemType } from '../edit/items'
 import { lineOf } from '../edit/parts'
+import { partsOf } from '../edit/pages'
 import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today } from '../edit/text'
 import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
@@ -19,6 +20,8 @@ export interface Finishing {
   /** As it is open, for where its pages are. */
   doc: PDFDocumentProxy
   source: Uint8Array
+  /** How many pages the source has. */
+  sourcePages: number
   password?: string
   pages: readonly PageRecord[]
   items: readonly Item[]
@@ -52,9 +55,9 @@ export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
 }
 
 /** Paints everything placed. */
-async function prepare({ doc, source, password, pages, items, pictures, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
+async function prepare({ doc, source, sourcePages, password, pages, items, pictures, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
   await loadTextFont()
-  const shown = await Promise.all(pages.map(({ sourceIndex }) => doc.getPage(sourceIndex + 1)))
+  const shown = await Promise.all(pages.map((_, index) => doc.getPage(index + 1)))
   const pngs: Uint8Array[] = []
   const stamps: Stamp[] = []
   const painted = new Map<string, number>() // the same initials on every page go into the file once
@@ -70,10 +73,9 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
   }
 
   for (const item of items) {
-    const at = pages.findIndex(({ pageId }) => pageId === item.pageId)
-    if (at < 0) throw new Error('Something is on a page the document has not got')
+    const page = pages.findIndex(({ pageId }) => pageId === item.pageId)
+    if (page < 0) throw new Error('Something is on a page the document has not got')
     const { w, h, props } = item
-    const page = pages[at].sourceIndex
     const picture = 'pictureId' in props ? pictures.find(({ id }) => id === props.pictureId)?.png : undefined
     // It is painted upright, so on a turned page its sides change places.
     const [across, down] = item.rotation % 180 ? [h, w] : [w, h]
@@ -82,7 +84,7 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
     const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: sizeIn(down, text), ink: inkOf(item)! }
     await stamp(page, item, says, JSON.stringify([item.type, props, across, down]), () => paintItem(item, across, down, picture), { field, through: item.type === 'highlight' })
     if (!roomBelow(item)) continue
-    const { width, height, rotation } = shown[at].getViewport({ scale: 1 })
+    const { width, height, rotation } = shown[page].getViewport({ scale: 1 })
     const paper = { width, height, rotation: turn(rotation) }
     const under = idLineText(signer, today(), printedId(sessionId))
     const line = lineOf(toShown(item, paper), under, paper)
@@ -90,6 +92,6 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
   }
 
   const boxes = shown.map(({ view, userUnit }) => ({ view, userUnit }))
-  return { source, password, pages: boxes, pictures: pngs, stamps, keepFiles }
+  return { source, password, parts: partsOf(pages, sourcePages), pages: boxes, pictures: pngs, stamps, keepFiles }
 }
 

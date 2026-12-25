@@ -126,6 +126,7 @@ export class PdfView {
   readonly #queue: (() => void)[] = [] // thumbnails waiting for their turn to be drawn
   #zoom = 1
   #page = 0
+  #asked?: { index: number; top: number } // the page last gone to, and where the view was then
   #presented = 0
   #visible: [number, number] = [0, 0]
   #drawing = 0
@@ -188,6 +189,7 @@ export class PdfView {
     const index = Math.min(Math.max(Math.trunc(pageNumber), 1), this.#sizes.length) - 1
     const { top, height } = this.layout.boxes[index]
     this.#container.scrollTop = down === undefined ? top - GAP : top + (down / this.#sizes[index].height) * height - this.#container.clientHeight / 2
+    this.#asked = { index, top: this.#container.scrollTop }
     this.#update()
   }
 
@@ -280,6 +282,11 @@ export class PdfView {
         void reader?.cancel(new Error('read enough')).catch(() => {}) // without an Error pdf.js doesn't stop, and reads on
       }
     })
+  }
+
+  /** The page (1-based) in view, as onPageChange says it. */
+  get page() {
+    return this.#page
   }
 
   /** How far the pages are zoomed from fitting the width, which is 1. */
@@ -413,7 +420,10 @@ export class PdfView {
     // The last page counts as reached at the end of the column, which its middle may never reach.
     const middle = scrollTop + clientHeight / 2
     const atEnd = scrollTop > 0 && scrollTop + clientHeight >= this.layout.height - 1
-    const page = atEnd ? this.#sizes.length : visiblePages(this.layout, middle, middle)[0] + 1
+    // One that was gone to is it until the view is scrolled, as near either end it can't be brought to the middle.
+    const asked = this.#asked
+    if (asked && (Math.abs(asked.top - scrollTop) > 1 || asked.index < this.#visible[0] || asked.index > this.#visible[1])) this.#asked = undefined
+    const page = this.#asked ? this.#asked.index + 1 : atEnd ? this.#sizes.length : visiblePages(this.layout, middle, middle)[0] + 1
     if (page !== this.#page) this.#onPageChange?.((this.#page = page))
     this.#pump()
   }
@@ -589,6 +599,7 @@ export class PdfView {
     const { top, left } = anchoredScroll(before, this.layout, scroll, at)
     this.#container.scrollTop = top
     this.#container.scrollLeft = left
+    if (this.#asked) this.#asked.top = this.#container.scrollTop
     for (const [index, slot] of this.#slots) {
       if (sameSize(before.boxes[index], this.layout.boxes[index])) this.#position(slot, index)
       else this.#redraw(index, slot)

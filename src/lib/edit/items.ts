@@ -1,4 +1,5 @@
 import { overlap, type Rect, type Rotation } from './geometry'
+import type { PageRecord } from '../store'
 import type { DateFormat, FontName } from './text'
 
 /** What the signature picker makes (S3). */
@@ -99,25 +100,31 @@ export const HIGHLIGHTS = [
 export const inkOf = ({ props }: Content) => ('ink' in props ? props.ink : undefined)
 
 /** One item added (no `before`), removed (no `after`) or changed, at its place in the items, which is also their order. */
-export interface Patch {
+export interface Patch<T> {
   at: number
-  before?: Item
-  after?: Item
+  before?: T
+  after?: T
 }
 
 /** What one undo takes back. */
-export type Step = Patch[]
+export type Step = Patch<Item>[] | PageStep
+
+/** A change of the pages, and of what was on them. */
+export interface PageStep {
+  pages: Patch<PageRecord>[]
+  items: Patch<Item>[]
+}
 
 export const MOST_STEPS = 100
 
-export const applyStep = (items: readonly Item[], step: Step): Item[] =>
-  step.reduce((now, { at, before, after }) => now.toSpliced(at, before ? 1 : 0, ...(after ? [after] : [])), [...items])
+export const applyPatches = <T>(list: readonly T[], patches: readonly Patch<T>[]): T[] =>
+  patches.reduce((now, { at, before, after }) => now.toSpliced(at, before ? 1 : 0, ...(after ? [after] : [])), [...list])
 
 /**
  * Puts an item in front of the next one on its page that it overlaps, or behind it (-1), so that it shows. Undefined
  * where there is none. Only what an item shows itself counts, not the line under a signature.
  */
-export function passNext(items: readonly Item[], id: string, by: 1 | -1): Step | undefined {
+export function passNext(items: readonly Item[], id: string, by: 1 | -1): Patch<Item>[] | undefined {
   const at = items.findIndex((item) => item.id === id)
   const item = items[at]
   for (let to = at + by; item && items[to]; to += by) {
@@ -126,8 +133,8 @@ export function passNext(items: readonly Item[], id: string, by: 1 | -1): Step |
   return undefined
 }
 
-export const invertStep = (step: Step): Step =>
-  step.toReversed().map(({ at, before, after }) => ({ at, before: after, after: before }))
+export const invertPatches = <T>(patches: readonly Patch<T>[]): Patch<T>[] =>
+  patches.toReversed().map(({ at, before, after }) => ({ at, before: after, after: before }))
 
 /** Pages (from 1, in order) as "page 2" or "pages 2, 5–7". */
 export function namePages(numbers: Iterable<number>) {

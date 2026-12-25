@@ -1,10 +1,13 @@
 import { ownCertificate } from '@/certificate'
+import { PagesError } from '@/lib/edit/editor'
+import { partsOf, samePages } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
+import type { Part } from '@/lib/export/assemble'
 import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type SignedCopy } from '@/lib/store'
+import { addDocument, getDocument, getEdit, getSources, keepSigned, StoreError, type DocumentRecord, type PageRecord, type SignedCopy } from '@/lib/store'
 import { askWriter, until } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
@@ -46,10 +49,10 @@ export const hasFiles = (event: DragEvent) => event.dataTransfer?.types.includes
 // Readers accept a header anywhere in the first 1024 bytes.
 const looksLikePdf = async (file: File) => (await file.slice(0, 1024).text()).includes('%PDF-')
 
-async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: string) {
+async function openWithPassword(bytes: Uint8Array, ask: AskPassword, password?: string, parts?: readonly Part[]) {
   for (;;) {
     try {
-      return { pdf: await openPdf(bytes, { password }), password }
+      return { pdf: await openPdf(bytes, { password, parts }), password }
     } catch (error) {
       if (!(error instanceof PdfError && (error.reason === 'needs-password' || error.reason === 'wrong-password'))) {
         throw error
@@ -100,6 +103,19 @@ export async function importFile(file: File, ask: AskPassword): Promise<string |
   }
 }
 
+/** The file a document was made from, and what to take from it for these pages. */
+async function sourceOf(id: string, pages: readonly PageRecord[]) {
+  const [source] = await getSources(id)
+  if (!source) throw new OpenError('gone')
+  return { bytes: new Uint8Array(await source.bytes.arrayBuffer()), parts: partsOf(pages, source.pageCount) }
+}
+
+/** Opens a stored document that is open already, with these pages. */
+export async function openPages(id: string, pages: readonly PageRecord[]): Promise<OpenPdf> {
+  const { bytes, parts } = await sourceOf(id, pages)
+  return openPdf(bytes, { password: passwords.get(id), parts })
+}
+
 /** Opens a stored document. Undefined when the person cancelled the password. */
 export async function openDocument(id: string, ask: AskPassword): Promise<Opened | undefined> {
   const record = await getDocument(id)
@@ -107,10 +123,8 @@ export async function openDocument(id: string, ask: AskPassword): Promise<Opened
   const ready = handed.get(id)
   handed.delete(id)
   if (ready) return { record, ...ready }
-  const [source] = await getSources(id)
-  if (!source) throw new OpenError('gone')
-  const bytes = new Uint8Array(await source.bytes.arrayBuffer())
-  const opened = await openWithPassword(bytes, ask, passwords.get(id))
+  const { bytes, parts } = await sourceOf(id, record.pages)
+  const opened = await openWithPassword(bytes, ask, passwords.get(id), parts)
   if (!opened) return undefined
   if (opened.password !== undefined) passwords.set(id, opened.password)
   return { record, pdf: opened.pdf, isNew: false, locked: opened.password !== undefined }
@@ -142,7 +156,7 @@ const notShown = (error: unknown) => (error instanceof StoreError && error.reaso
 
 /**
  * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12). Only
- * at the revision that is on the screen, as another tab can have saved more since (D63).
+ * at the revision and with the pages that are on the screen, as another tab can have saved more since (D63, D68).
  * Finishing again with nothing changed gives the same copy, not a second signature.
  */
 export async function finishDocument(
@@ -158,7 +172,7 @@ export async function finishDocument(
     Promise.all([getDocument(id), getEdit(id), getSources(id), seal && ownCertificate(seal, signal)]),
   )
   if (!stored || !edit || !source) throw new OpenError('gone')
-  if (edit.revision !== revision) throw new OpenError('not-shown')
+  if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
   // Made in another tab meanwhile, for someone else than the dialog says.
   if (seal && (certificate?.name !== seal.name || certificate.email !== seal.email)) throw new OpenError('other-certificate')
   const { items, pictures } = edit
@@ -175,6 +189,7 @@ export async function finishDocument(
   const { pdf: written, removed } = await finish({
     doc,
     source: bytes,
+    sourcePages: source.pageCount,
     password,
     pages,
     items,
@@ -214,6 +229,13 @@ export function forget(id: string) {
 
 /** Plain words for why something failed. Never the error's own message, which can quote the file. */
 export function explain(error: unknown): string {
+  if (error instanceof PagesError) {
+    const { cause } = error
+    if (cause instanceof StoreError) return explain(cause)
+    return cause instanceof PdfError && cause.reason === 'broken'
+      ? "OpenInk can't change the pages of this PDF that way, so it left them as they were."
+      : "OpenInk couldn't change the pages just now, so it left them as they were. Try again."
+  }
   const reason = error instanceof OpenError || error instanceof PdfError || error instanceof StoreError ? error.reason : ''
   switch (reason) {
     case 'not-pdf':
