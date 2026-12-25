@@ -1,0 +1,48 @@
+# OpenInk
+
+Sign PDFs in your browser. Drop one in, add your signature, and download it. Your files stay on your device.
+
+**Use it:** https://yuv1s.github.io/openink/
+
+OpenInk is free and open source. It has no account, no server to upload to, and no analytics. After your first visit it works offline, and most browsers can install it as an app.
+
+<p>
+  <img src="docs/images/laptop.png" height="400" alt="An offer letter open in OpenInk on a laptop, with a signature, name and date filled in">
+  <img src="docs/images/phone.png" height="400" alt="The same letter on a phone">
+</p>
+
+## What it does
+
+- **Sign.** Draw, type or upload a signature, then drag it onto the page. Initials, date, name, email, company and job title work the same way.
+- **Edit.** Add text, checkmarks, crosses, highlights, drawings, images and white boxes that cover what's under them.
+- **Fill in forms.** Text fields, checkboxes, radio buttons and dropdowns that are already in the PDF can be filled in right on the page.
+- **Find where to sign.** OpenInk looks for lines such as "Signature:" and "Date:" and suggests what goes there.
+- **Arrange pages.** Turn, move, add and delete pages, or add another PDF.
+- **Seal.** Each finished copy can carry a digital signature, so a PDF reader can tell if the file was changed later. OpenInk makes a certificate for you, or you can import your own.
+- **Verify.** Check the digital signatures in any PDF.
+- **Back up.** Save everything to one file and restore it on another device.
+
+## Good to know
+
+- **This isn't legal advice.** Whether an electronic signature holds depends on the document, the place and how it was signed. For something important, ask a qualified person.
+- **A certificate OpenInk makes proves less than a bought one.** It shows that a file hasn't changed since it was sealed. It doesn't prove who you are, and Acrobat will say it doesn't know the signer. If you need that, import a certificate from a recognized authority.
+- **Your browser holds your documents.** Clearing the site's data deletes them, and anyone who can use your browser profile can open them. Back up what matters, and use OpenInk only on a device you trust.
+- **A white box only covers what's under it.** The text under it stays in the file, where someone can still find it. Don't use it to hide secrets.
+- **Limits:** 100 MB and 1,000 pages a document. List boxes, password fields and XFA forms (an older kind of Adobe form) can't be filled in, and scripts inside a PDF never run.
+
+## Run it yourself
+
+You need Node 24 and pnpm 12.
+
+```sh
+pnpm install
+pnpm dev
+```
+
+`pnpm build` puts the whole site in `dist/`. It's plain files, so any static web server can host it.
+
+To change something, start with [CONTRIBUTING.md](CONTRIBUTING.md). If you find a security problem, open an issue that says only that, without the details, and we'll arrange a private way to send them.
+
+## Licence
+
+[MIT](LICENSE)
