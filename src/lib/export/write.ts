@@ -16,7 +16,7 @@ import {
 import type { Rect, Rotation } from '../edit/geometry'
 import { readable } from '../outside'
 import { formOf, hex, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
-import { assemble, contentOf, join, type Part } from './assemble'
+import { assemble, contentOf, decoded, join, nameOf, type Part } from './assemble'
 
 /** A page as pdf.js reads it, so that what is written lands where it was shown. */
 export interface PageBox {
@@ -40,6 +40,19 @@ export interface Stamp extends Rect {
   field?: { called: string; /** In points. */ size: number; /** #rrggbb */ ink: string }
 }
 
+/** What was filled in at one place of a field of the form the document came with (D70). */
+export interface Filled {
+  /** What pdf.js calls the place. */
+  id: string
+  /** What the field holds now, or whether this checkbox or radio button is on. */
+  value: string | boolean
+  /** What it shows, for copying and for reading aloud. */
+  says: string
+  /** Which of the job's pictures shows it, unless the file has its own. */
+  picture?: number
+  rotation: Rotation
+}
+
 /** A file the document is made from. */
 export interface Source {
   pdf: Uint8Array
@@ -56,6 +69,9 @@ export interface Job {
   pictures: readonly Uint8Array[]
   /** In painting order. */
   stamps: readonly Stamp[]
+  filled?: readonly Filled[]
+  /** Makes what was filled in part of the page. Without it, it stays in the form. */
+  flatten?: boolean
   /** Leaves in the files attached to the first source (D34). */
   keepFiles?: boolean
 }
@@ -69,6 +85,26 @@ export interface Read {
   files: string[]
   /** Whether its form has each reader draw the fields itself, from their text and not from the picture they have. */
   redraws: boolean
+  form: FormPlaces
+}
+
+/** Where the document's own form is, and what pdf.js doesn't tell of it. */
+export interface FormPlaces {
+  /** The pages that have a part of it, 0-based, and whether one has Tab go along its rows or down its columns. */
+  pages: { index: number; tabs?: 'rows' | 'columns' }[]
+  /** Its checkboxes and radio buttons that have a picture, by what pdf.js calls each. */
+  buttons: Map<string, ButtonPlace>
+  /** What its fields are called for people. pdf.js misses it where a field with several places says it once. */
+  tips: Map<string, string>
+}
+
+export interface ButtonPlace {
+  /** The name of the state it is on in, which tells the buttons of a group apart also where two of them say the same. */
+  on: string
+  /** Whether it is on, where its picture says so. */
+  ticked?: boolean
+  /** Readers show the file's own picture of it when it is on. */
+  pictured: boolean
 }
 
 const MOST_PIXELS = 2 ** 26 // 67 megapixels: an A4 or US Legal page scanned at 600 dpi is under it
@@ -90,7 +126,7 @@ export class SourceLocked extends Error {
 /** Reads a document as it will be shown. */
 export async function readPdf(sources: readonly Source[], parts?: readonly Part[]): Promise<Read> {
   const { pdf, doc, removed } = await putTogether(sources, parts, true)
-  return { pdf, removes: [...removed], files: attachedTo(doc), redraws: redraws(doc) }
+  return { pdf, removes: [...removed], files: attachedTo(doc), redraws: redraws(doc), form: formIn(doc) }
 }
 
 /** The document as it is shown, in the one form that is signed, and read with everything taken out that a finished copy leaves out. */
@@ -152,14 +188,14 @@ const ANYWHERE = 1e6 // points
 
 /**
  * Makes the fields of a document part of its pages, as its form can't go into another document's.
- * shortcut: what has no picture of itself, or isn't to be trusted to have the right one, is left out and told; draw it once forms are filled here (4e).
+ * shortcut: what has no picture of itself, or isn't to be trusted to have the right one, is left out and told; have the page paint it, as it does what is filled in here, once people miss it.
  */
 function drawFields(doc: PDFDocument, id: string, covers: Covers) {
   const isField = (kind: string) => kind === '/Widget'
   for (const page of doc.getPages()) {
     const annotations = page.node.Annots()?.asArray().map((entry) => doc.context.lookup(entry)) ?? []
     if (!annotations.some((entry) => entry instanceof PDFDict && isField(String(entry.get(name('Subtype')))))) continue
-    stampPage(page, { view: [-ANYWHERE, -ANYWHERE, ANYWHERE, ANYWHERE], userUnit: 1 }, [], [], () => new Map(), covers, isField, id)
+    stampPage(page, { view: [-ANYWHERE, -ANYWHERE, ANYWHERE, ANYWHERE], userUnit: 1 }, [], [], () => new Map(), covers, isField, new Map(), id)
   }
 }
 
@@ -176,7 +212,7 @@ type Covers = (what: Removed) => void
 const name = PDFName.of
 
 /** Builds the finished PDF from its sources, which stay as they are: what was placed becomes part of the pages, or of its form. */
-export async function writePdf({ sources, parts, pages, pictures, stamps, keepFiles }: Job): Promise<Written> {
+export async function writePdf({ sources, parts, pages, pictures, stamps, filled = [], flatten, keepFiles }: Job): Promise<Written> {
   const { doc, removed } = await putTogether(sources, parts, keepFiles) // as it was shown
   if (doc.getPageCount() !== pages.length) throw new Error('pdf-lib and pdf.js count different pages')
   const attached = keepFiles ? attachedTo(doc).length : 0
@@ -184,12 +220,19 @@ export async function writePdf({ sources, parts, pages, pictures, stamps, keepFi
   let tags: Tagged | undefined
   const covers = (what: Removed) => void removed.add(what)
   let addField: ReturnType<typeof fieldsOf> | undefined
+  const says = fillIn(doc, filled, images)
+  const annotations = () => new Set(doc.getPages().flatMap(({ node }) => annotationsOf(node)).map((entry) => doc.context.lookup(entry)))
+  const before = annotations()
   doc.getPages().forEach((page, index) => {
     const own = inOrder(stamps.filter((stamp) => stamp.page === index))
-    if (!own.length) return
-    stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)), covers)
+    const flat = flatten && says[index].size > 0
+    if (!own.length && !flat) return
+    const covered = coveredBy(own.map((stamp) => placeOf(stamp, pages[index])))
+    stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)), covers, flat ? flattened(says[index], covered) : covered, says[index])
     for (const stamp of own) if (stamp.field) (addField ??= fieldsOf(doc))(page, stamp, stamp.field, pages[index], images[stamp.picture])
   })
+  const after = annotations()
+  leaveForm(doc, new Set([...before].filter((annotation) => !after.has(annotation))))
   const pdf = await normalizePdf(await doc.save(SAVE))
   // A file whose pin went can still be in the list of the whole document.
   if (removed.has('covered-files') && attachedTo(await loadPdf(pdf)).length === attached) removed.delete('covered-files')
@@ -220,7 +263,8 @@ function stampPage(
   images: PDFImage[],
   tagged: () => Tagged,
   covers: Covers,
-  goesUnder: GoesUnder = coveredBy(stamps.map((stamp) => placeOf(stamp, box))),
+  goesUnder: GoesUnder,
+  says: Says,
   // Not a name the source could have used: a viewer that finds none in the form's resources may look in the page's.
   id = `OpenInk${crypto.randomUUID()}`,
 ) {
@@ -242,13 +286,15 @@ function stampPage(
   }
 
   const xObjects = context.obj({ [id]: form })
-  const under = takeUnder(page, goesUnder, covers).map(({ ref, cm }, index) => {
+  const saying = (text: string, drawing: string) => `/Span <</ActualText ${PDFHexString.fromText(text)}>> BDC ${drawing} EMC`
+  const under = takeUnder(page, goesUnder, covers, says).map(({ ref, cm, text }, index) => {
     xObjects.set(name(`${id}u${index}`), ref)
-    return `q ${cm} cm /${id}u${index} Do Q`
+    const drawing = `q ${cm} cm /${id}u${index} Do Q`
+    return text === undefined ? drawing : saying(text, drawing)
   })
   const drawn = stamps.filter(({ field }) => !field).map((stamp) => {
     xObjects.set(name(id + stamp.picture), images[stamp.picture].ref)
-    return `/Span <</ActualText ${PDFHexString.fromText(stamp.says)}>> BDC q ${stamp.through ? `/${id}m gs ` : ''}${matrix(stamp.rotation, placeOf(stamp, box))} cm /${id}${stamp.picture} Do Q EMC`
+    return saying(stamp.says, `q ${stamp.through ? `/${id}m gs ` : ''}${matrix(stamp.rotation, placeOf(stamp, box))} cm /${id}${stamp.picture} Do Q`)
   })
   node.set(name('Resources'), context.obj({ XObject: xObjects, ExtGState: { [`${id}m`]: { Type: 'ExtGState', BM: 'Multiply' } } }))
   node.set(name('Contents'), context.register(context.stream([`/${id} Do`, ...under, ...drawn].join('\n'))))
@@ -312,7 +358,10 @@ function redraws({ context, catalog }: PDFDocument) {
 }
 
 /** Whether an annotation is to be part of the page, by its kind and the whole of what it may draw on. */
-type GoesUnder = (kind: string, extent: Corners) => boolean
+type GoesUnder = (kind: string, extent: Corners, annotation: PDFDict) => boolean
+
+/** What each place that was filled in says now. */
+type Says = ReadonlyMap<PDFDict, string>
 
 /** What would be drawn over what is placed. */
 const coveredBy =
@@ -320,41 +369,70 @@ const coveredBy =
   (_, [x0, y0, x1, y1]) =>
     places.some((place) => x0 <= place[2] && x1 >= place[0] && y0 <= place[3] && y1 >= place[1])
 
+/** All that was filled in as well, and what would be drawn over it. A field that shows nothing stays, for someone else to fill in. */
+function flattened(says: Says, covered: GoesUnder): GoesUnder {
+  const over = coveredBy([...says.keys()].map(insideOf))
+  return (kind, extent, annotation) =>
+    says.has(annotation) || covered(kind, extent, annotation) || (over(kind, extent, annotation) && !(kind === '/Widget' && isBlank(annotation)))
+}
+
+/** The place of a field that was filled in, less a point all round, as the fields of a form often touch. */
+function insideOf(widget: PDFDict): Corners {
+  const [x0, y0, x1, y1] = cornersOf(numbersIn(widget, 'Rect', 4)!)
+  return [x0 + 1, y0 + 1, x1 - 1, y1 - 1]
+}
+
+/** So many numbers under this key. */
+function numbersIn(dict: PDFDict, key: string, length: number) {
+  const array = dict.lookup(name(key))
+  const values = array instanceof PDFArray ? array.asArray().map((entry) => dict.context.lookup(entry)) : []
+  return values.length === length && values.every((value) => value instanceof PDFNumber) ? values.map((value) => value.asNumber()) : undefined
+}
+
+/** Whether a form field without a picture of its own has something to show: a value, maybe from a field above it, or a box. */
+function isFilled(field: PDFDict) {
+  const look = field.lookup(name('MK'))
+  if (look instanceof PDFDict && ['BG', 'BC', 'CA'].some((key) => look.has(name(key)))) return true
+  let from: PDFObject | undefined = field
+  for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
+    const value: PDFObject | undefined = from.lookup(name('V'))
+    if (value) return !['()', '<>', '/Off'].includes(String(value))
+    from = from.lookup(name('Parent'))
+  }
+  return false
+}
+
+/** What pdf.js shows of an annotation. */
+function shownOf(annotation: PDFDict) {
+  const flags = annotation.lookup(name('F'))
+  if (annotation.has(name('OC')) || (flags instanceof PDFNumber && flags.asNumber() & NOT_SHOWN)) return undefined
+  const pictures = annotation.lookup(name('AP'))
+  let normal = pictures instanceof PDFDict ? pictures.lookup(name('N')) : undefined
+  const state = annotation.lookup(name('AS'))
+  if (normal instanceof PDFDict && state instanceof PDFName) normal = normal.lookup(state)
+  return normal instanceof PDFStream ? normal : undefined
+}
+
+/** Whether a form field is sure to show nothing. One with a blank picture and a value isn't: some readers draw the value. */
+function isBlank(field: PDFDict) {
+  if (isFilled(field)) return false
+  const shown = shownOf(field)
+  if (!shown) return true
+  try {
+    return /^(\s|\/Tx|BMC|EMC|BT|ET|q|Q)*$/.test(new TextDecoder().decode(decoded(shown)))
+  } catch {
+    return false
+  }
+}
+
 /**
  * Takes annotations off a page, and says how to draw what they show as part of the page instead. One without a picture of itself is drawn by each reader in its own way, so it is left out.
  */
-function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers) {
+function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers, says: Says) {
   const { context, catalog } = doc
-  const under: { ref: PDFRef; cm: string }[] = []
-  const numbers = (dict: PDFDict, key: string, length: number) => {
-    const array = context.lookup(dict.get(name(key)))
-    const values = array instanceof PDFArray ? array.asArray().map((entry) => context.lookup(entry)) : []
-    return values.length === length && values.every((value) => value instanceof PDFNumber) ? values.map((value) => value.asNumber()) : undefined
-  }
+  const under: { ref: PDFRef; cm: string; text?: string }[] = []
   const form = context.lookup(catalog.get(name('AcroForm')))
   const redrawn = redraws(doc)
-  /** Whether a form field without a picture of its own has something to show: a value, maybe from a field above it, or a box. */
-  const isFilled = (field: PDFDict) => {
-    const look = context.lookup(field.get(name('MK')))
-    if (look instanceof PDFDict && ['BG', 'BC', 'CA'].some((key) => look.has(name(key)))) return true
-    let from: PDFObject | undefined = field
-    for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
-      const value = context.lookup(from.get(name('V')))
-      if (value) return !['()', '<>', '/Off'].includes(String(value))
-      from = context.lookup(from.get(name('Parent')))
-    }
-    return false
-  }
-  /** What pdf.js shows of it. */
-  const shownOf = (annotation: PDFDict) => {
-    const flags = context.lookup(annotation.get(name('F')))
-    if (annotation.has(name('OC')) || (flags instanceof PDFNumber && flags.asNumber() & NOT_SHOWN)) return undefined
-    const pictures = context.lookup(annotation.get(name('AP')))
-    let normal = pictures instanceof PDFDict ? context.lookup(pictures.get(name('N'))) : undefined
-    const state = context.lookup(annotation.get(name('AS')))
-    if (normal instanceof PDFDict && state instanceof PDFName) normal = context.lookup(normal.get(state))
-    return normal instanceof PDFStream ? normal : undefined
-  }
 
   /** The whole of what it may draw on. Without a place it could be anywhere. */
   const extentOf = (annotation: PDFDict, rect: number[] | undefined): Corners => {
@@ -392,23 +470,25 @@ function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers)
     const annotation = context.lookup(entry)
     if (!(annotation instanceof PDFDict)) return []
     const kind = String(annotation.get(name('Subtype')))
-    const rect = numbers(annotation, 'Rect', 4)
-    if (!goesUnder(kind, extentOf(annotation, rect))) return [entry]
+    const rect = numbersIn(annotation, 'Rect', 4)
+    if (!goesUnder(kind, extentOf(annotation, rect), annotation)) return [entry]
 
     taken.add(annotation)
     // A reader draws the fields itself when the form asks for it, and their pictures may say something else.
-    const shown = rect && !(redrawn && kind === '/Widget') ? shownOf(annotation) : undefined
+    const text = says.get(annotation) // which has the right picture
+    const shown = rect && !(redrawn && kind === '/Widget' && text === undefined) ? shownOf(annotation) : undefined
     const ref = shown && context.getObjectRef(shown)
-    const bbox = shown && numbers(shown.dict, 'BBox', 4)
-    const cm = bbox && fit(cornersOf(bbox), numbers(shown.dict, 'Matrix', 6) ?? IDENTITY, cornersOf(rect!))
+    const cm = shown && placed(shown, rect)
     if (kind === '/FileAttachment') covers('covered-files')
     if (ref && cm) {
       shown.dict.set(name('Type'), name('XObject'))
       shown.dict.set(name('Subtype'), name('Form'))
       const shared = kind === '/Widget' && form instanceof PDFDict && form.get(name('DR'))
       if (shared && !shown.dict.has(name('Resources'))) shown.dict.set(name('Resources'), shared)
-      under.push({ ref, cm })
-    } else if (kind === '/Widget' ? isFilled(annotation) : !['/Link', '/Popup', '/FileAttachment'].includes(kind)) covers('notes')
+      under.push({ ref, cm, text })
+    } else if (text) throw new Error('What a field shows has no place on its page')
+    else if (text !== undefined) return [] // turned off, which this form has no picture of
+    else if (kind === '/Widget' ? isFilled(annotation) : !['/Link', '/Popup', '/FileAttachment'].includes(kind)) covers('notes')
     if (kind !== '/Link') return []
     // Still a link, that shows nothing itself.
     const link = annotation.clone(context)
@@ -424,6 +504,12 @@ function takeUnder({ node, doc }: PDFPage, goesUnder: GoesUnder, covers: Covers)
   }
   if (annotations.length) node.set(name('Annots'), context.obj(left.filter(isLeft)))
   return under
+}
+
+/** How to draw an annotation's picture where the annotation is, if that can be said. */
+function placed(picture: PDFStream, rect: number[] | undefined) {
+  const bbox = numbersIn(picture.dict, 'BBox', 4)
+  return bbox && rect && fit(cornersOf(bbox), numbersIn(picture.dict, 'Matrix', 6) ?? IDENTITY, cornersOf(rect))
 }
 
 /** The matrix that puts an annotation's picture in its rectangle (ISO 32000-1, 12.5.5), unless no number can say it. */
@@ -460,6 +546,165 @@ function matrix(rotation: Rotation, [x0, y0, x1, y1]: Corners) {
   return written(turned)
 }
 
+/** A picture as the look of a field in this place. */
+function lookOf(image: PDFImage, rotation: Rotation, [x0, y0, x1, y1]: Corners) {
+  const { context } = image.doc
+  const [w, h] = [x1 - x0, y1 - y0]
+  const look = context.stream(`q ${matrix(rotation, [0, 0, w, h])} cm /Picture Do Q`, {
+    Type: 'XObject',
+    Subtype: 'Form',
+    BBox: [0, 0, w, h],
+    Resources: { XObject: { Picture: image.ref } },
+  })
+  return context.register(look)
+}
+
+const OFF = name('Off')
+
+/** What pdf.js calls an annotation. */
+const idOf = ({ objectNumber, generationNumber }: PDFRef) => `${objectNumber}R${generationNumber || ''}`
+
+const annotationsOf = (page: PDFDict) => {
+  const list = page.lookup(name('Annots'))
+  return list instanceof PDFArray ? list.asArray() : []
+}
+
+const ONS = new WeakMap<PDFDict, PDFName[]>() // as many buttons can share one long list
+
+/** What a checkbox or radio button has pictures for, the state it is in, and the one in which it is on. */
+function statesOf(button: PDFDict) {
+  const pictures = button.lookup(name('AP'))
+  const states = pictures instanceof PDFDict ? pictures.lookup(name('N')) : undefined
+  const ons = states instanceof PDFDict ? (ONS.get(states) ?? states.keys().filter((key) => key !== OFF)) : []
+  if (states instanceof PDFDict) ONS.set(states, ons)
+  const now = button.lookup(name('AS'))
+  const isOn = now instanceof PDFName && now !== OFF && (!ons.length || (states instanceof PDFDict && states.has(now)))
+  return { states, ons, now, on: isOn ? now : (ons[0] ?? name('Yes')) }
+}
+
+/** What a widget or a field above it is called for people. */
+function tipOf(widget: PDFDict) {
+  let from: PDFObject | undefined = widget
+  for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
+    const tip = nameOf(from.lookup(name('TU')))
+    if (tip) return tip
+    from = from.lookup(name('Parent'))
+  }
+}
+
+const TABS = new Map<string, 'rows' | 'columns'>([['/R', 'rows'], ['/C', 'columns']])
+
+function formIn(doc: PDFDocument): FormPlaces {
+  const redrawn = redraws(doc)
+  const form: FormPlaces = { pages: [], buttons: new Map(), tips: new Map() }
+  doc.getPages().forEach(({ node }, index) => {
+    for (const entry of annotationsOf(node)) {
+      const widget = doc.context.lookup(entry)
+      if (!(widget instanceof PDFDict) || widget.lookup(name('Subtype')) !== name('Widget')) continue
+      if (form.pages.at(-1)?.index !== index) form.pages.push({ index, tabs: TABS.get(String(node.lookup(name('Tabs')))) })
+      if (!(entry instanceof PDFRef)) continue
+      const tip = tipOf(widget)
+      if (tip) form.tips.set(idOf(entry), tip)
+      const { states, ons, now, on } = statesOf(widget)
+      if (!(states instanceof PDFDict && ons.length)) continue
+      const hasPicture = (state: PDFObject | undefined) => !redrawn && state instanceof PDFName && states.lookup(state) instanceof PDFStream
+      const picture = states.lookup(on)
+      form.buttons.set(idOf(entry), {
+        on: on.decodeText(),
+        ticked: hasPicture(now) ? now === on : undefined,
+        pictured: ons.length === 1 && hasPicture(on) && !!placed(picture as PDFStream, numbersIn(widget, 'Rect', 4)) && !widget.has(name('OC')),
+      })
+    }
+  })
+  return form
+}
+
+/** Fills in the document's form, and gives what that was on each page. */
+function fillIn(doc: PDFDocument, filled: readonly Filled[], images: PDFImage[]): Says[] {
+  const { context } = doc
+  const byId = new Map(filled.map((one) => [one.id, one]))
+  const [found, fields] = [new Set<string>(), new Set<PDFDict>()]
+  const says = doc.getPages().map(({ node }) => {
+    const those = new Map<PDFDict, string>()
+    const painted = new Map<PDFObject, PDFDict>()
+    const entries = annotationsOf(node)
+    for (const entry of entries) {
+      const one = entry instanceof PDFRef ? byId.get(idOf(entry)) : undefined
+      if (!one) continue
+      const { id, value, says: text, picture, rotation } = one
+      const widget = context.lookup(entry, PDFDict)
+      const rect = numbersIn(widget, 'Rect', 4)
+      if (!rect) throw new Error('A field that was filled in has no place')
+      const field = emptied(widget)
+      const { states, on } = statesOf(widget)
+      const state = typeof value === 'string' ? undefined : value ? on : OFF
+      // The buttons of a group have one value, which the one that is on gives.
+      if (value !== false || !fields.has(field)) field.set(name('V'), state ?? PDFHexString.fromText(String(value)))
+      fields.add(field)
+      if (state) widget.set(name('AS'), state)
+      if (picture !== undefined) {
+        const look = lookOf(images[picture], rotation, cornersOf(rect))
+        const looks = context.obj({}) // which name what it can be
+        for (const key of [OFF, on]) if (states instanceof PDFDict && states.has(key)) looks.set(key, states.get(key)!)
+        if (state) looks.set(state, look)
+        widget.set(name('AP'), context.obj({ N: state ? looks : look }))
+        painted.set(entry, widget)
+      }
+      those.set(widget, text)
+      found.add(id)
+    }
+    // Readers draw them in this order, and here these were shown over all the others. Tab follows it too, so it only changes for that.
+    const over = coveredBy([...painted.values()].map(insideOf))
+    const isHidden = entries.slice(entries.findIndex((entry) => painted.has(entry))).some((entry) => {
+      const other = context.lookup(entry)
+      const rect = other instanceof PDFDict && !painted.has(entry) && numbersIn(other, 'Rect', 4)
+      return rect && over('', cornersOf(rect), other)
+    })
+    if (isHidden) node.set(name('Annots'), context.obj([...entries.filter((entry) => !painted.has(entry)), ...painted.keys()]))
+    return those
+  })
+  if (found.size !== byId.size) throw new Error('A field that was filled in is not in the document')
+  return says
+}
+
+/** The field a widget is a place of: the first with a name, from it up. What the widget says of its value itself goes. */
+function emptied(widget: PDFDict) {
+  widget.delete(name('OC')) // shown whatever the layers, as here
+  const passed = new Set<PDFDict>()
+  let field = widget
+  for (;;) {
+    for (const key of ['RV', 'I']) field.delete(name(key)) // the same value in other forms
+    const above = field.lookup(name('Parent'))
+    if (field.has(name('T')) || !(above instanceof PDFDict) || passed.has(above)) return field
+    field.delete(name('V'))
+    passed.add(field)
+    field = above
+  }
+}
+
+/** Takes fields that went off the pages out of the form, which would still tell what they held. */
+function leaveForm({ context, catalog }: PDFDocument, gone: ReadonlySet<unknown>) {
+  const form = catalog.lookup(name('AcroForm'))
+  if (!gone.size || !(form instanceof PDFDict)) return
+  const seen = new Set<PDFDict>()
+  /** Whether that leaves any in a list that had some. */
+  const leaves = (dict: PDFDict, key: string, depth = 0): boolean => {
+    const list = dict.lookup(name(key))
+    if (!(list instanceof PDFArray) || !list.size() || depth > 100) return true
+    const left = list.asArray().filter((entry) => {
+      const field = context.lookup(entry)
+      if (!(field instanceof PDFDict) || gone.has(field)) return false
+      if (seen.has(field)) return true
+      seen.add(field)
+      return leaves(field, 'Kids', depth + 1)
+    })
+    dict.set(name(key), context.obj(left))
+    return left.length > 0
+  }
+  leaves(form, 'Fields')
+  form.delete(name('CO')) // the order of sums, whose scripts went (D16)
+}
+
 /**
  * Gets the document's form ready for text fields, and gives what adds one (D15). It shows its picture, so it looks as
  * placed until another app changes the text, which that app then draws in Helvetica.
@@ -482,14 +727,7 @@ function fieldsOf(doc: PDFDocument) {
 
   return ({ node, ref }: PDFPage, stamp: Stamp, { called, size, ink }: NonNullable<Stamp['field']>, box: PageBox, image: PDFImage) => {
     const place = placeOf(stamp, box)
-    const [w, h] = [place[2] - place[0], place[3] - place[1]]
     const colour = [1, 3, 5].map((at) => parseInt(ink.slice(at, at + 2), 16) / 255)
-    const picture = context.stream(`q ${matrix(stamp.rotation, [0, 0, w, h])} cm /Picture Do Q`, {
-      Type: 'XObject',
-      Subtype: 'Form',
-      BBox: [0, 0, w, h],
-      Resources: { XObject: { Picture: image.ref } },
-    })
     const field = context.register(
       context.obj({
         Type: 'Annot',
@@ -505,7 +743,7 @@ function fieldsOf(doc: PDFDocument) {
         P: ref,
         MK: { R: (360 - stamp.rotation) % 360 }, // counted the other way
         BS: { W: 0 },
-        AP: { N: context.register(picture) },
+        AP: { N: lookOf(image, stamp.rotation, place) },
       }),
     )
     fields.push(field)

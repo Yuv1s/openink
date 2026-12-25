@@ -44,10 +44,19 @@ export const fontOf = ({ props }: Content) => FONTS[('font' in props && props.fo
 const linesIn = (text: string) => text.split('\n')
 
 let ruler: CanvasRenderingContext2D | undefined
+const rulerNow = () => (ruler ??= document.createElement('canvas').getContext('2d')!)
+
+/** How far below the top of a line this tall its text stands: where a browser has it, its ascent and descent centred. */
+export function baselineIn(size: number, height = size * LINE_HEIGHT, font = FONTS.plain) {
+  const measure = rulerNow()
+  measure.font = `1000px ${font}` // large, as browsers round them to whole pixels
+  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = measure.measureText('x')
+  return (height + ((up - down) * size) / 1000) / 2
+}
 
 /** How wide text is at a size: its widest line. Right once loadTextFont is done. */
 export function widthOf(text: string, size: number, font = FONTS.plain) {
-  const measure = (ruler ??= document.createElement('canvas').getContext('2d')!)
+  const measure = rulerNow()
   measure.textRendering = 'geometricPrecision' // as typeIn draws it
   measure.font = `100px ${font}`
   return (Math.max(...linesIn(text).map((line) => measure.measureText(line).width)) * size) / 100

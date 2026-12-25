@@ -30,7 +30,8 @@ export interface DocumentRecord {
   /** The file it started as, once another was added to it. That one gives everything that isn't on a page. */
   baseId?: string
   items: Item[]
-  formValues: Record<string, unknown>
+  /** What was filled in on the PDF's own form, by the field's whole name. The others are as the file has them (D70). */
+  formValues: Record<string, string>
   createdAt: number
   updatedAt: number
   /** A small picture of page 1 for Recent, made the first time the document is shown. */
@@ -113,6 +114,7 @@ export interface HistoryRecord {
 export interface Edit extends Omit<HistoryRecord, 'documentId'> {
   pages: PageRecord[]
   items: Item[]
+  formValues: Record<string, string>
   pictures: PictureRecord[]
   /** Files that were added. */
   sources: SourceRecord[]
@@ -172,7 +174,7 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-export const VERSION = 6
+export const VERSION = 7
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
@@ -227,7 +229,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
         db.createObjectStore('profile')
       }
       if (oldVersion < 4) db.createObjectStore('certificate')
-      // 5 and 6 change nothing here: they keep an OpenInk that takes pages to be as they came, or all from one file, away from others (D68, D69).
+      // 5 to 7 change nothing here: they keep an OpenInk that takes pages to be as they came, or all from one file, away from others (D68, D69), and one that knows no filled-in fields, which it would lose (D70).
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, wanted, event) {
@@ -335,16 +337,16 @@ export async function getEdit(documentId: string): Promise<(Omit<Edit, 'sources'
     tx.objectStore('pictures').getAll(picturesOf(documentId)),
   ])
   if (!document) return undefined
-  const { pages, items, revision } = document
-  return { pages, items, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
+  const { pages, items, formValues, revision } = document
+  return { pages, items, formValues, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
 }
 
 /**
- * Commits a change to a document: its pages, its items, its history and any new pictures and files, in one transaction, and
+ * Commits a change to a document: its pages, its items, its form's values, its history and any new pictures and files, in one transaction, and
  * returns the new revision. An added file that no page has any more, also not one that undo or redo brings back, goes. Nothing is written when the stored revision isn't `revision`, as another tab changed it meanwhile (D35).
  */
 export async function saveEdit(documentId: string, revision: number, edit: Edit): Promise<number> {
-  const { pages, items, undo, redo, pictures, sources } = edit
+  const { pages, items, formValues, undo, redo, pictures, sources } = edit
   const tx = (await database()).transaction(['documents', 'history', 'pictures', 'sources'], 'readwrite')
   const documents = tx.objectStore('documents')
   const document = await documents.get(documentId)
@@ -360,7 +362,7 @@ export async function saveEdit(documentId: string, revision: number, edit: Edit)
   const unused = baseId === undefined ? [] : stored.filter((id) => !used.has(id))
   const thumbnail = samePages(pages.slice(0, 1), document.pages.slice(0, 1)) ? document.thumbnail : undefined
   await commit(tx, [
-    () => documents.put({ ...document, ...(baseId !== undefined && { baseId }), thumbnail, pages, items, revision: revision + 1, updatedAt }),
+    () => documents.put({ ...document, ...(baseId !== undefined && { baseId }), thumbnail, pages, items, formValues, revision: revision + 1, updatedAt }),
     () => tx.objectStore('history').put({ documentId, undo, redo }),
     ...pictures.map((picture) => () => tx.objectStore('pictures').put(picture)),
     ...sources.filter(({ id }) => used.has(id)).map((source) => () => files.put(source)),
@@ -373,7 +375,7 @@ export async function saveEdit(documentId: string, revision: number, edit: Edit)
 const filesIn = (pages: PageRecord[], ...histories: Step[][]) =>
   [
     ...pages,
-    ...histories.flat().flatMap((step) => (Array.isArray(step) ? [] : step.pages.flatMap(({ before, after }) => [before, after]))),
+    ...histories.flat().flatMap((step) => ('pages' in step ? step.pages.flatMap(({ before, after }) => [before, after]) : [])),
   ].flatMap((page) => (page && 'sourceId' in page ? [page.sourceId] : []))
 
 /** Keeps the Recent picture. It isn't a change to the document, so the revision and the time stay as they are. */

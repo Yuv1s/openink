@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { drawOn, MOST_POINTS } from '../src/lib/edit/drawing'
 import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, pageAt, pointOn, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
 import { baselinesOf, snap, snapBy } from '../src/lib/edit/guides'
-import { applyPatches, emptyPages, invertPatches, lineArt, passNext, type Item, type Patch } from '../src/lib/edit/items'
+import { applyPatches, emptyPages, fillStep, invertPatches, lineArt, MOST_STEPS, passNext, type Item, type Patch, type Step } from '../src/lib/edit/items'
 import { align, copyBeside, dropBy, nudge, onEveryPage, onSheets, type Sheet } from '../src/lib/edit/together'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
@@ -219,6 +219,23 @@ describe('steps', () => {
       expect(applyPatches(now, invertPatches(step))).toEqual(items)
     }
     expect(items).toHaveLength(3) // the old list is left as it was
+  })
+
+  it('take in what is typed in one field as one, until something else is done', () => {
+    const type = (steps: readonly Step[], field: string, values: (string | undefined)[], held = true) =>
+      values.slice(1).reduce<readonly Step[]>((now, after, index) => fillStep(now, { field, before: values[index], after }, held && index > 0), steps)
+    const placed: Step = [{ at: 0, after: items[0] }]
+    const once = type([placed], 'name', [undefined, 'Z', 'Zo', 'Zoe'])
+    expect(once).toEqual([placed, { field: 'name', before: undefined, after: 'Zoe' }])
+    // Typed again later, in another field, and after something else.
+    const more = type(type(once, 'name', ['Zoe', 'Zoé']), 'date', [undefined, '1', '12'])
+    expect(more.slice(2)).toEqual([{ field: 'name', before: 'Zoe', after: 'Zoé' }, { field: 'date', before: undefined, after: '12' }])
+    expect(fillStep([...more, placed], { field: 'date', before: '12', after: '1' }, true)).toHaveLength(6)
+    // Typed and taken out again, nothing was done. Emptied, it was.
+    expect(type([placed], 'name', [undefined, 'Z', undefined])).toEqual([placed])
+    expect(type([], 'name', [undefined, 'Z', ''])).toEqual([{ field: 'name', before: undefined, after: '' }])
+    const full = Array.from({ length: MOST_STEPS }, (): Step => placed)
+    expect(type(full, 'name', [undefined, 'Z', 'Zo'])).toEqual([...full.slice(1), { field: 'name', before: undefined, after: 'Zo' }])
   })
 })
 

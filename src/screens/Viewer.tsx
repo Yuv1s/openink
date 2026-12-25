@@ -39,7 +39,7 @@ import { openEditor, type Editor, type ShowPages } from '@/lib/edit/editor'
 import { dropAt, keepOn, LEAST, pageAt, pointOn, toColumn, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { HIGHLIGHTS, isCover, isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
 import { samePages } from '@/lib/edit/pages'
-import { fitIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
+import { fitIn, isIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS, openPicture } from '@/lib/ink'
@@ -58,6 +58,7 @@ import {
 import { cn } from '@/lib/utils'
 import { explain, explainPhoto, finishDocument, hasFiles, openDocument, openPages } from '@/opening'
 import { DrawOnPage } from '@/screens/DrawOnPage'
+import { FormFields } from '@/screens/FormFields'
 import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
@@ -234,15 +235,17 @@ export function Viewer({ id }: { id: string }) {
   const view = shown?.view
 
   /** Finds the spots of every page. Undefined when it is no longer wanted. */
-  const look = async ({ view, record }: Shown) => {
+  const look = async ({ view, record, pdf }: Shown) => {
     const run = ++search.current
     setLooking(true)
     const [spots, unread]: [PageSpot[], number[]] = [[], []]
     for (const [index, { pageId }] of record.pages.entries()) {
       const page = index + 1
       try {
-        const found = await view.spotsOn(index)
-        spots.push(...found.spots.map((spot, n) => ({ ...spot, id: `${pageId} ${n}`, pageId, page, paper: found.paper })))
+        const { spots: all, paper } = await view.spotsOn(index)
+        const fields = pdf.form.fields.filter((field) => field.page === index) // which are filled in where they are
+        const found = all.map((spot, n) => ({ ...spot, id: `${pageId} ${n}`, pageId, page, paper }))
+        spots.push(...found.filter((spot) => !fields.some((field) => isIn(field, spot))))
       } catch {
         unread.push(page)
       }
@@ -473,12 +476,17 @@ export function Viewer({ id }: { id: string }) {
     ;(item ?? scroller.current)?.focus({ preventScroll: true })
   }
 
-  /** Opens a box to write in on the page. What it is for is at a point of the window. */
-  const write = (what: Writing, { x, y }: { x: number; y: number }) => {
+  /** Zooms in on a phone until text this many points high can be written in. A point of the window stays where it is. */
+  const bringUp = (size: number, { x, y }: { x: number; y: number }) => {
     const { top, left } = scroller.current!.getBoundingClientRect()
-    const readable = (TOUCH_SIZE / (what.size * REAL_SIZE)) * 100
+    const readable = (TOUCH_SIZE / (size * REAL_SIZE)) * 100
     const small = view && percentOf(view) < readable && window.matchMedia('(pointer: coarse)').matches
     if (small) zoomTo(readable, { top: y - top, left: x - left })
+  }
+
+  /** Opens a box to write in on the page. What it is for is at a point of the window. */
+  const write = (what: Writing, at: { x: number; y: number }) => {
+    bringUp(what.size, at)
     flushSync(() => {
       setPlacing(undefined)
       setWriting(what)
@@ -880,6 +888,10 @@ export function Viewer({ id }: { id: string }) {
         {shown?.pdf.removes.includes('signatures') && !error && (
           <Notice>This PDF is already signed. Changing it here will break those signatures.</Notice>
         )}
+        {shown?.pdf.removes.includes('xfa') && !error && (
+          <Notice>This PDF has an XFA form, a kind that few apps can show. OpenInk leaves it out, so check that nothing is missing before you sign.</Notice>
+        )}
+        {shown?.pdf.form.partly && !error && <Notice>Some fields on this form can't be filled in here. You can put text on top of them instead.</Notice>}
         {incomplete && !error && (
           <Notice
             action="OK"
@@ -977,7 +989,19 @@ export function Viewer({ id }: { id: string }) {
               focusItem={focusItem}
               onDuplicate={duplicate}
               scroller={scroller}
-            />
+            >
+              {shown.pdf.form.fields.length > 0 && (
+                <FormFields
+                  view={shown.view}
+                  editor={shown.editor}
+                  fields={shown.pdf.form.fields}
+                  shownPages={shownPages}
+                  placing={drawing || (placing ?? carried) !== undefined}
+                  onWriting={bringUp}
+                  scroller={scroller}
+                />
+              )}
+            </PlacedItems>
           )}
           {shown && drawing && !error && (
             <DrawOnPage ink={ink} editor={shown.editor} column={shown.view.overlay} pages={shown.record.pages} lastRef={lastDrawing} {...{ shownPages }} />

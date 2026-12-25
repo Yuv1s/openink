@@ -86,6 +86,8 @@ interface PlacedItemsProps {
   focusItem: () => void
   onDuplicate: () => void
   scroller: RefObject<HTMLElement | null>
+  /** What is on the pages under them. */
+  children?: ReactNode
 }
 
 /** A press on an item, until the click that ends it. */
@@ -378,6 +380,7 @@ export function PlacedItems(props: PlacedItemsProps) {
         {mode === 'edit' && selected.length > 1 && `${selected.length} chosen`}
       </p>
       {mode === 'edit' && <div className={cn('absolute inset-0 select-none', live && 'pointer-events-auto')} {...backdrop} />}
+      {props.children}
       {mode !== 'edit' ? (
         drawn.map(({ item, page }) => {
           const parts = layOut(item, toShown(item, page), page, signer)

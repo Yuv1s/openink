@@ -270,7 +270,7 @@ function destinations(context: PDFContext, catalog: PDFDict) {
   return places
 }
 
-const nameOf = (value: PDFObject | undefined) =>
+export const nameOf = (value: PDFObject | undefined) =>
   value instanceof PDFName || value instanceof PDFString || value instanceof PDFHexString ? value.decodeText() : undefined
 
 /** Has a link say where it goes by the page itself, and takes off one to a page that is gone. */
@@ -399,7 +399,7 @@ function namesIn(content: Uint8Array) {
   return new Set(Array.from(text.matchAll(/\/([^\s\0()<>[\]{}/%]*)/g), ([, found]) => found.replace(/#([\da-f]{2})/gi, plain)))
 }
 
-const decoded = (stream: PDFStream) => {
+export const decoded = (stream: PDFStream) => {
   if (!(stream instanceof PDFRawStream)) throw new Error('Part of this PDF cannot be read')
   return decodePDFRawStream(stream).decode()
 }

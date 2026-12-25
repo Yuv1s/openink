@@ -1,6 +1,6 @@
 import { createStore } from 'zustand/vanilla'
 import { beforeClosing, getEdit, isGone, saveEdit, StoreError, type PageRecord, type PictureRecord, type SourceRecord } from '../store'
-import { applyPatches, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
+import { applyPatches, fillStep, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
 import { samePages, type PageChange } from './pages'
 import type { DateFormat, FontName } from './text'
 
@@ -12,6 +12,8 @@ export interface Editing {
   mode: 'opening' | 'edit' | 'arranging' | 'elsewhere' | 'stopped'
   pages: PageRecord[]
   items: Item[]
+  /** What is filled in on the PDF's own form, by the field's whole name. The others are as the file has them (D70). */
+  values: ReadonlyMap<string, string>
   undo: Step[]
   redo: Step[]
   /** blob: URLs, by picture id. */
@@ -75,6 +77,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     mode: 'opening',
     pages: onScreen,
     items: [],
+    values: new Map(),
     undo: [],
     redo: [],
     pictures: new Map(),
@@ -88,6 +91,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
   let newFiles: SourceRecord[] = [] // until they are saved, as they are needed to show the pages
   let saving: Promise<void> | undefined
   let arranging: Promise<void> | undefined
+  let filling: Step | undefined // the last one of the field that is being filled in
   let closed = false
   let mode: Editing['mode'] = 'opening'
   let unshown = false // stopped as its pages couldn't be shown, and as good as ever once they can
@@ -134,19 +138,21 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       unsaved = false
       newPictures = []
       newFiles = []
-      setState({ pages, items, undo, redo, pictures, selected: [], saved: true })
+      const values = new Map(Object.entries(edit.formValues))
+      setState({ pages, items, values, undo, redo, pictures, selected: [], saved: true })
     })
   }
 
   const save = async () => {
     while (unsaved) {
       unsaved = false
-      const { pages, items, undo, redo } = getState()
+      const { pages, items, values, undo, redo } = getState()
+      const formValues = Object.fromEntries(values)
       const pictures = newPictures
       const sources = newFiles
       newPictures = []
       try {
-        revision = await saveEdit(documentId, revision, { pages, items, undo, redo, pictures, sources })
+        revision = await saveEdit(documentId, revision, { pages, items, formValues, undo, redo, pictures, sources })
         newFiles = newFiles.filter((file) => !sources.includes(file))
       } catch (error) {
         unsaved = true
@@ -229,15 +235,16 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     const last = getState()[from].at(-1)
     if (getState().mode !== 'edit' || !last) return
     const make = () => {
-      const { pages, items, [from]: steps, [to]: others } = getState()
+      const { pages, items, values, [from]: steps, [to]: others } = getState()
       if (steps.at(-1) !== last) return undefined // another tab changed it meanwhile
       const go = <T>(list: T[], patches: Patch<T>[]) => applyPatches(list, from === 'undo' ? invertPatches(patches) : patches)
       const moved = { [from]: steps.slice(0, -1), [to]: [...others, last] }
       if (Array.isArray(last)) return { pages, ...show(go(items, last)), ...moved }
+      if ('field' in last) return { pages, values: withValue(values, last.field, from === 'undo' ? last.before : last.after), ...moved }
       return { pages: go(pages, last.pages), ...show(go(items, last.items)), ...moved }
     }
-    if (Array.isArray(last)) changed(make()!)
-    else void rearrange(make)
+    if ('pages' in last) void rearrange(make)
+    else changed(make()!)
   }
 
   const edit = async () => {
@@ -350,6 +357,20 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     },
 
     /**
+     * Fills in a field of the PDF's own form, by its whole name, or leaves it as the file has it (undefined). While
+     * `held`, further changes to the same one are part of that step.
+     */
+    fill(field: string, after: string | undefined, held = false) {
+      const { mode, values, undo, redo } = getState()
+      const before = values.get(field)
+      if (mode !== 'edit' || after === before) return
+      // With something to redo, the last step is one that undo came back to, and not part of this.
+      const steps = fillStep(undo, { field, before, after }, held && !redo.length && undo.at(-1) === filling)
+      filling = steps.length < undo.length ? undefined : steps.at(-1) // not the step before, where that left nothing changed
+      changed({ values: withValue(values, field, after), undo: steps, redo: [] })
+    },
+
+    /**
      * Changes items, by id, as one step to undo. While they are `held`, as a key is or a text being typed, further
      * changes to the same ones are part of that step. A locked item is left as it is, until this unlocks it.
      */
@@ -445,6 +466,14 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     },
   }
   return editor
+}
+
+/** These values with one of them changed, or taken away (undefined). */
+const withValue = (values: ReadonlyMap<string, string>, field: string, value: string | undefined) => {
+  const next = new Map(values)
+  if (value === undefined) next.delete(field)
+  else next.set(field, value)
+  return next
 }
 
 /** The last step, if it changed only items. */

@@ -107,7 +107,14 @@ export interface Patch<T> {
 }
 
 /** What one undo takes back. */
-export type Step = Patch<Item>[] | PageStep
+export type Step = Patch<Item>[] | PageStep | FieldStep
+
+/** A field of the PDF's own form filled in, by its whole name. Without a value it is as the file has it. */
+export interface FieldStep {
+  field: string
+  before?: string
+  after?: string
+}
 
 /** A change of the pages, and of what was on them. */
 export interface PageStep {
@@ -119,6 +126,17 @@ export const MOST_STEPS = 100
 
 export const applyPatches = <T>(list: readonly T[], patches: readonly Patch<T>[]): T[] =>
   patches.reduce((now, { at, before, after }) => now.toSpliced(at, before ? 1 : 0, ...(after ? [after] : [])), [...list])
+
+/**
+ * These steps with a field filled in after them. While `held`, as a text being typed is, it all goes in the step it
+ * began with, which is gone again where that leaves nothing changed.
+ */
+export function fillStep(steps: readonly Step[], step: FieldStep, held: boolean): Step[] {
+  const last = steps.at(-1)
+  const began = held && last && 'field' in last && last.field === step.field && last.after === step.before ? last : undefined
+  const whole = began ? { ...step, before: began.before } : step
+  return [...(began ? steps.slice(0, -1) : steps), ...(whole.before === whole.after ? [] : [whole])].slice(-MOST_STEPS)
+}
 
 /**
  * Puts an item in front of the next one on its page that it overlaps, or behind it (-1), so that it shows. Undefined

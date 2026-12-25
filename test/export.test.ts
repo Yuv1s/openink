@@ -525,7 +525,7 @@ describe('the writer', () => {
       await ask({ data: { read: [{ pdf: locked, password: 'not it' }] } })
       await ask({ data: { read: [{ pdf: new Uint8Array(9) }] } })
       await ask({ data: { read: [{ pdf: locked, password: 'openink-user' }] } })
-      expect(said).toEqual([{ failed: 'password', source: 0 }, { failed: 'password', source: 0 }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), removes: [], files: [], redraws: false }])
+      expect(said).toEqual([{ failed: 'password', source: 0 }, { failed: 'password', source: 0 }, { failed: 'unreadable' }, { pdf: expect.any(Uint8Array), removes: [], files: [], redraws: false, form: { pages: [], buttons: new Map(), tips: new Map() } }])
     } finally {
       vi.unstubAllGlobals()
     }
@@ -566,7 +566,7 @@ describe('waiting for something', () => {
     const start = (signal: AbortSignal) => {
       const doc = { getPage } as unknown as PDFDocumentProxy
       const pages = [{ pageId: 'a', sourceId: 's', sourceIndex: 0 }] as never
-      return finish({ doc, sources: [{ id: 's', pdf: new Uint8Array(), pageCount: 1 }], pages, items: [], pictures: [], signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
+      return finish({ doc, sources: [{ id: 's', pdf: new Uint8Array(), pageCount: 1 }], pages, items: [], pictures: [], fields: [], values: new Map(), signer: '', sessionId: new Uint8Array(16), flatten: true, keepFiles: false, signal })
     }
     try {
       const control = new AbortController()

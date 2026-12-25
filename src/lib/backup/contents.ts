@@ -49,7 +49,7 @@ const item = both(
 )
 
 const patches = (check: Check) => list(both(shape({ at: count, before: maybe(check), after: maybe(check) }), (patch) => record(patch) && !!(patch.before ?? patch.after)))
-const step = either(patches(item), shape({ pages: patches(page), items: patches(item) }))
+const step = either(patches(item), shape({ pages: patches(page), items: patches(item) }), shape({ field: text, before: maybe(text), after: maybe(text) }))
 
 const signed = shape({
   revision,
@@ -74,7 +74,7 @@ const everything = shape({
       pages: both(list(page, MOST_PAGES), (pages) => (pages as unknown[]).length > 0),
       baseId: maybe(id),
       items: list(item),
-      formValues: record,
+      formValues: (value) => record(value) && Object.values(value).every(text),
       createdAt: number,
       updatedAt: number,
       thumbnail: maybe(file('image/png')),
@@ -119,7 +119,7 @@ function isWhole({ id, pages, items, baseId }: DocumentRecord, steps: readonly S
   return (
     (baseId === undefined || !!fileOf(baseId)) &&
     [...pages, ...steps.flatMap((step) => ('pages' in step ? step.pages.flatMap(sides) : []))].every((page) => !('sourceId' in page) || page.sourceIndex < (fileOf(page.sourceId)?.pageCount ?? 0)) &&
-    [...items, ...steps.flatMap((step) => ('pages' in step ? step.items : step).flatMap(sides))].every(({ props }) => !('pictureId' in props) || pictures.has(`${id} ${props.pictureId}`))
+    [...items, ...steps.flatMap((step) => ('field' in step ? [] : ('pages' in step ? step.items : step).flatMap(sides)))].every(({ props }) => !('pictureId' in props) || pictures.has(`${id} ${props.pictureId}`))
   )
 }
 

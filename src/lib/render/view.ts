@@ -1,4 +1,4 @@
-import { OPS, RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
+import { AnnotationMode, OPS, RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
 import { turn, type Paper, type ShownPage } from '../edit/geometry'
 import { baselinesOf, type Baseline, type TextRun } from '../edit/guides'
 import { boxesOf } from '../edit/rules'
@@ -38,6 +38,16 @@ export interface PdfViewOptions {
   onPageChange?: (pageNumber: number) => void
   /** Called with the pages in the window, for what is laid over them in `overlay`, whenever one comes, goes or moves. */
   onPagesShown?: (pages: ShownPage[]) => void
+}
+
+/** A place of the document's form that was filled in. */
+export interface FilledPlace {
+  /** What pdf.js calls it. */
+  id: string
+  /** 0-based. */
+  page: number
+  /** Which of the file's own pictures of this checkbox or radio button it shows. Without it, it shows none. */
+  ticked?: boolean
 }
 
 interface KnownPage extends Paper {
@@ -122,6 +132,7 @@ export class PdfView {
   readonly #maxFit: number
   readonly #thumbs = new Map<HTMLCanvasElement, RenderTask | undefined>()
   readonly #text = new Map<number, readonly Baseline[]>() // by 0-based page index
+  #filled: ReadonlyMap<string, FilledPlace> = new Map()
   #readingText = false
   readonly #queue: (() => void)[] = [] // thumbnails waiting for their turn to be drawn
   #zoom = 1
@@ -191,6 +202,36 @@ export class PdfView {
     this.#container.scrollTop = down === undefined ? top - GAP : top + (down / this.#sizes[index].height) * height - this.#container.clientHeight / 2
     this.#asked = { index, top: this.#container.scrollTop }
     this.#update()
+  }
+
+  /**
+   * Draws the document's form as it is filled in (D70), by a key for each place. What is laid over the pages shows the
+   * text there, so the file's own picture of it is left out.
+   */
+  fillIn(filled: ReadonlyMap<string, FilledPlace>) {
+    if (this.#closed) return
+    const { annotationStorage } = this.#pdf.doc
+    const before = this.#filled
+    this.#filled = filled
+    const changed = new Set<number>()
+    for (const [key, { id, page }] of before) {
+      if (filled.has(key)) continue
+      annotationStorage.remove(id)
+      changed.add(page)
+    }
+    for (const [key, { id, page, ticked }] of filled) {
+      const was = before.get(key)
+      if (was && was.ticked === ticked) continue
+      annotationStorage.setValue(id, ticked === undefined ? { noView: true } : { value: ticked })
+      changed.add(page)
+    }
+    for (const index of changed) {
+      const slot = this.#slots.get(index)
+      if (!slot) continue
+      this.#redraw(index, slot)
+      slot.page?.cleanup() // or pdf.js keeps all it read for each way the page was ever filled in
+    }
+    this.#pump()
   }
 
   /** The size and turn of a page (0-based), drawn or not. Undefined until it is read. */
@@ -524,7 +565,7 @@ export class PdfView {
       const viewport = page.getViewport({ scale })
       slot.canvas.width = Math.floor(viewport.width)
       slot.canvas.height = Math.floor(viewport.height)
-      slot.task = page.render({ canvas: slot.canvas, viewport })
+      slot.task = page.render({ canvas: slot.canvas, viewport, annotationMode: AnnotationMode.ENABLE_STORAGE })
       await this.#watched(slot.task.promise)
       slot.state = 'done'
       this.#checkDrawn(page)

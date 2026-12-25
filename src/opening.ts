@@ -1,5 +1,6 @@
 import { hasEnded, ownCertificate, signingKeyOf } from '@/certificate'
 import { PagesError, type Editor } from '@/lib/edit/editor'
+import { isMissing } from '@/lib/edit/form'
 import { MOST_PAGES, partsOf, samePages, sourcesOf } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
 import { PhotoError } from '@/lib/ink'
@@ -14,7 +15,7 @@ const VERIFY_TIMEOUT_MS = 20_000
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'other-certificate' | 'ended-certificate' | 'no-password' | 'too-large-together' | 'too-many-together'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'form-unread' | 'other-certificate' | 'ended-certificate' | 'no-password' | 'too-large-together' | 'too-many-together'
 
   constructor(reason: OpenError['reason']) {
     super(`Can't open: ${reason}`)
@@ -205,7 +206,7 @@ export const signedName = (title: string) => `${title} - signed.pdf`
 export interface FinishChoices {
   /** The name the line under a signature gives. */
   signer: string
-  /** Makes text part of the page, not form fields (D15). */
+  /** Makes text and what was filled in part of the page, not form fields (D15, D70). */
   flatten: boolean
   /** Leaves in the files attached to the original (D34). */
   keepFiles: boolean
@@ -235,20 +236,22 @@ const chainOf = (certificate: CertificateRecord) => [certificate.certificate, ..
  */
 export async function finishDocument(
   { id, pages }: DocumentRecord,
-  { doc }: OpenPdf,
+  { doc, form, redraws }: OpenPdf,
   revision: number,
   choices: FinishChoices,
   signal: AbortSignal,
 ): Promise<Finished> {
-  const { signer, flatten, keepFiles, seal } = choices
+  const { signer, keepFiles, seal } = choices
+  const flatten = choices.flatten || redraws // or each app would draw the text its own way (D60, D70)
   const [stored, edit, certificate] = await until(signal, Promise.all([getDocument(id), getEdit(id), seal && ('fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))]))
   if (!stored || !edit) throw new OpenError('gone')
   if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
+  if (isMissing(form, Object.keys(edit.formValues))) throw new OpenError('form-unread')
   // Changed in another tab meanwhile, so it isn't what the dialog says.
   const privateKey = certificate && signingKeyOf(certificate)
   if (seal && !(privateKey && isOf(certificate, seal))) throw new OpenError('other-certificate')
   if (certificate && hasEnded(certificate)) throw new OpenError('ended-certificate')
-  const { items, pictures } = edit
+  const { items, pictures, formValues } = edit
   const made = { revision, signer, flatten, keepFiles, location: seal?.location ?? '', fingerprint: certificate?.fingerprint }
   const files = await until(signal, filesOf(stored, pages))
   const locked = isLocked(id, files)
@@ -265,6 +268,8 @@ export async function finishDocument(
     pages,
     items,
     pictures,
+    fields: form.fields,
+    values: new Map(Object.entries(formValues)),
     signer,
     sessionId,
     flatten,
@@ -319,6 +324,8 @@ export function explain(error: unknown): string {
       return "Your certificate has ended, so it can't seal this. Import a new one in Settings, or finish without the seal."
     case 'not-shown':
       return 'This document changed in another tab. Go back to Home and open it again to see it as it is now, then finish.'
+    case 'form-unread':
+      return "OpenInk can't show everything you filled in on this form right now, so it can't make the signed copy. If you just added a PDF, undo that. Otherwise go back to Home, open the document again and finish."
     case 'no-password':
       return 'Those pages are from a PDF that needs its password, so OpenInk left the pages as they were.'
     case 'too-large-together':

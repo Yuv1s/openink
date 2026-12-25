@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
+import { filledIn, isMissing } from '@/lib/edit/form'
 import { emptyPages, namePages, type Item, type ItemType } from '@/lib/edit/items'
 import { openSpots, type PageSpot } from '@/lib/edit/spots'
 import { textOf } from '@/lib/edit/text'
@@ -52,13 +53,13 @@ const list = (parts: string[]) => new Intl.ListFormat('en').format(parts)
 
 const MOST_LISTED = 100 // attached files: a PDF can have a million
 
-/** What is on how many pages, in words. */
-function summary(items: readonly Item[]) {
+/** What was placed, and how many form fields were filled in, on so many pages. */
+function summary(items: readonly Item[], fields: number, pages: number) {
   const counts = Object.entries(COUNTED).flatMap(([type, [one, more]]) => {
     const count = items.filter((item) => item.type === type).length
     return count ? [`${count} ${count === 1 ? one : more}`] : []
   })
-  const pages = new Set(items.map(({ pageId }) => pageId)).size
+  if (fields) counts.push(`${fields} form ${fields === 1 ? 'field' : 'fields'}`)
   return `${list(counts)} on ${pages} ${pages === 1 ? 'page' : 'pages'}.`
 }
 
@@ -81,7 +82,7 @@ interface FinishDialogProps {
   title: string
   /** It took a password to open. */
   locked: boolean
-  pdf: Pick<OpenPdf, 'files' | 'redraws' | 'removes'>
+  pdf: Pick<OpenPdf, 'files' | 'form' | 'redraws' | 'removes'>
   profile?: Profile
   onProfile: (change: Profile) => void
   finish: (choices: FinishChoices, signal: AbortSignal) => Promise<Finished>
@@ -107,8 +108,8 @@ export function FinishDialog({ open, onClose, onClosed, ...rest }: FinishDialogP
   )
 }
 
-function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
-  const { items, saved, problem } = useStore(editor.state)
+function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, form, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
+  const { items, values, saved, problem } = useStore(editor.state)
   const [state, setState] = useState<'ready' | 'working' | Finished>('ready')
   const [failure, setFailure] = useState('')
   const [certificate, setCertificate] = useState<CertificateRecord | 'none'>() // undefined until it is known
@@ -223,17 +224,25 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
     )
   }
 
-  const empty = emptyPages(items, pages)
+  const filled = filledIn(form.fields, values)
+  const on = [...items, ...filled.map(({ field }) => pages[field.page])]
+  const missing = isMissing(form, values.keys())
+  const ready = on.length > 0 && !missing
+  const empty = emptyPages(on, pages)
   const unfilled = openSpots(suggested, items)
   return (
     <form noValidate onSubmit={start} className="grid gap-4 short:gap-2">
       <DialogHeader>
         <DialogTitle>Finish and download</DialogTitle>
         <DialogDescription className="text-pretty">
-          {items.length ? summary(items) : 'Nothing is on this document yet. Add your signature first.'}
+          {missing
+            ? explain(new OpenError('form-unread'))
+            : on.length
+              ? summary(items, new Set(filled.map(({ field }) => field.name)).size, new Set(on.map(({ pageId }) => pageId)).size)
+              : 'Nothing is on this document yet. Add your signature first.'}
         </DialogDescription>
       </DialogHeader>
-      {items.length > 0 && (
+      {ready && (
         <fieldset disabled={state === 'working'} className="grid min-w-0 gap-3 text-pretty">
           {empty && <p>Nothing is on {empty}.</p>}
           {unfilled.length > 0 && (
@@ -303,9 +312,10 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
             </p>
           )}
           {/* A form that is drawn anew would lose any script Helvetica hasn't got. */}
-          {!redraws && items.some((item) => textOf(item) !== undefined) && (
+          {!redraws && (filled.length > 0 || items.some((item) => textOf(item) !== undefined)) && (
             <Tick label="Flatten" checked={flatten} onChecked={setFlatten}>
-              Makes everything you added part of the page. If you turn this off, text and dates you added can still be changed in other apps, unless something covers them.
+              Makes everything you added {filled.length > 0 && 'or filled in '}part of the page. If you turn this off,{' '}
+              {filled.length > 0 ? 'the form fields, and any text and dates you added,' : 'text and dates you added'} can still be changed in other apps, unless something covers them.
             </Tick>
           )}
           {files.length > MOST_LISTED && <p>This PDF has {files.length.toLocaleString('en')} files attached, too many to list here, so the copy leaves them out.</p>}
@@ -334,9 +344,9 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, r
       </p>
       <PickerFooter>
         <Button type="button" variant="outline" onClick={onClose}>
-          {items.length ? 'Cancel' : 'Close'}
+          {ready ? 'Cancel' : 'Close'}
         </Button>
-        {items.length > 0 && (
+        {ready && (
           <Button ref={submit} type="submit" aria-disabled={state === 'working' || !saved || !certificate}>
             {state === 'working' ? 'Making your PDF…' : 'Finish and download'}
           </Button>

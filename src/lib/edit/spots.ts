@@ -260,12 +260,15 @@ export interface PageSpot extends Spot {
 
 const hasMiddle = (a: Rect, { x, y, w, h }: Rect) => a.x < x + w / 2 && x + w / 2 < a.x + a.w && a.y < y + h / 2 && y + h / 2 < a.y + a.h
 
-/** The spots with nothing in them. What only reaches into one, as a tall signature may from the line below, is in another. */
+/** Whether something is in a spot. What only reaches into it, as a tall signature may from the line below, is in another. */
+export const isIn = (thing: Rect, { rect, paper }: Pick<PageSpot, 'rect' | 'paper'>) => {
+  const on = fromShown(rect, paper)
+  return hasMiddle(on, thing) || hasMiddle(thing, on)
+}
+
+/** The spots with nothing in them. */
 export const openSpots = (spots: readonly PageSpot[], items: readonly Item[]) =>
-  spots.filter(({ pageId, rect, paper }) => {
-    const on = fromShown(rect, paper)
-    return !items.some((item) => item.pageId === pageId && !isCover(item) && (hasMiddle(on, item) || hasMiddle(item, on)))
-  })
+  spots.filter((spot) => !items.some((item) => item.pageId === spot.pageId && !isCover(item) && isIn(item, spot)))
 
 const LEAST_SIGNATURE = 20 // points: a lower one is hard to read, so it does without its ID line first
 const LEAST_SCALE = 0.5 // text any smaller is hard to read, so it runs on past its spot instead

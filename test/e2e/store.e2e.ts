@@ -156,7 +156,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
 })
 
-for (const version of [1, 2, 3, 4, 5]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
+for (const version of [1, 2, 3, 4, 5, 6]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
   await open(page)
   await page.evaluate(
     (version) =>
@@ -185,8 +185,8 @@ for (const version of [1, 2, 3, 4, 5]) test(`brings a version ${version} databas
       }),
     version,
   )
-  expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ pages: [], items: [], revision: 0, undo: [], redo: [], pictures: [] })
-  expect(await page.evaluate(() => window.store.saveEdit('old', 0, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] }))).toBe(1)
+  expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ pages: [], items: [], formValues: {}, revision: 0, undo: [], redo: [], pictures: [] })
+  expect(await page.evaluate(() => window.store.saveEdit('old', 0, { pages: [], items: [], formValues: {}, undo: [], redo: [], pictures: [], sources: [] }))).toBe(1)
   expect(await keep(page, 'a')).toBe('none')
   expect(await kept(page)).toEqual(['a, default'])
   expect(await page.evaluate(() => window.store.getProfile())).toBeUndefined()
@@ -206,7 +206,7 @@ test('a finished copy is kept only for the revision it was made from, and never 
   expect(await isSigned()).toBe(false)
   expect(await keepFor(id, 0)).toBe('none')
   expect(await isSigned()).toBe(true)
-  await page.evaluate((id) => window.store.saveEdit(id, 0, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] }), id)
+  await page.evaluate((id) => window.store.saveEdit(id, 0, { pages: [], items: [], formValues: {}, undo: [], redo: [], pictures: [], sources: [] }), id)
   expect(await isSigned()).toBe(false)
   await page.evaluate((id) => window.store.deleteDocument(id), id)
   expect(await keepFor(id, 1)).toBe('gone')
@@ -443,7 +443,7 @@ test('saves every change with its undo history, across a reload', async ({ page 
   expect((await left())[0]!.pictures).toHaveLength(1)
   await page.evaluate((other) => {
     const pictures = [{ id: 'ink', documentId: other, png: new Blob() }]
-    return window.store.saveEdit(other, 0, { pages: [], items: [], undo: [[]], redo: [], pictures, sources: [] })
+    return window.store.saveEdit(other, 0, { pages: [], items: [], formValues: {}, undo: [[]], redo: [], pictures, sources: [] })
   }, other)
   await page.evaluate((id) => window.store.deleteDocument(id), id)
   const [gone, kept] = await left()
@@ -467,6 +467,43 @@ test('what is typed or held is one step, and never joins one that undo came back
   expect(await editing(page)).toMatchObject({ at: [23], undo: 3, redo: 0 })
   await page.evaluate(() => window.editor.undo())
   expect(await editing(page)).toMatchObject({ at: [21], undo: 2, redo: 1 })
+})
+
+test('what is filled in on a form is kept by the field\'s name, with its undo history, across a reload', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'form.pdf')
+  const begin = async () => {
+    await edit(page, id)
+    await ready(page)
+  }
+  await begin()
+  const fill = (field: string, value: string | undefined, held = false) => page.evaluate(([field, value, held]) => window.editor.fill(field, value, held), [field, value, held] as const)
+  const go = (way: 'undo' | 'redo') => page.evaluate((way) => window.editor[way](), way)
+  const values = () => page.evaluate(() => [...window.editor.state.getState().values])
+  await fill('You.Name', 'A')
+  await fill('You.Name', 'Ann', true)
+  await fill('__proto__', 'on') // any name is only a name
+  await fill('You.Name', 'Anna')
+  await fill('Agree', 'Yes')
+  await fill('Agree', undefined) // as the file has it
+  const all = [['You.Name', 'Anna'], ['__proto__', 'on']]
+  expect(await values()).toEqual(all)
+  expect(await editing(page)).toMatchObject({ undo: 5, redo: 0 })
+  await isSaved(page)
+
+  await page.reload()
+  await page.waitForFunction(() => 'store' in window)
+  await begin()
+  expect(await values()).toEqual(all)
+  for (let step = 0; step < 3; step++) await go('undo')
+  expect(await values()).toEqual([['You.Name', 'Ann'], ['__proto__', 'on']])
+  for (let step = 0; step < 2; step++) await go('undo')
+  expect(await values()).toEqual([])
+  await go('redo')
+  expect(await values()).toEqual([['You.Name', 'Ann']])
+  expect(await editing(page)).toMatchObject({ undo: 1, redo: 4 })
+  await isSaved(page)
+  expect((await page.evaluate((id) => window.store.getEdit(id), id))!.formValues).toEqual({ 'You.Name': 'Ann' })
 })
 
 test('one tab edits at a time, and the next takes over where it left off', async ({ page, context }) => {
@@ -499,7 +536,7 @@ test('a document changed behind its back is read again, not overwritten', async 
   await page.evaluate(
     ([id, place]) => {
       const theirs = { ...place, id: 'theirs', type: 'signature' as const, x: 99, props: { pictureId: 'none', ink: '#000' } }
-      return window.store.saveEdit(id, 0, { pages: [], items: [theirs], undo: [], redo: [], pictures: [], sources: [] })
+      return window.store.saveEdit(id, 0, { pages: [], items: [theirs], formValues: {}, undo: [], redo: [], pictures: [], sources: [] })
     },
     [id, PLACE] as const,
   )
@@ -579,10 +616,10 @@ test('a write that is refused halfway leaves nothing of the change behind', asyn
     const reason = await page.evaluate(([id, place]) => {
       const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink', ink: '#000' } }]
       const pictures = [{ id: 'ink', documentId: id, png: new Blob(['png']) }]
-      return window.reasonOf(() => window.store.saveEdit(id, 0, { pages: [], items, undo: [[]], redo: [], pictures, sources: [] }))
+      return window.reasonOf(() => window.store.saveEdit(id, 0, { pages: [], items, formValues: {}, undo: [[]], redo: [], pictures, sources: [] }))
     }, [id, PLACE] as const)
     expect(reason).toBe('no-space')
-    expect(await page.evaluate((id) => window.store.getEdit(id), id)).toEqual({ pages: expect.any(Array), revision: 0, items: [], undo: [], redo: [], pictures: [] })
+    expect(await page.evaluate((id) => window.store.getEdit(id), id)).toEqual({ pages: expect.any(Array), revision: 0, items: [], formValues: {}, undo: [], redo: [], pictures: [] })
   }
   await refuse('add', 'documents')
   expect(await page.evaluate((bytes) => window.reasonOf(() => window.store.addDocument('b.pdf', new Uint8Array(bytes), 1)), PDF)).toBe('no-space')
@@ -628,7 +665,7 @@ test('keeps an added file for as long as a page, undo or redo has it, and the fi
         const pages = (names: string[]) => names.map((name) => ({ pageId: name, sourceId: name, sourceIndex: 0, rotation: 0 as const }))
         const sources = added.map((name) => ({ id: name, documentId: id, name, pageCount: 1, bytes: new Blob(['%PDF']) }))
         const undo = before.length ? [{ pages: pages(before).map((before, at) => ({ at, before })), items: [] }] : []
-        await window.store.saveEdit(id, revision, { pages: pages(now), items: [], undo, redo: [], pictures: [], sources })
+        await window.store.saveEdit(id, revision, { pages: pages(now), items: [], formValues: {}, undo, redo: [], pictures: [], sources })
         return (await window.store.getSources(id)).map(({ name }) => name).toSorted()
       },
       [id, revision, now, added, before] as const,
@@ -783,7 +820,7 @@ test("a restored document can't be written over by a tab that still has the old 
   const id = await add(page, 'lease.pdf')
   const [now, reason] = await page.evaluate(async (id) => {
     const { store } = window
-    const save = (revision: number) => store.saveEdit(id, revision, { pages: [], items: [], undo: [], redo: [], pictures: [], sources: [] })
+    const save = (revision: number) => store.saveEdit(id, revision, { pages: [], items: [], formValues: {}, undo: [], redo: [], pictures: [], sources: [] })
     const backup = await store.readEverything()
     await save(await save(0))
     await store.replaceEverything(backup)

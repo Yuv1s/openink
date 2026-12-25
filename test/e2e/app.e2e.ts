@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFTextField, StandardFonts } from '@cantoo/pdf-lib'
+import { decodePDFRawStream, degrees, PDFDict, PDFDocument, PDFHexString, PDFName, PDFRawStream, PDFTextField, rgb, StandardFonts, TextAlignment } from '@cantoo/pdf-lib'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf } from '../../src/lib/sign'
 import { bytesOf, catalog, content, field, makeSigner, seal, signatureDict, signedObjects, update } from '../helpers/forge'
@@ -2427,7 +2427,9 @@ async function darkness(page: Page, number: number) {
   await expect(canvas).toBeInViewport({ ratio: 1 })
   await page.evaluate(() => (document.activeElement as HTMLElement).blur())
   const { x, y, width, height } = await boxOf(canvas)
-  const shot = await page.screenshot({ clip: { x: x + 2, y: y + 2, width: width - 4, height: height - 4 } })
+  // What says that a field can be filled in is not on the page.
+  const style = '[data-field], [data-field] + svg { opacity: 0 }'
+  const shot = await page.screenshot({ clip: { x: x + 2, y: y + 2, width: width - 4, height: height - 4 }, style })
   return page.evaluate(async (base64) => {
     const image = new Image()
     image.src = `data:image/png;base64,${base64}`
@@ -2439,6 +2441,16 @@ async function darkness(page: Page, number: number) {
     const { data } = context.getImageData(0, 0, canvas.width, canvas.height)
     return Array.from({ length: data.length / 4 }, (_, i) => 255 - data[i * 4])
   }, shot.toString('base64'))
+}
+
+const apartFrom = (one: number[], other: number[]) => one.reduce((sum, value, i) => sum + Math.abs(value - other[i]), 0)
+
+/** Holds a page to what it looked like before, by how much of what was put on it differs. */
+function expectSame(now: number[], was: number[], number: number, blank = was.map(() => 0)) {
+  const total = apartFrom(was, blank)
+  expect(total).toBeGreaterThan(4000) // a date alone is under 2000
+  const apart = apartFrom(now, was) / total
+  expect(apart, `page ${number}`).toBeLessThan(0.4) // up to 0.26 when right, 0.5 or more with a form field's text a point off
 }
 
 for (const flatten of [true, false]) test(`the finished PDF shows what was on screen, on turned, cropped, scaled and hostile pages${flatten ? '' : ', with form fields'}`, async ({ page }) => {
@@ -2498,14 +2510,7 @@ for (const flatten of [true, false]) test(`the finished PDF shows what was on sc
   await choose(page, name, buffer)
   await expect(pageOne(page)).toBeVisible()
   await expect(page.getByRole('heading', { name: 'All ways - signed' })).toBeVisible()
-  for (const number of pages) {
-    const now = await darkness(page, number)
-    const was = before[number - 1]
-    const total = was.reduce((sum, value) => sum + value, 0)
-    expect(total).toBeGreaterThan(4000) // the date alone is under 2000
-    const apart = now.reduce((sum, value, i) => sum + Math.abs(value - was[i]), 0) / total
-    expect(apart, `page ${number}`).toBeLessThan(0.4) // up to 0.21 when right, 0.7 or more when 5 pixels off
-  }
+  for (const number of pages) expectSame(await darkness(page, number), before[number - 1], number)
 })
 
 test('attached files are named, and stay only when that is chosen, and so is a new copy', async ({ page }) => {
@@ -2539,6 +2544,9 @@ test('text always goes on the page when the form is drawn anew, and too many fil
   doc.addPage([612, 792])
   doc.catalog.set(PDFName.of('AcroForm'), doc.context.obj({ Fields: [], NeedAppearances: true }))
   for (let n = 0; n <= 100; n++) await doc.attach(new Uint8Array([n]), `${n}.txt`)
+  await openSettings(page)
+  await page.getByRole('checkbox', { name: 'Flatten when you finish' }).uncheck() // which this form overrules
+  await expect(section(page, 'Defaults').getByRole('status')).toHaveText('Saved')
   await open(page, 'Form', Buffer.from(await doc.save()))
   await placeDate(page, 600, 500)
   await saved(page)
@@ -3718,6 +3726,310 @@ test('the promise on Home leads to About', async ({ page }) => {
   await expect(section(page, 'About')).toContainText(/Version \d+\.\d+\.\d+/)
 })
 
+// Filling in the PDF's own form.
+
+const form = (page: Page) => page.getByRole('group', { name: 'Form', exact: true })
+const fieldOn = (page: Page, label: string) => form(page).getByLabel(label, { exact: true })
+/** What each field on the pages that are drawn holds, in order. */
+const heldIn = (page: Page) =>
+  form(page)
+    .locator('[data-field]')
+    .evaluateAll((all) => (all as HTMLInputElement[]).map((one) => (one.type === 'checkbox' || one.type === 'radio' ? one.checked : one.value)))
+
+/** What can still be filled in on a finished copy, which has a field for its signature as well. */
+const fieldsIn = async (buffer: Buffer) => {
+  const fields = (await PDFDocument.load(buffer)).getForm().getFields()
+  return fields.map((field) => field.getName()).filter((name) => name !== 'Signature1')
+}
+
+/** Four pages. The form is on the first, but for its last field, which is on the last. */
+async function tenancy(more: (doc: PDFDocument) => void = () => {}) {
+  const doc = await PDFDocument.create()
+  const [first, , , last] = [1, 2, 3, 4].map(() => doc.addPage([612, 792]))
+  const made = doc.getForm()
+  const at = (x: number, y: number, width: number, height: number) => ({ x, y, width, height, borderWidth: 1, borderColor: rgb(0.4, 0.4, 0.4) })
+  made.createTextField('Full name').addToPage(first, at(60, 700, 240, 22))
+  const birth = made.createTextField('Date of birth')
+  birth.setMaxLength(8)
+  birth.enableCombing()
+  birth.addToPage(first, at(330, 700, 160, 22))
+  const notes = made.createTextField('Notes')
+  notes.enableMultiline()
+  notes.addToPage(first, at(60, 600, 430, 70))
+  const state = made.createDropdown('State')
+  state.addOptions(['California', 'New York', 'Texas'])
+  state.addToPage(first, at(60, 550, 160, 22))
+  made.createCheckBox('I have a pet').addToPage(first, at(60, 510, 14, 14))
+  const rent = made.createRadioGroup('Rent')
+  for (const [n, option] of ['Weekly', 'Monthly'].entries()) rent.addOptionToPage(option, first, at(60 + n * 100, 470, 14, 14))
+  const deposit = made.createTextField('Deposit')
+  deposit.setText('1,200.00')
+  deposit.addToPage(first, at(60, 420, 120, 22))
+  made.createTextField('Second tenant').addToPage(last, at(60, 400, 240, 22))
+  more(doc)
+  return Buffer.from(await doc.save({ updateFieldAppearances: false })) // or pdf-lib drops an XFA form
+}
+const EMPTY = ['', '', '', '', false, false, false, '1,200.00']
+
+test('a form is filled in from the keyboard, undone a field at a time, and there after a reload', async ({ page }) => {
+  await open(page, 'Tenancy', await tenancy())
+  const { keyboard } = page
+  const type = async (label: string, text: string) => {
+    await keyboard.press('Tab')
+    await expect(fieldOn(page, label)).toBeFocused()
+    await keyboard.type(text)
+  }
+  await expect.poll(() => heldIn(page)).toEqual(EMPTY)
+  await type('Full name', 'Zoë Ink')
+  await type('Date of birth', '1403199100') // it takes eight
+  await type('Notes', 'A cat.\nAnd a car.')
+  await type('State', 'Te') // as far as Texas
+  await type('I have a pet', ' ')
+  await type('Rent: Weekly', ' ')
+  await keyboard.press('ArrowRight')
+  await expect(fieldOn(page, 'Rent: Monthly')).toBeFocused()
+  await type('Deposit', '') // the group was one stop
+  await type('Second tenant', 'Al') // on a page that wasn't drawn
+  await expect(fieldOn(page, 'Second tenant')).toBeInViewport()
+  await expect(fieldOn(page, 'Deposit')).toHaveCount(0)
+  await keyboard.press('Shift+Tab')
+  await expect(fieldOn(page, 'Deposit')).toBeFocused()
+  const full = ['Zoë Ink', '14031991', 'A cat.\nAnd a car.', 'Texas', true, false, true, '1,200.00']
+  expect(await heldIn(page)).toEqual(full)
+
+  // What is typed and taken out again leaves the visit before it a step of its own.
+  await fieldOn(page, 'Full name').focus()
+  await keyboard.press('End')
+  await keyboard.type('x')
+  await keyboard.press('Backspace')
+  await keyboard.type('y')
+  expect((await heldIn(page))[0]).toBe('Zoë Inky')
+  await keyboard.press('Control+z')
+  await expect.poll(() => heldIn(page)).toEqual(full)
+  await fieldOn(page, 'Deposit').focus()
+
+  // Each visit to a field is one step.
+  const steps = [full, full.with(5, true).with(6, false), full.with(6, false), full.with(4, false).with(6, false), [...full.slice(0, 3), ...EMPTY.slice(3)], [...full.slice(0, 2), ...EMPTY.slice(2)], [full[0], ...EMPTY.slice(1)], EMPTY]
+  for (const step of steps) {
+    await keyboard.press('Control+z')
+    await expect.poll(() => heldIn(page)).toEqual(step)
+  }
+  await expect(undo(page)).toBeDisabled()
+  for (const step of steps.toReversed().slice(1)) {
+    await keyboard.press('Control+y')
+    await expect.poll(() => heldIn(page)).toEqual(step)
+  }
+  await expect(fieldOn(page, 'Deposit')).toBeFocused()
+  await saved(page)
+  await page.reload()
+  await expect.poll(() => heldIn(page)).toEqual(full)
+  await undo(page).click()
+  await expect(fieldOn(page, 'Rent: Weekly')).toBeChecked()
+
+  // However long, all of it is in view while it is typed, as it will be drawn.
+  const called = fieldOn(page, 'Full name')
+  await called.fill('1'.repeat(80))
+  expect(await called.evaluate((one) => one.scrollWidth - one.clientWidth)).toBeLessThanOrEqual(1)
+})
+
+/** A form with every kind of field on each page: cropped and turned each way, and one where a point counts double. */
+async function everyKind() {
+  const doc = await PDFDocument.create()
+  const made = doc.getForm()
+  for (const [index, turn] of [0, 90, 180, 270, 0].entries()) {
+    const number = index + 1
+    const double = number === 5
+    const sheet = doc.addPage(double ? [306, 396] : [612, 792])
+    const [left, bottom, right, top] = double ? [0, 0, 306, 396] : [40, 60, 540, 700]
+    if (double) sheet.node.set(PDFName.of('UserUnit'), doc.context.obj(2))
+    else sheet.setCropBox(left, bottom, right - left, top - bottom)
+    sheet.setRotation(degrees(turn))
+    const unit = double ? 0.5 : 1
+    /** By where its top left corner is on the page as it is shown. */
+    const at = (across: number, down: number, width: number, height: number) => {
+      const [a, d] = [across * unit, (down + height) * unit]
+      const corners: Record<number, [number, number]> = { 0: [left + a, top - d], 90: [left + d, bottom + a], 180: [right - a, bottom + d], 270: [right - d, top - a] }
+      const [x, y] = corners[turn]
+      return { x, y, width: width * unit, height: height * unit, rotate: degrees(turn), borderWidth: unit, borderColor: rgb(0.4, 0.4, 0.4) }
+    }
+    const called = made.createTextField(`Name ${number}`)
+    called.setAlignment([TextAlignment.Left, TextAlignment.Center, TextAlignment.Right][index % 3])
+    called.addToPage(sheet, at(40, 40, 300, 24))
+    const code = made.createTextField(`Code ${number}`)
+    code.setMaxLength(8)
+    code.enableCombing()
+    code.addToPage(sheet, at(40, 90, 200, 24))
+    const notes = made.createTextField(`Notes ${number}`)
+    notes.enableMultiline()
+    notes.addToPage(sheet, at(40, 140, 300, 60))
+    const state = made.createDropdown(`State ${number}`)
+    state.addOptions(['California', 'New York'])
+    state.addToPage(sheet, at(40, 230, 200, 24))
+    const pet = made.createCheckBox(`Pet ${number}`)
+    pet.addToPage(sheet, at(40, 290, 30, 30))
+    const bare = made.createCheckBox(`Bare ${number}`)
+    bare.addToPage(sheet, at(100, 290, 30, 30))
+    for (const widget of bare.acroField.getWidgets()) widget.dict.delete(PDFName.of('AP')) // so OpenInk draws it
+    const rent = made.createRadioGroup(`Rent ${number}`)
+    for (const [n, option] of ['Weekly', 'Monthly'].entries()) rent.addOptionToPage(option, sheet, at(160 + n * 60, 290, 30, 30))
+  }
+  return Buffer.from(await doc.save({ updateFieldAppearances: false }))
+}
+
+for (const flatten of [true, false]) test(`the finished PDF shows the form as it was filled in, on pages of every kind${flatten ? '' : ', still to be changed'}`, async ({ page }) => {
+  await page.setViewportSize({ width: 1500, height: 1400 })
+  await open(page, 'Form', await everyKind())
+  const pages = [1, 2, 3, 4, 5]
+  const [blank, before]: number[][][] = [[], []]
+  for (const number of pages) {
+    blank.push(await darkness(page, number))
+    await fieldOn(page, `Name ${number}`).fill('Zoë Ink-Moreau and partners')
+    await fieldOn(page, `Code ${number}`).fill('AB12WXYZ')
+    await fieldOn(page, `Notes ${number}`).fill('The second bedroom will be used as an office, and the car\nneeds a place to park that is near the entrance, if there is one.')
+    await fieldOn(page, `State ${number}`).selectOption('New York')
+    for (const label of ['Pet', 'Bare', 'Rent']) await fieldOn(page, `${label} ${number}${label === 'Rent' ? ': Monthly' : ''}`).check()
+    before.push(await darkness(page, number))
+  }
+  await saved(page)
+
+  const { name, buffer } = await finish(page, async (dialog) => {
+    await expect(dialog).toContainText('35 form fields on 5 pages.')
+    await expect(dialog).not.toContainText('Nothing is on')
+    if (!flatten) await dialog.getByRole('checkbox', { name: 'Flatten' }).uncheck()
+  })
+  expect(await fieldsIn(buffer)).toHaveLength(flatten ? 0 : 35)
+  if (!flatten) {
+    const copy = (await PDFDocument.load(buffer)).getForm()
+    expect(copy.getTextField('Code 4').getText()).toBe('AB12WXYZ')
+    expect(copy.getDropdown('State 4').getSelected()).toEqual(['New York'])
+    expect([copy.getCheckBox('Pet 4').isChecked(), copy.getCheckBox('Bare 4').isChecked()]).toEqual([true, true])
+    expect(copy.getRadioGroup('Rent 4').getSelected()).toBe('Monthly')
+  }
+  mkdirSync(outDir, { recursive: true })
+  const at = path.join(outDir, `app-form-${flatten ? 'flat' : 'fields'}.pdf`)
+  writeFileSync(at, buffer)
+  checkSignedPdf(at)
+
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(page.getByRole('heading', { name: 'Form - signed' })).toBeVisible()
+  await expect(pageOne(page)).toBeVisible()
+  await expect(form(page)).toHaveCount(flatten ? 0 : 1)
+  for (const number of pages) expectSame(await darkness(page, number), before[number - 1], number, blank[number - 1])
+})
+
+test('what is filled in stays with its page: turned, deleted, and brought back', async ({ page }) => {
+  await open(page, 'Tenancy', await tenancy())
+  await fieldOn(page, 'Full name').fill('Zoe Ink')
+  await fieldOn(page, 'I have a pet').check()
+  await saved(page)
+  await pageTool(page, 'Turn page 1').click()
+  await expect(fieldOn(page, 'Full name')).toHaveValue('Zoe Ink')
+  await expect.poll(async () => (await boxOf(fieldOn(page, 'Full name'))).height).toBeGreaterThan(100)
+  await pageTool(page, 'Delete page 1').click()
+  await expect(page.getByText('of 3')).toBeVisible()
+  await expect(fieldOn(page, 'Full name')).toHaveCount(0)
+  await saved(page)
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText('Nothing is on this document yet.')
+  await finishDialog(page).getByRole('button', { name: 'Close' }).first().click()
+
+  await undo(page).click()
+  await expect(fieldOn(page, 'Full name')).toHaveValue('Zoe Ink')
+  await expect(fieldOn(page, 'I have a pet')).toBeChecked()
+  await saved(page)
+  const { buffer } = await finish(page, (dialog) => expect(dialog).toContainText('2 form fields on 1 page.'))
+  expect(await fieldsIn(buffer)).toEqual(['Date of birth', 'Notes', 'State', 'Rent', 'Deposit', 'Second tenant'])
+})
+
+test('a second tab shows a form as it is filled in, and cannot change it', async ({ page, context }) => {
+  await open(page, 'Tenancy', await tenancy())
+  await fieldOn(page, 'Full name').fill('Zoe Ink')
+  await fieldOn(page, 'Rent: Monthly').check()
+  await saved(page)
+  const other = await context.newPage()
+  await other.goto(page.url())
+  await expect(other.getByText('This document is open in another tab.')).toBeVisible()
+  await expect.poll(() => heldIn(other)).toEqual(EMPTY.with(0, 'Zoe Ink').with(6, true))
+  for (const label of ['Full name', 'State', 'I have a pet', 'Rent: Weekly']) await expect(fieldOn(other, label)).toBeDisabled()
+  await page.close()
+  await expect(fieldOn(other, 'Full name')).toBeEnabled()
+})
+
+test('makes no finished copy without what was filled in, when the form cannot be read again', async ({ page }) => {
+  await page.addInitScript(() => {
+    const later = window.setTimeout
+    // The limit on reading the form, which only ends a promise, and not the one on the renderer.
+    const isLimit = (run: () => void, ms?: number) => ms === 5_000 && String(run).includes('[native code]') && sessionStorage.getItem('slow') !== null
+    Object.assign(window, { setTimeout: (run: () => void, ms?: number, ...rest: unknown[]) => later(run, isLimit(run, ms) ? 0 : ms, ...rest) })
+  })
+  await open(page, 'Tenancy', await tenancy())
+  await fieldOn(page, 'Full name').fill('Jane Doe')
+  await saved(page)
+  await page.evaluate(() => sessionStorage.setItem('slow', ''))
+  await page.reload()
+  await expect(page.getByText("Some fields on this form can't be filled in here.")).toBeVisible()
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText("OpenInk can't show everything you filled in on this form right now")
+  await expect(finishDialog(page).getByRole('button')).toHaveText(['Close'])
+
+  await page.evaluate(() => sessionStorage.clear())
+  await page.reload()
+  await expect(fieldOn(page, 'Full name')).toHaveValue('Jane Doe')
+  const { buffer } = await finish(page)
+  expect(buffer.length).toBeGreaterThan(0)
+})
+
+test('says when a form is of a kind it leaves out, and when some of it cannot be filled in', async ({ page }) => {
+  await open(page, 'Kinds', await tenancy((doc) => {
+    const list = doc.getForm().createOptionList('Pick some')
+    list.addOptions(['One', 'Two'])
+    list.addToPage(doc.getPages()[0], { x: 60, y: 300, width: 100, height: 40 })
+    doc.catalog.getAcroForm()!.dict.set(PDFName.of('XFA'), doc.context.register(doc.context.stream('<xdp/>')))
+  }))
+  await expect(page.getByText('This PDF has an XFA form, a kind that few apps can show. OpenInk leaves it out')).toBeVisible()
+  await expect(page.getByText("Some fields on this form can't be filled in here.")).toBeVisible()
+  await expect.poll(() => heldIn(page)).toEqual(EMPTY)
+})
+
+test('a tool goes over a form field, what is placed there can be chosen and moved, and the field still works', async ({ page }) => {
+  await open(page, 'Tenancy', await tenancy())
+  const name = fieldOn(page, 'Full name')
+  const { x, y, width, height } = await boxOf(name)
+  await chooseTool(page, 'Cross')
+  await page.mouse.click(x + 40, y + height / 2)
+  const cross = named(page, 'Cross, page 1')
+  await expect(cross).toBeFocused()
+  await name.click({ position: { x: width - 20, y: height / 2 } })
+  await expect(name).toBeFocused()
+  await isChosen(cross, false)
+  await page.keyboard.type('x') // a letter that would choose a tool elsewhere
+  await expect(name).toHaveValue('x')
+  await expect(cross).toHaveCount(1)
+  await cross.click()
+  await isChosen(cross)
+  await expect(name).not.toBeFocused()
+  const from = await middle(cross)
+  await page.mouse.move(from[0], from[1])
+  await page.mouse.down()
+  await page.mouse.move(from[0] + 30, from[1] + 200, { steps: 5 })
+  await page.mouse.up()
+  expect(await middle(cross)).toEqual(near([from[0] + 30, from[1] + 200]))
+  await expect(name).toHaveValue('x')
+})
+
+test('a place that the form has a field for is not suggested as well', async ({ page }) => {
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const sheet = doc.addPage([612, 792])
+  for (const y of [500, 400]) sheet.drawText('Date: ______________________', { x: 72, y, size: 12, font })
+  doc.getForm().createTextField('Date').addToPage(sheet, { x: 104, y: 497, width: 145, height: 16 })
+  await open(page, 'Dates', Buffer.from(await doc.save()))
+  await chooseTool(page, 'Suggested spots')
+  await expect(suggestions(page)).toContainText('1 place to fill in, on page 1.')
+  await expect(spots(page)).toHaveCount(1)
+})
+
 test.describe('on a phone', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
 
@@ -3736,6 +4048,29 @@ test.describe('on a phone', () => {
     await asked.getByRole('button', { name: 'At the end' }).tap()
     await haveOrder(page, ONE, TWO, THREE, ADDED, ADDED)
     await saved(page)
+  })
+
+  test('a form is filled in with a finger', async ({ page }) => {
+    await open(page, 'Tenancy', await tenancy())
+    const name = fieldOn(page, 'Full name')
+    await name.tap()
+    await expect(name).toBeFocused()
+    await page.keyboard.type('Zoe Ink')
+    await expect(name).toBeInViewport({ ratio: 0.9 })
+    const size = (field: Locator) => field.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))
+    expect(await size(name)).toBeGreaterThanOrEqual(16) // or iOS zooms the whole app
+
+    // Beside the box, which is smaller than a finger.
+    const pet = fieldOn(page, 'I have a pet')
+    await pet.scrollIntoViewIfNeeded()
+    const { x, y, width, height } = await boxOf(pet)
+    await page.touchscreen.tap(x + width + 4, y + height / 2)
+    await expect(pet).toBeChecked()
+    await fieldOn(page, 'State').selectOption('Texas')
+    expect(await size(fieldOn(page, 'State'))).toBeGreaterThanOrEqual(16)
+    await saved(page)
+    const { buffer } = await finish(page, (dialog) => expect(dialog).toContainText('3 form fields on 1 page.'))
+    expect(await fieldsIn(buffer)).toEqual(['Date of birth', 'Notes', 'Rent', 'Deposit', 'Second tenant'])
   })
 
   test('signs with a finger: a swipe over a signature scrolls, and once it is chosen a drag moves it', async ({ page }) => {

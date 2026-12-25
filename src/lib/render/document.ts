@@ -9,6 +9,7 @@ import {
 // Bundled (not copied) so the build minifies them like the app and strips their console calls (D43).
 import parserUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?worker&url'
 import rendererUrl from 'pdfjs-dist/build/pdf.renderer.min.mjs?worker&url'
+import { readForm, type Form } from '../edit/form'
 import { MOST_PAGES } from '../edit/pages'
 import type { Part } from '../export/assemble'
 import type { Removed, Source } from '../export/write'
@@ -50,6 +51,8 @@ export interface OpenPdf {
   readonly files: readonly string[]
   /** Whether its form has each reader draw the fields itself. */
   readonly redraws: boolean
+  /** What can be filled in on it. */
+  readonly form: Form
   /** Ends the workers and frees what the document held. */
   close(): Promise<void>
 }
@@ -73,8 +76,9 @@ export async function openPdf(
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), timeoutMs)
   try {
-    const { pdf, removes, files, redraws } = await askWriter({ read: sources, parts }, control.signal)
-    return { ...(await show(pdf, [parserScript, rendererScript], control.signal)), removes, files, redraws }
+    const { pdf, removes, files, redraws, form } = await askWriter({ read: sources, parts }, control.signal)
+    const shown = await show(pdf, [parserScript, rendererScript], control.signal)
+    return { ...shown, removes, files, redraws, form: await readForm(shown.doc, form) }
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
     if (error.reason === 'password') throw new PdfError(sources[error.source].password === undefined ? 'needs-password' : 'wrong-password', error.source)
@@ -85,7 +89,7 @@ export async function openPdf(
 }
 
 /** Opens what the writer read, which has no password. */
-async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Omit<OpenPdf, 'removes' | 'files' | 'redraws'>> {
+async function show(pdf: Uint8Array, blobs: Blob[], signal: AbortSignal): Promise<Pick<OpenPdf, 'doc' | 'first' | 'close'>> {
   // Whatever was started is ended on every way out, including a worker that fails to start.
   const urls: string[] = []
   const workers: Worker[] = []

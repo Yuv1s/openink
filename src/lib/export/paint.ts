@@ -1,5 +1,6 @@
 import { inkOf, isCover, lineArt, type Content } from '../edit/items'
-import { fontOf, FONTS, ID_LINE, LINE_HEIGHT, sizeIn, textOf } from '../edit/text'
+import type { Look } from '../edit/form'
+import { baselineIn, fontOf, FONTS, ID_LINE, LINE_HEIGHT, sizeIn, textOf } from '../edit/text'
 
 // Placed things are written as pictures, drawn as the editor draws them (ItemFace), so the finished page is what was
 // seen, in any script the device can show, and no font has to go into the file.
@@ -19,13 +20,9 @@ async function draw(w: number, h: number, paint: (context: OffscreenCanvasRender
 
 /** Writes text whose lines are `height` tall. */
 function write(context: OffscreenCanvasRenderingContext2D, text: string, size: number, height: number, ink: string, font = FONTS.plain) {
-  // Where a browser sets the baseline of a line this tall: its ascent and descent, centred. Measured large, as browsers
-  // round them to whole pixels.
-  context.font = `1000px ${font}`
-  const { fontBoundingBoxAscent: up, fontBoundingBoxDescent: down } = context.measureText(text)
   context.font = `${size}px ${font}`
   context.fillStyle = ink
-  const baseline = (height + ((up - down) * size) / 1000) / 2
+  const baseline = baselineIn(size, height, font)
   text.split('\n').forEach((line, n) => context.fillText(line, 0, n * height + baseline))
 }
 
@@ -67,6 +64,18 @@ export async function paintItem(content: Content, w: number, h: number, picture?
     image.close()
   }
 }
+
+/** What a field of the PDF's own form shows. */
+export const paintLook = ({ w, h, shapes, lines, size, ink }: Look) =>
+  draw(w, h, (context) => {
+    for (const { path, fill, ink, width } of shapes) {
+      Object.assign(context, { fillStyle: fill, strokeStyle: ink, lineWidth: width, lineCap: 'round', lineJoin: 'round' })
+      if (fill) context.fill(new Path2D(path))
+      if (ink) context.stroke(new Path2D(path))
+    }
+    Object.assign(context, { font: `${size}px ${FONTS.plain}`, fillStyle: ink })
+    for (const { text, x, y } of lines) context.fillText(text, x, y)
+  })
 
 /** The line under a signature: a rule, then the text (§5). */
 export const paintLine = (says: string, w: number) =>
