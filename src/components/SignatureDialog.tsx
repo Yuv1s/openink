@@ -29,6 +29,8 @@ export interface Picking {
   name: string
   /** The person was never asked for their name. */
   askName: boolean
+  /** It can be left out, and what comes after it still asked for. */
+  skips?: boolean
 }
 
 interface PickerProps {
@@ -38,6 +40,7 @@ interface PickerProps {
   /** They said their name, or '' to skip it. */
   onName: (name: string) => void
   onCancel: () => void
+  onSkip: () => void
   onUse: (signature: NewSignature) => void
 }
 
@@ -49,11 +52,15 @@ interface SignatureDialogProps extends Omit<PickerProps, 'picking' | 'isOver'> {
 }
 
 /** Where a signature or initials are made and chosen (S3): a sheet from the bottom on a phone. */
-export function SignatureDialog({ open, picking, onName, onCancel, onUse, onClosed }: SignatureDialogProps) {
+export function SignatureDialog({ open, picking, onName, onCancel, onSkip, onUse, onClosed }: SignatureDialogProps) {
   const over = useRef(new Set<string>()) // noted at once, not when React next renders: something may be finished in between
   const cancel = () => {
     if (picking) over.current.add(picking.id)
     onCancel()
+  }
+  const skip = () => {
+    if (picking) over.current.add(picking.id)
+    onSkip()
   }
   const use = (signature: NewSignature) => {
     if (picking) over.current.add(picking.id)
@@ -76,6 +83,7 @@ export function SignatureDialog({ open, picking, onName, onCancel, onUse, onClos
             {...{ picking, onName }}
             isOver={() => over.current.has(picking.id)}
             onCancel={cancel}
+            onSkip={skip}
             onUse={use}
           />
         )}
@@ -84,8 +92,9 @@ export function SignatureDialog({ open, picking, onName, onCancel, onUse, onClos
   )
 }
 
-function Picker({ picking, isOver, onName, onCancel, onUse }: PickerProps) {
+function Picker({ picking, isOver, onName, onCancel, onSkip, onUse }: PickerProps) {
   const { kind } = picking
+  const leave = picking.skips ? { says: 'Skip', go: onSkip } : { says: 'Cancel', go: onCancel }
   const [saved, setSaved] = useState(picking.saved)
   const [name, setName] = useState(picking.name)
   const [step, setStep] = useState<'name' | 'saved' | 'new'>(picking.askName ? 'name' : 'saved')
@@ -112,7 +121,7 @@ function Picker({ picking, isOver, onName, onCancel, onUse }: PickerProps) {
     )
   }
   if (step === 'saved' && saved?.length) {
-    return <SavedSignatures {...{ kind, saved, onUse, onCancel }} onChanged={setSaved} onNew={() => setStep('new')} />
+    return <SavedSignatures {...{ kind, saved, onUse, leave }} onChanged={setSaved} onNew={() => setStep('new')} />
   }
 
   const noun = kind === 'initials' ? 'sets of initials' : 'signatures'
@@ -131,7 +140,7 @@ function Picker({ picking, isOver, onName, onCancel, onUse }: PickerProps) {
       busy.current = false
     }
   }
-  const maker = { kind, ink, onInk: setInk, finish: { kind, unable, wanted, onWanted: setWanted, onCancel, onFinish: finish } }
+  const maker = { kind, ink, onInk: setInk, finish: { kind, unable, wanted, onWanted: setWanted, leave, onFinish: finish } }
   return (
     <Tabs defaultValue="draw" className="min-w-0 short:gap-2">
       <div className="grid gap-4 short:grid-cols-[1fr_auto] short:items-center">
@@ -170,13 +179,19 @@ export function PickerFooter({ children }: { children: ReactNode }) {
   )
 }
 
+/** The button that uses nothing. */
+export interface Leave {
+  says: string
+  go: () => void
+}
+
 interface FinishProps {
   kind: SignatureKind
   /** Why it can't be saved. */
   unable: string | false
   wanted: boolean
   onWanted: (wanted: boolean) => void
-  onCancel: () => void
+  leave: Leave
   /** Keeps what is made, if that is wanted, and goes on to place it. */
   onFinish: (make: () => Promise<NewSignature>) => Promise<void>
 }
@@ -190,7 +205,7 @@ export interface MakerProps {
 }
 
 /** Whether to keep what was made, and using it. `make` is there once there is something to use. */
-export function Finish({ make, kind, unable, wanted, onWanted, onCancel, onFinish }: FinishProps & { make?: () => Promise<NewSignature> }) {
+export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }: FinishProps & { make?: () => Promise<NewSignature> }) {
   const [problem, setProblem] = useState<string>()
 
   const finish = async () => {
@@ -223,8 +238,8 @@ export function Finish({ make, kind, unable, wanted, onWanted, onCancel, onFinis
             Save to my {kind === 'initials' ? 'initials' : 'signatures'}
           </label>
         )}
-        <Button variant="outline" onClick={onCancel}>
-          Cancel
+        <Button variant="outline" onClick={leave.go}>
+          {leave.says}
         </Button>
         <Button aria-disabled={!make} onClick={finish}>
           Use {kind}

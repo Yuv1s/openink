@@ -57,19 +57,22 @@ export function AskField({ field, why, value, required, onAnswer, children }: As
 export interface Asking {
   field: ProfileField
   value: string
+  /** It can be left out, and what comes after it still asked for. */
+  skips?: boolean
 }
 
 interface FieldDialogProps {
   open: boolean
   asking?: Asking
   onCancel: () => void
+  onSkip: () => void
   onAnswer: (field: ProfileField, text: string) => void
   /** Once it has gone: puts the focus where the person carries on. */
   onClosed: () => void
 }
 
 /** Asks for a name, email, company or title the first time it is placed, and to change it. */
-export function FieldDialog({ open, asking, onCancel, onAnswer, onClosed }: FieldDialogProps) {
+export function FieldDialog({ open, asking, onCancel, onSkip, onAnswer, onClosed }: FieldDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onCancel}>
       <DialogContent
@@ -83,13 +86,14 @@ export function FieldDialog({ open, asking, onCancel, onAnswer, onClosed }: Fiel
         {asking && (
           <AskField
             key={asking.field}
-            {...asking}
+            field={asking.field}
+            value={asking.value}
             required
             why="OpenInk will fill it in for you from now on. It's saved only on this device."
             onAnswer={(text) => onAnswer(asking.field, text)}
           >
-            <Button type="button" variant="outline" onClick={onCancel}>
-              Cancel
+            <Button type="button" variant="outline" onClick={asking.skips ? onSkip : onCancel}>
+              {asking.skips ? 'Skip' : 'Cancel'}
             </Button>
           </AskField>
         )}

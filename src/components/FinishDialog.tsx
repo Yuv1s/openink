@@ -7,7 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from '@/components/ui/input'
 import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
-import { emptyPages, type Item, type ItemType } from '@/lib/edit/items'
+import { emptyPages, namePages, type Item, type ItemType } from '@/lib/edit/items'
+import { openSpots, type PageSpot } from '@/lib/edit/spots'
 import { textOf } from '@/lib/edit/text'
 import type { Removed } from '@/lib/export'
 import type { OpenPdf } from '@/lib/render'
@@ -67,6 +68,8 @@ interface FinishDialogProps {
   open: boolean
   editor: Editor
   pages: readonly PageRecord[]
+  /** The spots the person was shown, filled in or not. */
+  suggested: readonly PageSpot[]
   title: string
   /** It took a password to open. */
   locked: boolean
@@ -96,7 +99,7 @@ export function FinishDialog({ open, onClose, onClosed, ...rest }: FinishDialogP
   )
 }
 
-function Finish({ open, editor, pages, title, locked, pdf: { files, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
+function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
   const { items, saved, problem } = useStore(editor.state)
   const [state, setState] = useState<'ready' | 'working' | Finished>('ready')
   const [failure, setFailure] = useState('')
@@ -198,6 +201,7 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws, rem
   }
 
   const empty = emptyPages(items, pages)
+  const unfilled = openSpots(suggested, items)
   return (
     <form noValidate onSubmit={start} className="grid gap-4 short:gap-2">
       <DialogHeader>
@@ -208,9 +212,11 @@ function Finish({ open, editor, pages, title, locked, pdf: { files, redraws, rem
       </DialogHeader>
       {items.length > 0 && (
         <fieldset disabled={state === 'working'} className="grid min-w-0 gap-3 text-pretty">
-          {empty && (
+          {empty && <p>Nothing is on {empty}.</p>}
+          {unfilled.length > 0 && (
             <p>
-              Nothing is on {/[,–]/.test(empty) ? 'pages' : 'page'} {empty}.
+              {unfilled.length === 1 ? '1 suggested place is' : `${unfilled.length} suggested places are`} still empty, on {namePages(unfilled.map(({ page }) => page))}. That's fine if
+              someone else fills {unfilled.length === 1 ? 'it' : 'them'} in.
             </p>
           )}
           {locked && <p>This PDF has a password. The signed copy won't have one. OpenInk won't keep that copy, so look after the download.</p>}

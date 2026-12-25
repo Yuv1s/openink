@@ -390,6 +390,10 @@ async function answerName(page: Page, name?: string) {
 async function drawStrokes(page: Page) {
   await tool(page).click()
   await answerName(page)
+  await draw(page)
+}
+
+async function draw(page: Page) {
   const canvas = pad(page).getByRole('img', { name: 'Signature pad' })
   await canvas.hover() // waits until the dialog has stopped moving
   const box = (await canvas.boundingBox())!
@@ -1794,6 +1798,189 @@ test('text and what the profile fills in are changed in place, but not when lock
   await expect(writing(page)).toHaveCount(0)
 })
 
+// Suggested spots.
+
+const contract = (name: string) => readFileSync(new URL(`../fixtures/contracts/${name}.pdf`, import.meta.url))
+const suggestions = (page: Page) => page.getByRole('status').filter({ hasText: /fill|look/ })
+const spots = (page: Page) => page.locator('[data-spot]')
+
+test('fills in every suggested spot at once, asking once for each thing, as one step to undo', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'NDA', contract('01-mutual-nda'))
+  await chooseTool(page, 'Suggested spots')
+  await expect(suggestions(page)).toContainText('8 places to fill in, on page 2. Choose yours, or fill them all.')
+  await expect(spots(page)).toHaveCount(8)
+  await expect(spots(page).first()).toBeInViewport({ ratio: 1 })
+
+  await page.getByRole('button', { name: 'Fill all' }).click()
+  await answerName(page, 'Zoe Ink')
+  await draw(page)
+  await pad(page).getByRole('button', { name: 'Use signature' }).click()
+  const title = page.getByRole('dialog', { name: "What's your job title?" })
+  await expect(title).toBeVisible()
+  await expect(placed(page, 2)).toHaveCount(0) // not before everything is known
+  await title.getByRole('button', { name: 'Skip' }).click()
+  await expect(suggestions(page)).toContainText('2 places to fill in, on page 2.')
+  await expect(spots(page).first()).toBeFocused()
+
+  const filled = async () => {
+    await expect(placed(page, 2)).toHaveCount(2)
+    await expect(named(page, 'Date, page 2: 7 Sep 2026')).toHaveCount(2)
+    await expect(named(page, 'Name, page 2: Zoe Ink')).toHaveCount(2)
+    for (const one of await placed(page, 2).all()) expect(Math.max(...(await pictureSize(one)))).toBeGreaterThan(100)
+  }
+  await filled()
+  await undo(page).click()
+  await expect(spots(page)).toHaveCount(8)
+  await expect(undo(page)).toBeDisabled()
+  await page.getByRole('button', { name: 'Redo', exact: true }).click()
+  await filled()
+  await saved(page)
+
+  await page.getByRole('button', { name: 'Finish', exact: true }).click()
+  await expect(finishDialog(page)).toContainText("2 suggested places are still empty, on page 2. That's fine if someone else fills them in.")
+  await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+  await page.reload()
+  await region(page).evaluate((element) => (element.scrollTop = element.scrollHeight))
+  await filled()
+})
+
+test('fills in one suggested spot where it is, and cancelling fills in none', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  await open(page, 'Offer', contract('04-offer-letter'))
+  await chooseTool(page, 'Suggested spots')
+  await expect(spots(page)).toHaveCount(4)
+  const date = named(page, 'Fill in: Date, page 2')
+  const spot = await boxOf(date)
+  await date.click()
+  const item = named(page, 'Date, page 2: 7 Sep 2026')
+  const words = await boxOf(item.getByText('7 Sep 2026'))
+  expect(words.x).toBeCloseTo(spot.x, 0)
+  expect(words.y + words.height).toBeCloseTo(spot.y + spot.height, 0)
+  await expect(spots(page)).toHaveCount(3)
+  await expect(page.locator('[data-spot]:focus')).toHaveCount(1)
+
+  const email = page.getByRole('dialog', { name: "What's your email?" })
+  await named(page, 'Fill in: Email, page 2').click()
+  await email.getByRole('button', { name: 'Cancel' }).click()
+  await expect(email).toBeHidden()
+  await expect(spots(page)).toHaveCount(3)
+  await page.getByRole('button', { name: 'Fill all' }).click()
+  await answerName(page, 'Zoe Ink')
+  await expect(pad(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(pad(page)).toBeHidden()
+  await expect(spots(page)).toHaveCount(3)
+
+  // The signature can be left out too, for the rest to be filled in.
+  await page.getByRole('button', { name: 'Fill all' }).click()
+  await pad(page).getByRole('button', { name: 'Skip' }).click()
+  await email.getByRole('button', { name: 'Skip' }).click()
+  await expect(named(page, 'Name, page 2: Zoe Ink')).toBeVisible()
+  await expect(spots(page)).toHaveCount(2)
+  await undo(page).click()
+  await expect(spots(page)).toHaveCount(3)
+
+  // It goes in the spot, and the tool chosen next is still placed by hand.
+  await named(page, 'Fill in: Email, page 2').click()
+  await email.getByLabel('Email').fill('zoe@example.com')
+  await page.keyboard.press('Enter')
+  await expect(named(page, 'Email, page 2: zoe@example.com')).toBeVisible()
+  await chooseTool(page, 'Email')
+  await expect(page.getByText('Click where your email goes')).toBeVisible()
+  await expect(spots(page)).toHaveCount(0) // out of the way
+  await page.keyboard.press('Escape')
+  await expect(spots(page)).toHaveCount(2)
+  await suggestions(page).getByRole('button', { name: 'Done' }).click()
+  await expect(spots(page)).toHaveCount(0)
+  await expect(region(page)).toBeFocused()
+})
+
+test('suggested spots are found and filled in on a page that is turned', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+  const doc = await PDFDocument.create()
+  const turned = doc.addPage([612, 792])
+  turned.setRotation(degrees(90))
+  turned.drawText('Date: ____________________', { x: 300, y: 200, size: 12, rotate: degrees(90) }) // level, as shown
+  await open(page, 'Turned form', Buffer.from(await doc.save()))
+  await chooseTool(page, 'Suggested spots')
+  await expect(suggestions(page)).toContainText('1 place to fill in, on page 1. Choose yours.')
+  const spot = await boxOf(spots(page))
+  const { x } = await boxOf(pageOne(page))
+  expect(spot.x).toBeGreaterThan(x)
+  expect(spot.width).toBeGreaterThan(spot.height * 3)
+  await spots(page).click()
+  const words = await boxOf(named(page, 'Date, page 1: 7 Sep 2026').getByText('7 Sep 2026'))
+  expect(words.x).toBeCloseTo(spot.x, 0)
+  expect(words.y + words.height).toBeCloseTo(spot.y + spot.height, 0)
+  await expect(suggestions(page)).toContainText('Every suggested place is filled in.')
+})
+
+/** Lets a page's text be held back, by setting `held` on the window. */
+const holdText = (page: Page) =>
+  page.addInitScript(() => {
+    const { read } = ReadableStreamDefaultReader.prototype
+    ReadableStreamDefaultReader.prototype.read = function () {
+      return 'held' in window ? new Promise(() => {}) : read.call(this)
+    }
+  })
+
+test('looking for places to fill in can be cancelled, and says what it could not read or find', async ({ page }) => {
+  await holdText(page)
+  await open(page, 'Plain', await pdf(2))
+  const suggest = page.getByRole('button', { name: 'Suggested spots' })
+  await page.evaluate(() => Object.assign(window, { held: true }))
+  await suggest.click()
+  await expect(suggest).toHaveAttribute('aria-pressed', 'true')
+  await expect(suggestions(page)).toContainText('Looking for places to fill in…')
+  await suggestions(page).getByRole('button', { name: 'Cancel' }).click()
+  await expect(suggest).toHaveAttribute('aria-pressed', 'false')
+  await expect(suggestions(page)).toHaveCount(0)
+
+  await suggest.click()
+  await expect(suggestions(page)).toContainText("OpenInk couldn't look through pages 1–2.", { timeout: 15_000 })
+  await expect(suggestions(page)).not.toContainText('found')
+  await page.evaluate(() => Reflect.deleteProperty(window, 'held'))
+  await suggest.click()
+  await suggest.click() // and what couldn't be read is tried again
+  await expect(suggestions(page)).toContainText('No places to fill in were found. You can still put anything anywhere.')
+})
+
+test('spots found stay while it looks again, and a page with too much on it is named', async ({ page }) => {
+  await holdText(page)
+  const doc = await PDFDocument.create()
+  doc.addPage([612, 792]).drawText('Date: ____________________', { x: 72, y: 600, size: 12 })
+  const full = doc.addPage([612, 792])
+  full.drawText('Name:', { x: 72, y: 600, size: 12 })
+  for (let n = 0; n < 5001; n++) full.drawLine({ start: { x: 72, y: n / 10 }, end: { x: 200, y: n / 10 } })
+  doc.addPage([612, 792]).drawText(`${'x'.repeat(1000)} Date: ____________________`, { x: 72, y: 600, size: 1 }) // past where a line is read to
+  await open(page, 'Full', Buffer.from(await doc.save()))
+  await chooseTool(page, 'Checkmark')
+  await expect(page.getByText('Click where the check goes')).toBeVisible()
+  await page.mouse.click(700, 400)
+  await expect(named(page, 'Checkmark, page 1')).toBeFocused()
+  const finish = page.getByRole('button', { name: 'Finish', exact: true })
+  const warnsOfSpots = async (warns: boolean) => {
+    await finish.click()
+    await expect(finishDialog(page)).toBeVisible()
+    await expect(finishDialog(page).getByText('1 suggested place is still empty, on page 1.')).toHaveCount(warns ? 1 : 0)
+    await finishDialog(page).getByRole('button', { name: 'Cancel' }).click()
+    await expect(finishDialog(page)).toBeHidden()
+  }
+  await warnsOfSpots(false) // as the tool wasn't used
+
+  const suggest = page.getByRole('button', { name: 'Suggested spots' })
+  await suggest.click()
+  await expect(suggestions(page)).toContainText("1 place to fill in, on page 1. Choose yours. OpenInk couldn't look through pages 2–3.")
+  await suggestions(page).getByRole('button', { name: 'Done' }).click()
+  await page.evaluate(() => Object.assign(window, { held: true }))
+  await suggest.click()
+  await expect(suggestions(page)).toContainText('Looking for places to fill in…')
+  await warnsOfSpots(true)
+  await suggestions(page).getByRole('button', { name: 'Cancel' }).click()
+  await warnsOfSpots(true)
+})
+
 test('text has a font and a size of its own', async ({ page }) => {
   await open(page, 'Fonts', await pdf(1))
   await chooseTool(page, 'Text')
@@ -2628,6 +2815,19 @@ test.describe('on a phone', () => {
     await expect(item).toHaveCount(0)
     await expect(sheet).toBeHidden()
     await expect(region(page)).toBeFocused()
+  })
+
+  test('suggested spots are under More, and filled in with a tap', async ({ page }) => {
+    await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
+    await open(page, 'Offer', contract('04-offer-letter'))
+    await page.getByRole('button', { name: 'More' }).tap()
+    await page.getByRole('button', { name: 'Suggested spots' }).tap()
+    await expect(suggestions(page)).toContainText('4 places to fill in, on page 2.')
+    const spot = named(page, 'Fill in: Date, page 2')
+    await expect(spot).toBeInViewport({ ratio: 1 })
+    await spot.tap()
+    await expect(named(page, 'Date, page 2: 7 Sep 2026')).toBeVisible()
+    await expect(suggestions(page)).toContainText('3 places to fill in, on page 2.')
   })
 
   test('a check is one tap away, and text is written large enough to read', async ({ page }) => {

@@ -294,12 +294,19 @@ describe('smart guides', () => {
     const measure = (text: string) => text.length * 5
     const run = (str: string, transform = [12, 0, 0, 12, 100, 500]) => ({ str, transform, width: str.length * 6 })
     expect(baselinesOf([run('Sign: ____ __')], flip, measure)).toEqual([
-      { x: 100, y: 300, w: 78 },
-      { x: 136, y: 300, w: 24, blank: true },
+      { x: 100, y: 300, w: 36, text: 'Sign: ', size: 12 },
+      { x: 136, y: 300, w: 24, text: '____', size: 12, blank: true },
+      { x: 160, y: 300, w: 18, text: ' __', size: 12 },
     ])
     expect(baselinesOf([run('____')], flip, measure)).toEqual([
-      { x: 100, y: 300, w: 24 },
-      { x: 100, y: 300, w: 24, blank: true },
+      { x: 100, y: 300, w: 24, text: '____', size: 12, blank: true },
+    ])
+    expect(baselinesOf([run('By ........ and ……… etc...')], flip, measure).map(({ text, blank }) => [text, !!blank])).toEqual([
+      ['By ', false],
+      ['........', true],
+      [' and ', false],
+      ['………', true],
+      [' etc...', false],
     ])
     // Sideways, upside down, or nothing to see.
     expect(baselinesOf([run('up', [0, 12, -12, 0, 9, 9]), run('over', [-12, 0, 0, -12, 9, 9]), run('  ')], flip, measure)).toEqual([])
@@ -358,7 +365,8 @@ describe('initials on every page', () => {
 it('lists the pages with nothing on them, with runs of them as one', () => {
   const pages = Array.from({ length: 8 }, (_, index) => ({ pageId: `p${index + 1}` }))
   const on = (...ids: string[]) => emptyPages(ids.map((pageId) => ({ pageId })), pages)
-  expect(on('p1', 'p3', 'p4', 'p8')).toBe('2, 5–7')
-  expect(on('p2')).toBe('1, 3–8')
+  expect(on('p1', 'p3', 'p4', 'p8')).toBe('pages 2, 5–7')
+  expect(on('p2')).toBe('pages 1, 3–8')
+  expect(on('p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7')).toBe('page 8')
   expect(on(...pages.map(({ pageId }) => pageId))).toBe('')
 })

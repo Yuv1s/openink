@@ -15,6 +15,7 @@ import {
   Plus,
   Redo2,
   Signature,
+  Sparkles,
   Type,
   Undo2,
   UserRound,
@@ -30,6 +31,7 @@ import { Button } from '@/components/ui/button'
 import { openEditor, type Editor } from '@/lib/edit/editor'
 import { dropAt, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
+import { fitIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
@@ -49,6 +51,7 @@ import { explain, finishDocument, hasFiles, openDocument } from '@/opening'
 import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
+import { Spots, SpotsBar, type Suggested } from '@/screens/Spots'
 import { Thumbnails } from '@/screens/Thumbnails'
 import type { Writing } from '@/screens/WriteText'
 
@@ -152,6 +155,12 @@ export function Viewer({ id }: { id: string }) {
   const [profile, setProfile] = useState<Profile>()
   const [placing, setPlacing] = useState<Placing>() // until the person says where
   const [writing, setWriting] = useState<Writing>()
+  const [suggested, setSuggested] = useState<Suggested>()
+  const [looking, setLooking] = useState(false) // for spots; what the last look found stays till this one is done
+  const [suggesting, setSuggesting] = useState(false) // what was suggested is kept, as Finish says what is still empty
+  const search = useRef(0) // counts the looks for spots
+  // Set while a dialog asks for what goes in a spot, with the answer. It goes on once the dialog has gone.
+  const answer = useRef<{ what?: Placing | 'skip'; resolve: (what?: Placing | 'skip') => void }>(undefined)
   const [propertiesOpen, setPropertiesOpen] = useState(false) // in a wide window they are always there
   const [shown, setShown] = useState<Shown>()
   const [error, setError] = useState<string>()
@@ -185,6 +194,9 @@ export function Viewer({ id }: { id: string }) {
         })
         const editor = openEditor(id)
         end = () => {
+          ++search.current // nothing is found, or filled in, in a document that is closed
+          ++choice.current
+          answer.current = undefined
           void editor.close()
           view.destroy()
           void pdf.close()
@@ -275,7 +287,7 @@ export function Viewer({ id }: { id: string }) {
    * What to place: the default signature or initials, today's date, or what the profile has. Asks for what isn't there
    * yet, and to `change` it, and then gives nothing: what is made there is placed as a click on its tool would.
    */
-  const choose = async (type: ItemType, change = false): Promise<Placing | undefined> => {
+  const choose = async (type: ItemType, change = false, skips = false): Promise<Placing | undefined> => {
     setPropertiesOpen(false)
     const turn = ++choice.current
     const ink = INKS[0].color
@@ -293,7 +305,7 @@ export function Viewer({ id }: { id: string }) {
       const text = known[type]
       if (text && !change) return textToPlace({ type, props: { text, ink } })
       setPlacing(undefined)
-      setAsking({ field: type, value: text ?? '' })
+      setAsking({ field: type, value: text ?? '', skips })
       return void setAskOpen(true)
     }
     const saved = await listSignatures(type).catch(() => undefined) // one can still be made and placed
@@ -301,7 +313,7 @@ export function Viewer({ id }: { id: string }) {
     const usual = saved?.find(({ isDefault }) => isDefault)
     if (usual && !change) return signatureToPlace(usual)
     const askName = known.name === undefined && saved?.length === 0
-    setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', askName })
+    setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', askName, skips })
     setPlacing(undefined) // the picker says what is placed now; what was may be deleted in it
     setPickerOpen(true)
   }
@@ -358,6 +370,80 @@ export function Viewer({ id }: { id: string }) {
   const placeInMiddle = (what: Placing) => {
     const { top, left, width, height } = scroller.current!.getBoundingClientRect()
     place(what, left + width / 2, top + height / 2)
+  }
+
+  /** As choose, but waits for what is asked for: undefined where the person cancels, or chooses another tool meanwhile. */
+  const askFor = async (type: ItemType, skips: boolean): Promise<Placing | 'skip' | undefined> => {
+    const chosen = choose(type, false, skips)
+    const turn = choice.current
+    const what = await chosen
+    if (what || turn !== choice.current) return what
+    return new Promise((resolve) => (answer.current = { resolve }))
+  }
+
+  /** Fills in these spots as one step, asking once for each thing that isn't known yet. */
+  const fill = async (spots: PageSpot[]) => {
+    if (!shown) return
+    const { editor, view } = shown
+    const types = SPOT_TYPES.filter((type) => spots.some((spot) => spot.type === type))
+    const known = new Map<ItemType, Placing>()
+    for (const type of types) {
+      const what = await askFor(type, types.length > 1)
+      if (!what) return
+      if (what !== 'skip') known.set(type, what)
+    }
+    const ghosts = () => [...view.overlay.querySelectorAll<HTMLElement>('[data-spot]')]
+    const at = ghosts().findIndex((ghost) => ghost.dataset.spot === spots[0].id)
+    flushSync(() =>
+      editor.placeAll(
+        openSpots(spots, editor.state.getState().items).flatMap((spot) => {
+          const what = known.get(spot.type)
+          if (!what) return []
+          const { content, rect } = fitIn(spot, what.content, what)
+          return [{ place: { ...upright(rect, spot.paper), pageId: spot.pageId }, content, png: what.png }]
+        }),
+      ),
+    )
+    // The one pressed is gone, so on to the next.
+    const left = ghosts()
+    ;(left[Math.min(Math.max(at, 0), left.length - 1)] ?? scroller.current)?.focus({ preventScroll: true })
+  }
+
+  const suggest = async () => {
+    if (!shown) return
+    if (suggesting) return stopSuggesting()
+    ++choice.current
+    setPlacing(undefined)
+    setPropertiesOpen(false)
+    setSuggesting(true)
+    const { view, record, editor } = shown
+    const show = (spots: PageSpot[]) => {
+      const first = openSpots(spots, editor.state.getState().items)[0]
+      if (first) view.scrollToPage(first.page, first.rect.y)
+    }
+    if (suggested && !suggested.unread.length) return show(suggested.spots)
+    const run = ++search.current
+    setLooking(true)
+    const [spots, unread]: [PageSpot[], number[]] = [[], []]
+    for (const [index, { pageId }] of record.pages.entries()) {
+      const page = index + 1
+      try {
+        const found = await view.spotsOn(index)
+        spots.push(...found.spots.map((spot, n) => ({ ...spot, id: `${pageId} ${n}`, pageId, page, paper: found.paper })))
+      } catch {
+        unread.push(page)
+      }
+      if (run !== search.current) return
+    }
+    setSuggested({ spots, unread })
+    setLooking(false)
+    show(spots)
+  }
+  const stopSuggesting = () => {
+    ++search.current
+    setSuggesting(false)
+    setLooking(false)
+    scroller.current?.focus({ preventScroll: true })
   }
 
   /** Whether a point of the window is on an element. */
@@ -451,7 +537,20 @@ export function Viewer({ id }: { id: string }) {
     scroller.current?.focus({ preventScroll: true })
   }
 
-  const onDialogClosed = () => (placing ? scroller : tool).current?.focus({ preventScroll: true })
+  const onDialogClosed = () => {
+    const asked = answer.current
+    answer.current = undefined
+    ;(placing || asked ? scroller : tool).current?.focus({ preventScroll: true })
+    asked?.resolve(asked.what)
+  }
+  const skip = () => {
+    if (answer.current) answer.current.what = 'skip'
+  }
+  /** Takes what a dialog gives: to a spot, if it was asked for there, or else to where the person says. */
+  const take = (what: Placing) => {
+    if (answer.current) answer.current.what = what
+    else setPlacing(what)
+  }
 
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (error) return
@@ -593,6 +692,8 @@ export function Viewer({ id }: { id: string }) {
               tool.current = button
               chooseToPlace(type)
             }}
+            suggesting={suggesting}
+            onSuggest={() => void suggest()}
             dragging={fromTool}
           />
         )}
@@ -608,7 +709,7 @@ export function Viewer({ id }: { id: string }) {
             }
             onPointerLeave={() => !rail.current && hover.setState({ at: undefined })}
             className={cn(
-              'pdf-pages size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
+              'pdf-pages isolate size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
               placing && 'cursor-crosshair',
             )}
           />
@@ -630,6 +731,9 @@ export function Viewer({ id }: { id: string }) {
               scroller={scroller}
             />
           )}
+          {shown && suggesting && suggested && !looking && !placing && !carried && !error && (
+            <Spots editor={shown.editor} shownPages={shownPages} overlay={shown.view.overlay} spots={suggested.spots} onFill={(spots) => void fill(spots)} />
+          )}
           {shown && (carried ?? placing) && (
             <Following
               what={(carried ?? placing)!}
@@ -640,6 +744,9 @@ export function Viewer({ id }: { id: string }) {
             />
           )}
           <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex justify-center">
+            {shown && suggesting && !placing && !error && (
+              <SpotsBar editor={shown.editor} suggested={suggested} looking={looking} onFill={(spots) => void fill(spots)} onDone={stopSuggesting} />
+            )}
             {placing && !error && (
               <div className="pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2">
                 <p className="text-pretty">
@@ -737,9 +844,13 @@ export function Viewer({ id }: { id: string }) {
         picking={picking}
         onName={(name) => keepProfile({ name })}
         onCancel={() => setPickerOpen(false)}
+        onSkip={() => {
+          skip()
+          setPickerOpen(false)
+        }}
         onUse={(signature) => {
           setPickerOpen(false)
-          setPlacing(signatureToPlace(signature))
+          take(signatureToPlace(signature))
         }}
         onClosed={onDialogClosed}
       />
@@ -748,6 +859,7 @@ export function Viewer({ id }: { id: string }) {
           open={finishOpen}
           editor={shown.editor}
           pages={shown.record.pages}
+          suggested={suggested?.spots ?? []}
           title={shown.record.title}
           locked={shown.locked}
           pdf={shown.pdf}
@@ -762,10 +874,14 @@ export function Viewer({ id }: { id: string }) {
         open={askOpen}
         asking={asking}
         onCancel={() => setAskOpen(false)}
+        onSkip={() => {
+          skip()
+          setAskOpen(false)
+        }}
         onAnswer={(type, text) => {
           keepProfile({ [type]: text })
           setAskOpen(false)
-          setPlacing(textToPlace({ type, props: { text, ink: INKS[0].color } }))
+          take(textToPlace({ type, props: { text, ink: INKS[0].color } }))
         }}
         onClosed={onDialogClosed}
       />
@@ -856,6 +972,8 @@ interface ToolsProps {
   editor: Editor
   /** The properties are open, which on a phone take their place: there is no room for both and the page. */
   covered: boolean
+  suggesting: boolean
+  onSuggest: () => void
   /** A click, or a key (`keyboard`), on a tool. */
   onChoose: (type: ItemType, button: HTMLElement, keyboard: boolean) => void
   dragging: {
@@ -867,10 +985,11 @@ interface ToolsProps {
 }
 
 /** What can be put on a page: down the left side, or along the bottom on a phone. */
-function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
+function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   const [more, setMore] = useState(false)
   const look = 'h-14 flex-col gap-1 px-1 text-xs max-sm:w-1/6 max-sm:px-0'
+  const inMore = cn('max-sm:order-2', !more && 'max-sm:hidden')
   const button = ({ type, icon: Icon, more: hides }: (typeof TOOLS)[number]) => (
     <Button
       key={type}
@@ -882,7 +1001,7 @@ function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...draggi
       onClick={(event) => onChoose(type, event.currentTarget, event.detail === 0)}
       onPointerDown={(event) => onPointerDown(event, type)}
       {...dragging}
-      className={cn(look, hides && 'max-sm:order-2', hides && !more && 'max-sm:hidden')}
+      className={cn(look, hides && inMore)}
     >
       <Icon className="size-5" strokeWidth={1.5} aria-hidden />
       {/* The whole name is too wide for a phone. */}
@@ -905,6 +1024,18 @@ function Tools({ editor, covered, onChoose, dragging: { onPointerDown, ...draggi
         More
       </Button>
       {TOOLS.slice(FIRST_MORE).map(button)}
+      <Button
+        variant="ghost"
+        disabled={mode !== 'edit'}
+        title="Suggested spots"
+        aria-label="Suggested spots"
+        aria-pressed={suggesting}
+        onClick={onSuggest}
+        className={cn(look, inMore, 'aria-pressed:bg-primary/10 aria-pressed:text-primary')}
+      >
+        <Sparkles className="size-5" strokeWidth={1.5} aria-hidden />
+        Suggest
+      </Button>
     </div>
   )
 }

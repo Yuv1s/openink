@@ -1,6 +1,8 @@
-import { RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
+import { OPS, RenderingCancelledException, type PDFPageProxy, type RenderTask } from 'pdfjs-dist'
 import { turn, type Paper, type ShownPage } from '../edit/geometry'
 import { baselinesOf, type Baseline, type TextRun } from '../edit/guides'
+import { boxesOf } from '../edit/rules'
+import { mayAsk, spotsOf, type Spot } from '../edit/spots'
 import { PdfError, type OpenPdf } from './document'
 import {
   anchoredScroll,
@@ -20,7 +22,8 @@ const GAP = 8 // CSS pixels between pages
 const DRAWING_AT_ONCE = 2 // the workers do one page at a time, so more would only delay the visible one
 const REQUEST_TIMEOUT_MS = 20_000 // D25
 const MOST_RUNS = 10_000 // of a page's text; more than a real page has
-const TEXT_TIMEOUT_MS = 5_000 // a page's text is only a hint for snapping, so it is given up on, not waited for
+const MOST_LETTERS = 1000 // of one run of it, which is on one line
+const TEXT_TIMEOUT_MS = 5_000 // a page's text is only a hint, so it is given up on, not waited for
 
 export interface PdfViewOptions {
   /** Called once when the document can't be shown any more. The view has then ended itself and closed the document. */
@@ -53,6 +56,17 @@ interface Slot extends Picture {
   stale?: Picture // the page's last picture, stretched to its new size until this one is drawn
 }
 
+// Runs `work`, which races what it waits for against `late`.
+async function inTime<T>(work: (late: Promise<never>) => Promise<T>) {
+  let timer = 0
+  const late = new Promise<never>((_, reject) => (timer = window.setTimeout(() => reject(new Error('slow')), TEXT_TIMEOUT_MS)))
+  try {
+    return await work(late)
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // What #show relies on: pdf.js 6.5 shows a page its renderer worker drew with
 // canvasFactory.getNoAlphaContext(canvas).drawImage(bitmap, 0, 0) (WorkerRenderTask.drawFrame).
 interface CanvasFactory {
@@ -62,6 +76,12 @@ interface CanvasFactory {
 const pageSize = (page: PDFPageProxy): KnownPage => {
   const { width, height } = page.getViewport({ scale: 1 })
   return { width, height, rotation: turn(page.rotate), read: true }
+}
+
+/** Takes a point of the PDF to the page as shown, in points. */
+const shownBy = (page: PDFPageProxy) => {
+  const viewport = page.getViewport({ scale: 1 })
+  return (x: number, y: number) => viewport.convertToViewportPoint(x, y)
 }
 
 /**
@@ -101,7 +121,7 @@ export class PdfView {
   readonly #timeoutMs: number
   readonly #maxFit: number
   readonly #thumbs = new Map<HTMLCanvasElement, RenderTask | undefined>()
-  readonly #text = new Map<number, Baseline[]>() // by 0-based page index
+  readonly #text = new Map<number, readonly Baseline[]>() // by 0-based page index
   #readingText = false
   readonly #queue: (() => void)[] = [] // thumbnails waiting for their turn to be drawn
   #zoom = 1
@@ -162,9 +182,11 @@ export class PdfView {
     void this.#readSizes()
   }
 
-  scrollToPage(pageNumber: number) {
+  /** Shows the top of a page, or brings what is `down` points down it to the middle of the view. */
+  scrollToPage(pageNumber: number, down?: number) {
     const index = Math.min(Math.max(Math.trunc(pageNumber), 1), this.#sizes.length) - 1
-    this.#container.scrollTop = this.layout.boxes[index].top - GAP
+    const { top, height } = this.layout.boxes[index]
+    this.#container.scrollTop = down === undefined ? top - GAP : top + (down / this.#sizes[index].height) * height - this.#container.clientHeight / 2
     this.#update()
   }
 
@@ -198,42 +220,65 @@ export class PdfView {
     if (!lines && !this.#readingText && !this.#closed) {
       this.#text.set(index, (lines = []))
       this.#readingText = true
-      this.#readText(index, lines)
+      this.#readText(index)
+        .then((read) => this.#text.set(index, read))
         .catch(() => {})
         .finally(() => (this.#readingText = false))
     }
     return lines ?? []
   }
 
-  async #readText(index: number, lines: Baseline[]) {
-    let timer = 0
-    const late = new Promise<never>((_, reject) => (timer = window.setTimeout(() => reject(new Error('slow')), TEXT_TIMEOUT_MS)))
-    let reader: ReadableStreamDefaultReader | undefined
-    const runs: TextRun[] = []
-    try {
+  /**
+   * Where a page (0-based), drawn or not, asks for something to be filled in (D66), and its size and turn. Rejects when
+   * the page can't be read in time or in full, as no spots would say that there are none.
+   */
+  async spotsOn(index: number): Promise<{ spots: Spot[]; paper: Paper }> {
+    const lines = await this.#readText(index, true)
+    return inTime(async (late) => {
       const page = await Promise.race([this.#pdf.doc.getPage(index + 1), late])
-      const viewport = page.getViewport({ scale: 1 })
-      // In chunks, so a page with no end of text is left off: counted by what is read, not by what is kept.
-      reader = page.streamTextContent().getReader()
-      for (let seen = 0; seen < MOST_RUNS && !this.#closed; ) {
-        const { value, done } = await Promise.race([reader.read(), late])
-        if (done) break
-        for (const item of value.items.slice(0, MOST_RUNS - seen)) if ('str' in item) runs.push({ ...item, str: item.str.slice(0, 1000) })
-        seen += value.items.length
+      const { width, height, rotation } = pageSize(page)
+      const paper = { width, height, rotation }
+      try {
+        if (!mayAsk(lines)) return { spots: [], paper } // most pages, and what they draw takes longer to read
+        // pdf.js can't be told to stop, so one with no end ends the document, as drawing it would.
+        const drawn = await Promise.race([this.#watched(page.getOperatorList()), late])
+        return { spots: spotsOf(lines, paper, boxesOf(drawn, OPS, shownBy(page))), paper }
+      } finally {
+        // While it is being drawn that would also clear what #checkDrawn looks at. One that is shown is cleaned up as it goes.
+        if (!this.#slots.has(index) && !this.#thumbs.size) page.cleanup()
       }
-      if (this.#closed) return
-      this.#measure(viewport, runs, lines)
-    } finally {
-      clearTimeout(timer)
-      void reader?.cancel().catch(() => {})
-    }
+    })
   }
 
-  #measure(viewport: ReturnType<PDFPageProxy['getViewport']>, runs: TextRun[], lines: Baseline[]) {
-    const ruler = document.createElement('canvas').getContext('2d')!
-    ruler.font = '100px serif' // near enough to share a run's width out among its letters
-    const toShown = (x: number, y: number) => viewport.convertToViewportPoint(x, y)
-    for (const line of baselinesOf(runs, toShown, (text) => ruler.measureText(text).width)) lines.push(line)
+  /** The lines of a page's text. Of more than a real page has it gives the first, or with `whole` rejects. */
+  #readText(index: number, whole = false) {
+    return inTime(async (late) => {
+      let reader: ReadableStreamDefaultReader | undefined
+      const runs: TextRun[] = []
+      try {
+        const page = await Promise.race([this.#pdf.doc.getPage(index + 1), late])
+        // In chunks, so a page with no end of text is left off: counted by what is read, not by what is kept.
+        reader = page.streamTextContent().getReader()
+        let seen = 0
+        while (seen < MOST_RUNS && !this.#closed) {
+          const { value, done } = await Promise.race([reader.read(), late])
+          if (done) break
+          for (const item of value.items.slice(0, MOST_RUNS - seen)) {
+            if (!('str' in item)) continue
+            if (whole && item.str.length > MOST_LETTERS) throw new RangeError('too much text')
+            runs.push({ ...item, str: item.str.slice(0, MOST_LETTERS) })
+          }
+          seen += value.items.length
+        }
+        if (this.#closed) throw new Error('closed')
+        if (whole && seen >= MOST_RUNS) throw new RangeError('too much text')
+        const ruler = document.createElement('canvas').getContext('2d')!
+        ruler.font = '100px serif' // near enough to share a run's width out among its letters
+        return baselinesOf(runs, shownBy(page), (text) => ruler.measureText(text).width)
+      } finally {
+        void reader?.cancel(new Error('read enough')).catch(() => {}) // without an Error pdf.js doesn't stop, and reads on
+      }
+    })
   }
 
   /** How far the pages are zoomed from fitting the width, which is 1. */

@@ -25,6 +25,13 @@ export type Change = Partial<Place> & {
   props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat; font?: FontName }
 }
 
+/** Something to add to a page. `png` is the picture it shows, if it shows one. */
+export interface Adding {
+  place: Place
+  content: Content
+  png?: Blob
+}
+
 export type Editor = ReturnType<typeof startEditor>
 
 // Closed, but with their last changes perhaps not saved, by document id.
@@ -128,6 +135,21 @@ function startEditor(documentId: string) {
     changed({ ...show(applyStep(items, step), selected), undo: [...undo, step].slice(-MOST_STEPS), redo: [] })
   }
 
+  const add = (adds: readonly Adding[], select: boolean) => {
+    const { mode, items, pictures } = getState()
+    if (mode !== 'edit' || !adds.length) return
+    const known = new Map(pictures)
+    for (const { content, png } of adds) {
+      if (!png || !('pictureId' in content.props) || known.has(content.props.pictureId)) continue
+      const id = content.props.pictureId
+      newPictures.push({ id, png, documentId })
+      known.set(id, URL.createObjectURL(png))
+    }
+    if (known.size > pictures.size) setState({ pictures: known })
+    const step = adds.map(({ place, content }, n) => ({ at: items.length + n, after: { ...place, ...content, id: crypto.randomUUID() } }))
+    commit(step, select ? step.map(({ after }) => after.id) : [])
+  }
+
   const travel = (from: 'undo' | 'redo', to: 'undo' | 'redo') => {
     const { mode, items, [from]: steps, [to]: others } = getState()
     const step = steps.at(-1)
@@ -192,17 +214,10 @@ function startEditor(documentId: string) {
     select: (selected: string[]) => setState({ selected }),
 
     /** Adds something to a page, and selects it. `png` is the picture it shows, if it shows one. */
-    place(place: Place, content: Content, png?: Blob) {
-      const { mode, items, pictures } = getState()
-      if (mode !== 'edit') return
-      if (png && 'pictureId' in content.props && !pictures.has(content.props.pictureId)) {
-        const id = content.props.pictureId
-        newPictures.push({ id, png, documentId })
-        setState({ pictures: new Map(pictures).set(id, URL.createObjectURL(png)) })
-      }
-      const after: Item = { ...place, ...content, id: crypto.randomUUID() }
-      commit([{ at: items.length, after }], [after.id])
-    },
+    place: (place: Place, content: Content, png?: Blob) => add([{ place, content, png }], true),
+
+    /** Adds all of these as one step, with none of them selected. */
+    placeAll: (adds: readonly Adding[]) => add(adds, false),
 
     /**
      * Makes item `id` what is written, and selects it: adds it, changes it, or takes it away (undefined). While `held`,

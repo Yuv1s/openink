@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Check, Plus, Trash2 } from 'lucide-react'
 import { BlobImage } from '@/components/BlobImage'
-import { PickerFooter } from '@/components/SignatureDialog'
+import { PickerFooter, type Leave } from '@/components/SignatureDialog'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,11 +25,11 @@ interface SavedSignaturesProps {
   onChanged: (saved: SignatureRecord[]) => void
   onUse: (signature: NewSignature) => void
   onNew: () => void
-  onCancel: () => void
+  leave: Leave
 }
 
 /** The signatures or initials kept on this device: choosing one to place, the default, and deleting. */
-export function SavedSignatures({ kind, saved, onChanged, onUse, onNew, onCancel }: SavedSignaturesProps) {
+export function SavedSignatures({ kind, saved, onChanged, onUse, onNew, leave }: SavedSignaturesProps) {
   const [problem, setProblem] = useState<string>()
   const [changes, setChanges] = useState(0) // still being written: until then one that is being deleted is in the list
   const initials = kind === 'initials'
@@ -116,8 +116,8 @@ export function SavedSignatures({ kind, saved, onChanged, onUse, onNew, onCancel
         </p>
       )}
       <PickerFooter>
-        <Button variant="outline" onClick={onCancel}>
-          Cancel
+        <Button variant="outline" onClick={leave.go}>
+          {leave.says}
         </Button>
         <Button variant="outline" onClick={onNew}>
           <Plus className="size-5" strokeWidth={1.5} aria-hidden />

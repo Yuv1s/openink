@@ -6,11 +6,14 @@ import { onSheets, type OnSheet, type Sheet } from './together'
 
 // Smart guides (D55): what is dragged snaps to the page, its margins, the other items on it and the text's lines.
 
-/** Where a line of a page's text stands, on the page as shown, in points. A `blank` is a row of underscores. */
+/** A piece of a line of a page's text: where it stands on the page as shown, in points. A `blank` is a row of underscores or dots. */
 export interface Baseline {
   x: number
   y: number
   w: number
+  text: string
+  /** Of its letters, in points. */
+  size: number
   blank?: boolean
 }
 
@@ -28,11 +31,12 @@ export interface TextRun {
   width: number
 }
 
-const BLANK = /_{3,}/g
+/** A row of underscores or dots, to write on. */
+export const BLANK = /_{3,}|\.{6,}|…{3,}/g
 const MOST_BLANKS = 500 // of a page; each is measured, then weighed at every move of a drag
 
 /**
- * The lines of a page's text that read level on the page as shown. `toShown` takes a point of the PDF there, and
+ * The lines of a page's text that read level on the page as shown, in pieces: a run is split at its blanks. `toShown` takes a point of the PDF there, and
  * `measure` says how wide some of a run's text is beside the rest of it, as pdf.js doesn't say where each letter is.
  */
 export function baselinesOf(runs: readonly TextRun[], toShown: (x: number, y: number) => number[], measure: (text: string) => number) {
@@ -48,13 +52,14 @@ export function baselinesOf(runs: readonly TextRun[], toShown: (x: number, y: nu
     const found = [...text.matchAll(BLANK)].slice(0, room)
     room -= found.length
     const whole = found.length ? measure(text) : 0
-    const blanks = whole
-      ? found.map((run) => {
-          const before = measure(text.slice(0, run.index))
-          return { x: x + (w * before) / whole, y, w: (w * (measure(text.slice(0, run.index + run[0].length)) - before)) / whole, blank: true }
-        })
-      : []
-    return [{ x, y, w }, ...blanks]
+    if (!whole) return [{ x, y, w, text, size: length }]
+    const at = (index: number) => x + (w * measure(text.slice(0, index))) / whole
+    const cuts = [0, ...found.flatMap((run) => [run.index, run.index + run[0].length]), text.length]
+    return cuts.slice(1).flatMap((to, n) => {
+      const [from, piece] = [cuts[n], text.slice(cuts[n], to)]
+      if (!piece.trim()) return []
+      return [{ x: at(from), y, w: at(to) - at(from), text: piece, size: length, ...(n % 2 === 1 && { blank: true }) }]
+    })
   })
 }
 
@@ -79,7 +84,7 @@ function nearest(candidates: Candidate[], near: number, fits: (by: number) => bo
 }
 
 /** How far to move `rect` of the page so it snaps, within `near` points on each axis, and the lines it snaps to. */
-export function snap(page: Size, rect: Rect, others: readonly Rect[], text: readonly Baseline[], near: number, below = 0) {
+export function snap(page: Size, rect: Rect, others: readonly Rect[], text: readonly Pick<Baseline, 'x' | 'y' | 'w' | 'blank'>[], near: number, below = 0) {
   const { x, y, w, h } = rect
   const xs = [x, x + w / 2, x + w]
   const ys = [y, y + h / 2, y + h]
