@@ -1058,7 +1058,7 @@ test('saved signatures: choosing another, the default, deleting, and no more tha
 
 const properties = (page: Page) => page.getByRole('complementary', { name: 'Properties' })
 const named = (page: Page, label: string) => page.getByRole('button', { name: label, exact: true })
-const chooseTool = (page: Page, name: string) => page.getByRole('group', { name: 'Tools' }).getByRole('button', { name, exact: true }).click()
+const chooseTool = (page: Page, name: string) => page.getByRole('region', { name: 'Tools' }).getByRole('button', { name, exact: true }).click()
 const boxOf = async (target: Locator) => (await target.boundingBox())!
 const nearBox = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
   x: expect.closeTo(x, 0),
@@ -1223,7 +1223,7 @@ test('of two tools chosen at once, the last is the one placed', async ({ page })
   await open(page, 'Quick', await pdf(1))
   await drawSignature(page)
   await page.keyboard.press('Escape')
-  await page.getByRole('group', { name: 'Tools' }).evaluate((tools) => {
+  await page.getByRole('region', { name: 'Tools' }).evaluate((tools) => {
     const press = (name: string) => [...tools.querySelectorAll('button')].find((button) => button.textContent === name)!.click()
     press('Signature') // which has more to read
     press('Date')
@@ -1505,7 +1505,7 @@ test('a tool dragged onto a page places its item where it is let go', async ({ p
   const hint = page.getByText('Click where the date goes')
   await placeDate(page, 500, 300)
   const clicked = await middle(dates(page))
-  const from = await middle(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Date', exact: true }))
+  const from = await middle(page.getByRole('region', { name: 'Tools' }).getByRole('button', { name: 'Date', exact: true }))
 
   const ghost = page.locator('[data-ghost]')
   await page.mouse.move(from[0], from[1])
@@ -1679,7 +1679,7 @@ test('text being written ends when it is undone, and when another is begun', asy
 
   await named(page, 'Text, page 1: First').dblclick()
   await expect(writing(page)).toBeFocused()
-  await press(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Text', exact: true }))
+  await press(page.getByRole('region', { name: 'Tools' }).getByRole('button', { name: 'Text', exact: true }))
   await expect(page.getByText('Click where your text goes')).toBeVisible()
   await press(page.locator('canvas[data-page="1"]'), [600, 500])
   await expect(writing(page)).toHaveValue('')
@@ -1808,7 +1808,7 @@ const spots = (page: Page) => page.locator('[data-spot]')
 test('fills in every suggested spot at once, asking once for each thing, as one step to undo', async ({ page }) => {
   await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
   await open(page, 'NDA', contract('01-mutual-nda'))
-  await chooseTool(page, 'Suggested spots')
+  await chooseTool(page, 'Suggest spots')
   await expect(suggestions(page)).toContainText('8 places to fill in, on page 2. Choose yours, or fill them all.')
   await expect(spots(page)).toHaveCount(8)
   await expect(spots(page).first()).toBeInViewport({ ratio: 1 })
@@ -1849,7 +1849,7 @@ test('fills in every suggested spot at once, asking once for each thing, as one 
 test('fills in one suggested spot where it is, and cancelling fills in none', async ({ page }) => {
   await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
   await open(page, 'Offer', contract('04-offer-letter'))
-  await chooseTool(page, 'Suggested spots')
+  await chooseTool(page, 'Suggest spots')
   await expect(spots(page)).toHaveCount(4)
   const date = named(page, 'Fill in: Date, page 2')
   const spot = await boxOf(date)
@@ -1904,7 +1904,7 @@ test('suggested spots are found and filled in on a page that is turned', async (
   turned.setRotation(degrees(90))
   turned.drawText('Date: ____________________', { x: 300, y: 200, size: 12, rotate: degrees(90) }) // level, as shown
   await open(page, 'Turned form', Buffer.from(await doc.save()))
-  await chooseTool(page, 'Suggested spots')
+  await chooseTool(page, 'Suggest spots')
   await expect(suggestions(page)).toContainText('1 place to fill in, on page 1. Choose yours.')
   const spot = await boxOf(spots(page))
   const { x } = await boxOf(pageOne(page))
@@ -1929,7 +1929,7 @@ const holdText = (page: Page) =>
 test('looking for places to fill in can be cancelled, and says what it could not read or find', async ({ page }) => {
   await holdText(page)
   await open(page, 'Plain', await pdf(2))
-  const suggest = page.getByRole('button', { name: 'Suggested spots' })
+  const suggest = page.getByRole('button', { name: 'Suggest spots', exact: true })
   await page.evaluate(() => Object.assign(window, { held: true }))
   await suggest.click()
   await expect(suggest).toHaveAttribute('aria-pressed', 'true')
@@ -1956,7 +1956,7 @@ test('spots found stay while it looks again, and a page with too much on it is n
   for (let n = 0; n < 5001; n++) full.drawLine({ start: { x: 72, y: n / 10 }, end: { x: 200, y: n / 10 } })
   doc.addPage([612, 792]).drawText(`${'x'.repeat(1000)} Date: ____________________`, { x: 72, y: 600, size: 1 }) // past where a line is read to
   await open(page, 'Full', Buffer.from(await doc.save()))
-  await chooseTool(page, 'Checkmark')
+  await chooseTool(page, 'Check')
   await expect(page.getByText('Click where the check goes')).toBeVisible()
   await page.mouse.click(700, 400)
   await expect(named(page, 'Checkmark, page 1')).toBeFocused()
@@ -1970,7 +1970,7 @@ test('spots found stay while it looks again, and a page with too much on it is n
   }
   await warnsOfSpots(false) // as the tool wasn't used
 
-  const suggest = page.getByRole('button', { name: 'Suggested spots' })
+  const suggest = page.getByRole('button', { name: 'Suggest spots', exact: true })
   await suggest.click()
   await expect(suggestions(page)).toContainText("1 place to fill in, on page 1. Choose yours. OpenInk couldn't look through pages 2–3.")
   await suggestions(page).getByRole('button', { name: 'Done' }).click()
@@ -2026,7 +2026,7 @@ test('text has a font and a size of its own', async ({ page }) => {
 
 test('a checkmark and a cross are placed where they are put, and are in the finished PDF', async ({ page }) => {
   await open(page, 'Boxes', await pdf(1))
-  await chooseTool(page, 'Checkmark')
+  await chooseTool(page, 'Check')
   await expect(page.getByText('Click where the check goes')).toBeVisible()
   await page.mouse.click(500, 300)
   await expect(named(page, 'Checkmark, page 1')).toBeFocused()
@@ -2205,7 +2205,7 @@ test('drawing on the page goes on until Done, each line one step to undo, and is
   await open(page, 'Notes', await pdf(1))
   const { x, y } = await boxOf(pageOne(page))
   const line = (...points: number[][]) => dragAlong(page, ...points.map(([left, top]) => [x + (left * 4) / 3, y + (top * 4) / 3]))
-  await chooseTool(page, 'Drawing')
+  await chooseTool(page, 'Draw')
   await expect(page.getByText('Draw on the page.')).toBeVisible()
   await line([200, 300], [300, 300])
   await line([200, 330], [300, 330])
@@ -2227,7 +2227,7 @@ test('drawing on the page goes on until Done, each line one step to undo, and is
   // Chosen again it is an item like any other, and the next drawing is another one.
   await item.click()
   await properties(page).getByTitle('Blue').click()
-  await chooseTool(page, 'Drawing')
+  await chooseTool(page, 'Draw')
   await line([200, 390], [300, 390])
   await page.keyboard.press('Escape')
   await expect(item).toHaveCount(2)
@@ -2246,7 +2246,7 @@ test('drawing on the page goes on until Done, each line one step to undo, and is
 
 test('a palm on the screen neither ends a line nor joins it, and each page has one drawing', async ({ page }) => {
   await open(page, 'Notes', await pdf(2))
-  await chooseTool(page, 'Drawing')
+  await chooseTool(page, 'Draw')
   const { x, y } = await boxOf(region(page))
   const line = async (top: number, meanwhile = async () => {}) => {
     await page.mouse.move(x + 300, y + top)
@@ -4025,7 +4025,7 @@ test('a place that the form has a field for is not suggested as well', async ({ 
   for (const y of [500, 400]) sheet.drawText('Date: ______________________', { x: 72, y, size: 12, font })
   doc.getForm().createTextField('Date').addToPage(sheet, { x: 104, y: 497, width: 145, height: 16 })
   await open(page, 'Dates', Buffer.from(await doc.save()))
-  await chooseTool(page, 'Suggested spots')
+  await chooseTool(page, 'Suggest spots')
   await expect(suggestions(page)).toContainText('1 place to fill in, on page 1.')
   await expect(spots(page)).toHaveCount(1)
 })
@@ -4118,7 +4118,7 @@ test.describe('on a phone', () => {
 
   test('properties are a sheet that leaves the item in view, and closing it goes back to the item', async ({ page }) => {
     await open(page, 'Sheet', await pdf(1))
-    const tools = page.getByRole('group', { name: 'Tools' })
+    const tools = page.getByRole('region', { name: 'Tools' })
     await tools.getByRole('button', { name: 'More' }).tap()
     await tools.getByRole('button', { name: 'Name' }).tap()
     await page.getByLabel('Full name').fill('Zoe Ink')
@@ -4153,7 +4153,7 @@ test.describe('on a phone', () => {
     await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
     await open(page, 'Offer', contract('04-offer-letter'))
     await page.getByRole('button', { name: 'More' }).tap()
-    await page.getByRole('button', { name: 'Suggested spots' }).tap()
+    await page.getByRole('button', { name: 'Suggest spots', exact: true }).tap()
     await expect(suggestions(page)).toContainText('4 places to fill in, on page 2.')
     const spot = named(page, 'Fill in: Date, page 2')
     await expect(spot).toBeInViewport({ ratio: 1 })
@@ -4164,15 +4164,15 @@ test.describe('on a phone', () => {
 
   test('a finger places a cover with a tap, and draws on the page', async ({ page }) => {
     await open(page, 'Finger', await pdf(1))
-    const tools = page.getByRole('group', { name: 'Tools' })
+    const tools = page.getByRole('region', { name: 'Tools' })
     await tools.getByRole('button', { name: 'More' }).tap()
     await tools.getByRole('button', { name: 'Whiteout' }).tap()
     await expect(page.getByText('Tap where the whiteout goes.')).toBeVisible()
-    await expect(tools.getByRole('button', { name: 'Drawing' })).toBeHidden() // More has closed, as the page needs the room
+    await expect(tools.getByRole('button', { name: 'Draw' })).toBeHidden() // More has closed, as the page needs the room
     await page.touchscreen.tap(180, 200)
     await expect(named(page, 'Whiteout, page 1')).toBeFocused()
     await tools.getByRole('button', { name: 'More' }).tap()
-    await tools.getByRole('button', { name: 'Drawing' }).tap()
+    await tools.getByRole('button', { name: 'Draw' }).tap()
     await expect(page.getByText('Draw on the page.')).toBeVisible()
     const cdp = await page.context().newCDPSession(page)
     for (const [type, ...points] of [['touchStart', 100, 300], ['touchMove', 150, 320], ['touchMove', 220, 300], ['touchEnd']] as const) {
@@ -4187,7 +4187,7 @@ test.describe('on a phone', () => {
 
   test('a check is one tap away, and text is written large enough to read', async ({ page }) => {
     await open(page, 'Phone text', await pdf(1))
-    const tools = page.getByRole('group', { name: 'Tools' })
+    const tools = page.getByRole('region', { name: 'Tools' })
     const row = await tools.getByRole('button').evaluateAll((all) => all.filter((one) => one.getBoundingClientRect().width).map((one) => [one.getBoundingClientRect().left, one.textContent] as const).sort((a, b) => a[0] - b[0]).map(([, says]) => says))
     expect(row).toEqual(['Signature', 'Initials', 'Date', 'Text', 'Check', 'More'])
     await tools.getByRole('button', { name: 'Text' }).tap()
@@ -4207,7 +4207,7 @@ test.describe('on a phone', () => {
   test('properties stay open while their item is scrolled far away, and closing them brings back the tools', async ({ page }) => {
     await page.clock.setFixedTime(new Date(2026, 8, 7, 12))
     await open(page, 'Far', await pdf(12))
-    const tools = page.getByRole('group', { name: 'Tools' })
+    const tools = page.getByRole('region', { name: 'Tools' })
     await tools.getByRole('button', { name: 'Date' }).tap()
     await expect(page.getByText('Tap where the date goes.')).toBeVisible()
     await page.touchscreen.tap(180, 300)
@@ -4234,7 +4234,7 @@ test.describe('on a phone', () => {
     const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', ...touchPoints: { x: number; y: number }[]) =>
       cdp.send('Input.dispatchTouchEvent', { type, touchPoints })
     await open(page, 'Hold', await pdf(1))
-    const from = await middle(page.getByRole('group', { name: 'Tools' }).getByRole('button', { name: 'Date' }))
+    const from = await middle(page.getByRole('region', { name: 'Tools' }).getByRole('button', { name: 'Date' }))
     await touch('touchStart', { x: from[0], y: from[1] })
     for (let step = 1; step <= 8; step++) {
       await touch('touchMove', { x: from[0] + ((180 - from[0]) * step) / 8, y: from[1] + ((300 - from[1]) * step) / 8 })

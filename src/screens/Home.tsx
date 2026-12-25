@@ -175,7 +175,7 @@ export function Home() {
       </main>
 
       <footer className="pb-6 text-center text-sm text-muted-foreground">
-        <a href="#/settings/about" className="rounded-xs underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
+        <a href="#/settings/about" className="rounded-xs underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
           Your files never leave this device.
         </a>
       </footer>

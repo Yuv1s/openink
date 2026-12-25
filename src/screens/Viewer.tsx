@@ -1315,7 +1315,6 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
       variant="ghost"
       disabled={mode !== 'edit'}
       title={`${NAMES[type]} (${LETTER[type]})`}
-      aria-label={NAMES[type]}
       aria-keyshortcuts={LETTER[type]}
       onClick={(event) => {
         // The page needs the room now, and focus something to go back to.
@@ -1334,7 +1333,7 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
   return (
     // The second row opens above the first, so More stays under the finger. It is before what it opens, to a screen reader too.
     <div
-      role="group"
+      role="region"
       aria-label="Tools"
       className={cn(
         'flex shrink-0 border-t p-1 max-sm:touch-none max-sm:flex-wrap-reverse sm:w-22 sm:touch-pan-y sm:flex-col sm:overflow-y-auto sm:border-t-0 sm:border-r sm:p-2 sm:[scrollbar-width:thin]',
@@ -1351,7 +1350,6 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
         variant="ghost"
         disabled={mode !== 'edit'}
         title="Suggested spots"
-        aria-label="Suggested spots"
         aria-pressed={suggesting}
         onClick={() => {
           setMore(false)
@@ -1360,7 +1358,9 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
         className={cn(look, inMore, 'aria-pressed:bg-primary/10 aria-pressed:text-primary')}
       >
         <Sparkles className="size-5" strokeWidth={1.5} aria-hidden />
-        Suggest
+        <span>
+          Suggest<span className="sr-only"> spots</span>
+        </span>
       </Button>
     </div>
   )

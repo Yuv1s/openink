@@ -24,7 +24,7 @@ export default defineConfig({
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
     {
       name: 'app',
-      testMatch: ['app.e2e.ts', 'offline.e2e.ts'],
+      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts'],
       use: {
         ...devices['Desktop Chrome'],
         baseURL: 'http://localhost:5198',

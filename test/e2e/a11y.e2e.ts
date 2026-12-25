@@ -1,0 +1,282 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { PDFDocument } from '@cantoo/pdf-lib'
+import { expect, test, type ElementHandle, type Page } from '@playwright/test'
+
+// Every screen, and every dialog but those made just like another, looked at by axe, as WCAG 2.1 AA asks for (§3), with
+// targets of 44px on a phone. What only a person can judge isn't in here.
+
+const axe = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8')
+const letter = readFileSync(fileURLToPath(new URL('../fixtures/contracts/04-offer-letter.pdf', import.meta.url)))
+const locked = readFileSync(fileURLToPath(new URL('../fixtures/encrypted/aes-128.pdf', import.meta.url)))
+
+async function check(page: Page, what: string) {
+  // Colours are judged as they end up, and what moves in or out is see-through on its way.
+  await page.evaluate(() => Promise.all(document.getAnimations().map((one) => one.finished.catch(() => {}))))
+  await page.evaluate(axe)
+  const found = await page.evaluate(async () => {
+    const { violations } = await (window as unknown as { axe: typeof import('axe-core') }).axe.run()
+    return violations.flatMap(({ id, nodes }) =>
+      nodes
+        // The line under a signature is a picture of what will be on the page, with an ID still to come. Its label says who signed.
+        .filter(({ target }) => id !== 'label-content-name-mismatch' || !document.querySelector(`${target.join(' ')}[aria-label*="signed by"]`)?.querySelector('[data-id-line]'))
+        .map(({ target, failureSummary }) => `${id}: ${target.join(' ')}: ${failureSummary}`),
+    )
+  })
+  expect.soft(found, what).toEqual([])
+  expect.soft(await page.evaluate(tooSmall), `${what}: targets of less than 44px`).toEqual([])
+}
+
+/** On a touch screen, what can be tapped but takes no finger 21px from its middle, however it is drawn. */
+function tooSmall() {
+  if (!matchMedia('(pointer: coarse)').matches) return []
+  const all = [...document.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [role=option]')]
+  return all.flatMap((one) => {
+    if (one.closest('[aria-label="Form"], [aria-hidden=true]')) return [] // a form's fields are as large as its author made them
+    if (one.matches('p a, p button')) return [] // in a sentence, which WCAG leaves out
+    const target = one.closest('label') ?? one
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    const { left, top, width, height } = target.getBoundingClientRect()
+    const [x, y] = [left + width / 2, top + height / 2]
+    const takes = (dx: number, dy: number) => {
+      const [atX, atY] = [x + dx, y + dy]
+      if (atX < 0 || atY < 0 || atX >= innerWidth || atY >= innerHeight) return true // the screen's own edge
+      return target.contains(document.elementFromPoint(atX, atY))
+    }
+    if (!takes(0, 0) || !width) return [] // under a dialog, or not shown
+    const wide = width >= 43.5 || (takes(-21, 0) && takes(21, 0))
+    const tall = height >= 43.5 || (takes(0, -21) && takes(0, 21))
+    return wide && tall ? [] : [`${one.ariaLabel ?? target.textContent} (${Math.round(width)} by ${Math.round(height)})`]
+  })
+}
+
+async function form() {
+  const doc = await PDFDocument.create()
+  const page = doc.addPage([612, 792])
+  const at = (y: number) => ({ x: 72, y, width: 200, height: 20 })
+  const fields = doc.getForm()
+  fields.createTextField('Full name').addToPage(page, at(700))
+  fields.createCheckBox('I have a pet').addToPage(page, { ...at(660), width: 14, height: 14 })
+  const state = fields.createDropdown('State')
+  state.setOptions(['Ohio', 'Texas'])
+  state.addToPage(page, at(620))
+  const pay = fields.createRadioGroup('Paid')
+  pay.addOptionToPage('Monthly', page, { ...at(580), width: 14, height: 14 })
+  pay.addOptionToPage('Yearly', page, { ...at(550), width: 14, height: 14 })
+  return Buffer.from(await doc.save())
+}
+
+test('a document is opened, signed and downloaded with only the keyboard', async ({ page }) => {
+  const focused = page.locator(':focus')
+  /** How wide the rings of 2px or more are, together, that can be seen on it, in it, and on the label it stands for, as the drop zone does for its file input. */
+  const rings = (element: Element) =>
+    [element, ...element.querySelectorAll('*'), element.closest('label') ?? element].reduce((sum, one) => {
+      const { boxShadow, outlineStyle } = getComputedStyle(one)
+      const wide = [...boxShadow.matchAll(/(\w+\([^)]*\)) 0px 0px 0px (\d+)px/g)].filter(([, color, width]) => Number(width) >= 2 && !/^rgba\(.*, 0\)$|\/ 0\)$/.test(color))
+      return wide.reduce((sum, [, , width]) => sum + Number(width), sum) + (outlineStyle === 'none' ? 0 : 2)
+    }, 0)
+  const settled = () => page.evaluate(() => Promise.all(document.getAnimations().map((one) => one.finished.catch(() => {}))))
+  let last: { element: ElementHandle<Element>; rings: number; html: string } | undefined
+  /** Tabs to what has this name, where every stop on the way has a name and shows that it is focused. */
+  const tabTo = async (name: string | RegExp, back = false) => {
+    const wanted = page.getByRole('button', { name, exact: true }).or(page.getByRole('textbox', { name, exact: true })).or(page.getByRole('tab', { name, exact: true }))
+    for (let n = 0; n < 60; n++) {
+      await page.keyboard.press(back ? 'Shift+Tab' : 'Tab')
+      if ((await focused.count()) === 0) continue // the browser's own bar, between the end and the start
+      await expect(focused).toHaveAccessibleName(/\S/)
+      await settled()
+      if (last && (await last.element.evaluate(({ isConnected }) => isConnected))) expect(await last.element.evaluate(rings), last.html).toBeLessThan(last.rings)
+      last = { element: (await focused.elementHandle())!, rings: await focused.evaluate(rings), html: await focused.evaluate(({ outerHTML }) => outerHTML.slice(0, 200)) }
+      if (await wanted.and(focused).count()) return
+    }
+    throw new Error(`Tab doesn't reach ${name}`)
+  }
+  await page.goto('/')
+  await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
+  const chooser = page.waitForEvent('filechooser')
+  await tabTo(/Choose a file/)
+  await page.keyboard.press('Enter')
+  await (await chooser).setFiles({ name: 'Offer letter.pdf', mimeType: 'application/pdf', buffer: letter })
+  await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Signature', exact: true })).toBeEnabled()
+
+  for (const name of ['Signature', 'Initials', 'Date', 'Text', 'Check', 'Name', 'Email', 'Company', 'Title', 'Cross', 'Whiteout', 'Highlight', 'Image', 'Draw', 'Suggest spots']) await tabTo(name)
+  await page.setViewportSize({ width: 375, height: 667 })
+  await tabTo('More')
+  await page.keyboard.press('Enter')
+  for (const name of ['Name', 'Email', 'Company', 'Title', 'Cross', 'Whiteout', 'Highlight', 'Image', 'Draw', 'Suggest spots']) await tabTo(name)
+  await page.setViewportSize({ width: 1280, height: 720 })
+  await tabTo('Signature')
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: "What's your name?" }).getByLabel('Full name')).toBeFocused()
+  await page.keyboard.type('Zoe Ink')
+  await page.keyboard.press('Enter')
+  const pad = page.getByRole('dialog', { name: 'Add your signature' })
+  await expect(pad).toBeVisible()
+  if (!(await pad.getByRole('tab', { name: 'Type' }).and(focused).count())) {
+    if (!(await pad.getByRole('tab').and(focused).count())) await tabTo(/^(Draw|Type|Upload)$/)
+    for (let n = 0; n < 3 && !(await pad.getByRole('tab', { name: 'Type', selected: true }).count()); n++) await page.keyboard.press('ArrowRight')
+  }
+  await tabTo('Use signature')
+  await page.keyboard.press('Enter')
+  await expect(pad).toBeHidden()
+  const signature = page.getByRole('button', { name: 'Signature, page 1, signed by Zoe Ink', exact: true })
+  await expect(page.getByRole('status').getByText('press Enter to put it in the middle')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect(signature).toBeFocused()
+  const before = (await signature.boundingBox())!
+  await page.keyboard.press('Shift+ArrowDown')
+  await expect.poll(async () => (await signature.boundingBox())!.y).toBeGreaterThan(before.y)
+  await page.keyboard.press('d')
+  await expect(page.getByRole('button', { name: /^Date, page 1: / })).toBeFocused()
+
+  await tabTo('Finish', true)
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog', { name: 'Finish and download' })).toBeVisible()
+  const download = page.waitForEvent('download')
+  const submit = page.getByRole('button', { name: 'Finish and download', exact: true })
+  await expect(submit).toHaveAttribute('aria-disabled', 'false') // the certificate's details are asked for once
+  await tabTo('Email')
+  await page.keyboard.type('zoe@example.com')
+  await tabTo('Finish and download')
+  await page.keyboard.press('Enter')
+  expect((await download).suggestedFilename()).toBe('Offer letter - signed.pdf')
+  await expect(page.getByRole('button', { name: 'Done', exact: true })).toBeFocused()
+})
+
+for (const [device, use] of Object.entries({
+  'a laptop': {},
+  'a phone': { viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 },
+})) {
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test.describe(`on ${device}, ${colorScheme}`, () => {
+      test.use({ ...use, colorScheme })
+      const phone = 'isMobile' in use
+      const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: true })
+      const open = async (page: Page, name: string, buffer: Buffer) => {
+        await page.goto('/')
+        await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: `${name}.pdf`, mimeType: 'application/pdf', buffer })
+        await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+        await expect(button(page, 'Signature')).toBeEnabled()
+      }
+
+      test('the screens around a document', async ({ page }) => {
+        await page.goto('/')
+        await expect(page.getByText('Choose a file', { exact: true })).toBeVisible()
+        await check(page, 'Home')
+        await page.evaluate(() => localStorage.removeItem('openink-welcomed'))
+        await page.reload()
+        await expect(page.getByRole('dialog', { name: 'Sign a PDF in three steps' })).toBeVisible()
+        await check(page, 'the first run')
+        await button(page, 'Get started').click()
+        await page.goto('/#/settings')
+        await expect(page.getByRole('region', { name: 'Profile' })).toBeVisible()
+        await check(page, 'Settings')
+        await button(page, 'Import a certificate').click()
+        await check(page, 'importing a certificate')
+        await page.keyboard.press('Escape')
+        await button(page, /^Back up/).first().click()
+        await check(page, 'backing up')
+        await page.keyboard.press('Escape')
+        await button(page, 'Delete everything').click()
+        await check(page, 'deleting everything')
+        await page.keyboard.press('Escape')
+        await button(page, 'Restore a backup').click()
+        await check(page, 'restoring a backup')
+        await page.keyboard.press('Escape')
+        await page.goto('/#/verify')
+        await expect(page.getByRole('heading', { name: 'Verify' })).toBeVisible()
+        await check(page, 'Verify')
+        await page.locator('input[type=file]').setInputFiles({ name: 'letter.pdf', mimeType: 'application/pdf', buffer: letter })
+        await expect(page.getByText(/no digital signature/i).first()).toBeVisible()
+        await check(page, 'Verify, with an answer')
+        await page.goto('/')
+        await page.locator('input[type=file]').setInputFiles({ name: 'Locked.pdf', mimeType: 'application/pdf', buffer: locked })
+        await expect(page.getByRole('dialog', { name: 'This PDF needs a password' })).toBeVisible()
+        await check(page, 'asking for a password')
+      })
+
+      test('a document being signed', async ({ page }) => {
+        await open(page, 'Offer letter', letter)
+        await check(page, 'the document')
+        await button(page, 'Signature').click()
+        await page.getByRole('dialog', { name: "What's your name?" }).getByLabel('Full name').fill('Zoe Ink')
+        await check(page, 'asking for a name')
+        await button(page, 'Continue').click()
+        const pad = page.getByRole('dialog', { name: 'Add your signature' })
+        for (const tab of ['Draw', 'Upload', 'Type']) {
+          await pad.getByRole('tab', { name: tab }).click()
+          await check(page, `the signature pad, ${tab}`)
+        }
+        await button(page, 'Use signature').click()
+        await expect(pad).toBeHidden()
+        const { x, y, width, height } = (await page.locator('canvas[data-page="1"]').boundingBox())!
+        await page.mouse.click(x + width / 2, y + Math.min(height / 2, 300))
+        await expect(page.getByRole('button', { name: /^Signature, page 1/ })).toBeVisible()
+        await check(page, 'a chosen signature')
+        await button(page, 'Signature').click()
+        await button(page, 'Change').click()
+        await expect(page.getByRole('dialog', { name: 'Your signatures' })).toBeVisible()
+        await check(page, 'the saved signatures')
+        await page.keyboard.press('Escape')
+        await page.keyboard.press('Escape')
+        await page.getByRole('button', { name: /^Signature, page 1/ }).click()
+        if (phone) await button(page, 'Properties').click()
+        await expect(page.getByRole('complementary', { name: 'Properties' })).toBeVisible()
+        await check(page, 'the properties')
+        await page.keyboard.press('Escape')
+        await page.keyboard.press('Escape')
+        await page.keyboard.press('Control+k')
+        await expect(page.getByRole('dialog', { name: 'Commands' })).toBeVisible()
+        await check(page, 'the commands')
+        await page.keyboard.press('Escape')
+        await button(page, 'Finish').click()
+        await expect(page.getByRole('dialog', { name: 'Finish and download' })).toBeVisible()
+        await check(page, 'Finish')
+        await page.getByLabel('Email').fill('zoe@example.com')
+        const downloading = page.waitForEvent('download')
+        await page.locator('button[type=submit][aria-disabled=false]').click()
+        const signed = readFileSync(await (await downloading).path())
+        await expect(page.getByRole('dialog', { name: 'Your signed PDF is ready' })).toBeVisible()
+        await check(page, 'the signed PDF')
+        await button(page, 'Done').click()
+        if ((await button(page, 'Pages').getAttribute('aria-expanded')) === 'false') await button(page, 'Pages').click()
+        const add = page.locator('input[type=file][accept*=pdf]').first()
+        await add.setInputFiles({ name: 'Not.pdf', mimeType: 'application/pdf', buffer: Buffer.from('nothing like one') })
+        await expect(page.getByRole('dialog', { name: "That PDF wasn't added" })).toBeVisible()
+        await check(page, 'a PDF that was not added')
+        await button(page, 'Close').click()
+        await add.setInputFiles({ name: 'More.pdf', mimeType: 'application/pdf', buffer: letter })
+        await expect(page.getByRole('dialog', { name: 'Add More.pdf' })).toBeVisible()
+        await check(page, 'adding a PDF')
+        await button(page, 'Cancel').click()
+        await page.getByRole('link', { name: 'Home' }).click()
+        await expect(page.getByRole('link', { name: 'Offer letter' })).toBeVisible()
+        await check(page, 'Home, with a document')
+        await button(page, 'Delete Offer letter').click()
+        await expect(page.getByRole('alertdialog')).toBeVisible()
+        await check(page, 'deleting a document')
+        await page.keyboard.press('Escape')
+        await page.goto('/#/settings')
+        await expect(button(page, 'New signature')).toBeVisible()
+        await check(page, 'Settings, with a signature and a certificate')
+        await page.getByRole('region', { name: 'My signatures' }).getByRole('button', { name: /^Delete / }).click()
+        await check(page, 'deleting a signature')
+        await page.keyboard.press('Escape')
+        await page.goto('/#/verify')
+        await page.locator('input[type=file]').setInputFiles({ name: 'signed.pdf', mimeType: 'application/pdf', buffer: signed })
+        await expect(page.getByText('Signed by', { exact: true })).toBeVisible()
+        await check(page, 'Verify, with a signature')
+      })
+
+      test('a form', async ({ page }) => {
+        await open(page, 'Form', await form())
+        await expect(page.getByLabel('Full name')).toBeVisible()
+        await check(page, 'the form')
+        await page.getByLabel('Full name').fill('Zoe Ink')
+        await check(page, 'the form, being filled in')
+      })
+    })
+  }
+}

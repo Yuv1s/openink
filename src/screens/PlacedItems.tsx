@@ -386,7 +386,7 @@ export function PlacedItems(props: PlacedItemsProps) {
           const parts = layOut(item, toShown(item, page), page, signer)
           const picture = 'pictureId' in item.props ? pictures.get(item.props.pictureId) : undefined
           return (
-            <div key={item.id} role="img" aria-label={labelOf(item, page)} className="absolute select-none" style={parts.frame}>
+            <div key={item.id} role="img" aria-label={labelOf(item, page, signer)} className="absolute select-none" style={parts.frame}>
               <Face content={item} parts={parts} picture={picture} />
             </div>
           )
@@ -409,7 +409,7 @@ export function PlacedItems(props: PlacedItemsProps) {
                 <PlacedItem
                   key={item.id}
                   {...{ item, page, signer, keys, scroller, live }}
-                  label={labelOf(item, page)}
+                  label={labelOf(item, page, signer)}
                   picture={'pictureId' in item.props ? pictures.get(item.props.pictureId) : undefined}
                   chosen={selected.includes(item.id)}
                   written={writing?.id === item.id}
@@ -478,9 +478,10 @@ export function PlacedItems(props: PlacedItemsProps) {
   )
 }
 
-function labelOf(item: Item, page: ShownPage) {
+function labelOf(item: Item, page: ShownPage, signer: string) {
   const text = textOf(item)
-  return `${NAMES[item.type]}, page ${page.index + 1}${text === undefined ? '' : `: ${text}`}${item.locked ? ', locked' : ''}`
+  const says = text !== undefined ? `: ${text}` : item.type === 'signature' && signer ? `, signed by ${signer}` : ''
+  return `${NAMES[item.type]}, page ${page.index + 1}${says}${item.locked ? ', locked' : ''}`
 }
 
 interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> {
