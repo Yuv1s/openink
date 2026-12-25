@@ -1,4 +1,4 @@
-import { isMark, MARK, type Content } from '../edit/items'
+import { inkOf, isCover, lineArt, type Content } from '../edit/items'
 import { fontOf, FONTS, ID_LINE, LINE_HEIGHT, sizeIn, textOf } from '../edit/text'
 
 // Placed things are written as pictures, drawn as the editor draws them (ItemFace), so the finished page is what was
@@ -29,27 +29,36 @@ function write(context: OffscreenCanvasRenderingContext2D, text: string, size: n
   text.split('\n').forEach((line, n) => context.fillText(line, 0, n * height + baseline))
 }
 
-/** What an item shows at this size in points. Ink is its picture's transparency in the item's own colour. */
+/** What an item shows at this size in points. Ink is its picture's transparency in the item's own colour, if it has one. */
 export async function paintItem(content: Content, w: number, h: number, picture?: Blob): Promise<Blob> {
-  const { ink } = content.props
+  const ink = inkOf(content)
   const text = textOf(content)
-  if (text !== undefined) {
+  if (text !== undefined && ink) {
     const size = sizeIn(h, text)
     return draw(w, h, (context) => write(context, text, size, size * LINE_HEIGHT, ink, fontOf(content)))
   }
-  if (isMark(content)) {
+  const line = lineArt(content)
+  if (line) {
     return draw(w, h, (context) => {
-      context.scale(w / MARK.side, h / MARK.side)
-      Object.assign(context, { strokeStyle: ink, lineWidth: MARK.width, lineCap: 'round', lineJoin: 'round' })
-      context.stroke(new Path2D(MARK[content.type]))
+      context.scale(w / line.w, h / line.h)
+      Object.assign(context, { strokeStyle: ink, lineWidth: line.width, lineCap: 'round', lineJoin: 'round' })
+      context.stroke(new Path2D(line.path))
     })
   }
-  if (!picture) throw new Error('A signature has no picture')
+  if (isCover(content)) {
+    // The same all over, so a small one is stretched.
+    return draw(1, 1, (context) => {
+      context.fillStyle = content.props.ink
+      context.fillRect(0, 0, 1, 1)
+    })
+  }
+  if (!picture) throw new Error('Something placed has no picture')
   const image = await createImageBitmap(picture)
   try {
     return await draw(w, h, (context) => {
       context.imageSmoothingQuality = 'high'
       context.drawImage(image, 0, 0, w, h)
+      if (!ink) return
       context.globalCompositeOperation = 'source-in'
       context.fillStyle = ink
       context.fillRect(0, 0, w, h)

@@ -1,7 +1,7 @@
 import type { Size } from '../render/layout'
 import { fromShown, keepOn, type Paper, type Rect } from './geometry'
 import { BLANK, type Baseline } from './guides'
-import type { Content, Item, ItemType } from './items'
+import { isCover, type Content, type Item, type ItemType } from './items'
 import { roomBelow } from './text'
 
 // Suggested spots (D66): where a page asks for something to be filled in, by its labels, and the underscores, drawn
@@ -264,7 +264,7 @@ const hasMiddle = (a: Rect, { x, y, w, h }: Rect) => a.x < x + w / 2 && x + w / 
 export const openSpots = (spots: readonly PageSpot[], items: readonly Item[]) =>
   spots.filter(({ pageId, rect, paper }) => {
     const on = fromShown(rect, paper)
-    return !items.some((item) => item.pageId === pageId && (hasMiddle(on, item) || hasMiddle(item, on)))
+    return !items.some((item) => item.pageId === pageId && !isCover(item) && (hasMiddle(on, item) || hasMiddle(item, on)))
   })
 
 const LEAST_SIGNATURE = 20 // points: a lower one is hard to read, so it does without its ID line first

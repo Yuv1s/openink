@@ -9,6 +9,9 @@ export type ProfileField = 'name' | 'email' | 'company' | 'title'
 
 export type MarkType = 'check' | 'cross'
 
+/** A plain rectangle: white over what is there, or a colour that what is there shows through. */
+export type CoverType = 'whiteout' | 'highlight'
+
 /** What an item is and what it shows. `ink` is its colour. */
 export type Content =
   | { type: SignatureKind; props: { pictureId: string; ink: string; /** signatures only */ idLine?: boolean } }
@@ -16,6 +19,17 @@ export type Content =
   | { type: ProfileField; props: { text: string; ink: string } }
   | { type: 'text'; props: { /** Its lines are only broken where a person broke them. */ text: string; ink: string; font?: FontName } }
   | { type: MarkType; props: { ink: string } }
+  | { type: CoverType; props: { ink: string } }
+  | { type: 'image'; props: { /** in its own colours */ pictureId: string } }
+  | { type: 'drawing'; props: Drawing & { ink: string } }
+
+/** Lines drawn by hand, upright, on a box of `w` by `h` points that is stretched to the item's. */
+export interface Drawing {
+  /** The points of each line: x, y, x, y… */
+  strokes: readonly (readonly number[])[]
+  w: number
+  h: number
+}
 
 export type ItemType = Content['type']
 
@@ -44,12 +58,45 @@ export const NAMES: Record<ItemType, string> = {
   text: 'Text',
   check: 'Checkmark',
   cross: 'Cross',
+  whiteout: 'Whiteout',
+  highlight: 'Highlight',
+  image: 'Image',
+  drawing: 'Drawing',
 }
 
-/** The line each mark is, on a square of MARK.side, for the editor and the finished page alike. */
-export const MARK = { side: 24, width: 3, check: 'M3 13l6 6L21 5', cross: 'M4 4l16 16M20 4L4 20' }
+const MARKS = { check: 'M3 13l6 6L21 5', cross: 'M4 4l16 16M20 4L4 20' }
+export const PEN = 2 // points
 
-export const isMark = (content: Content): content is Extract<Content, { type: MarkType }> => content.type === 'check' || content.type === 'cross'
+/** What is drawn as a line, on a box of `w` by `h`, for the editor and the finished page alike. */
+export function lineArt({ type, props }: Content): { path: string; w: number; h: number; width: number } | undefined {
+  if (type === 'check' || type === 'cross') return { path: MARKS[type], w: 24, h: 24, width: 3 }
+  return type === 'drawing' ? { path: props.strokes.map(smooth).join(''), w: props.w, h: props.h, width: PEN } : undefined
+}
+
+/** A line through the middles between its points, which the points themselves bend. */
+function smooth(points: readonly number[]) {
+  let path = `M${points[0]} ${points[1]}`
+  for (let n = 2; n + 3 < points.length; n += 2) {
+    const [x, y] = [points[n], points[n + 1]]
+    path += `Q${x} ${y} ${(x + points[n + 2]) / 2} ${(y + points[n + 3]) / 2}`
+  }
+  // A dot is a line too short to see, as one of no length isn't drawn at all.
+  return path + (points.length > 2 ? `L${points.at(-2)} ${points.at(-1)}` : 'l.01 0')
+}
+
+export const isCover = (content: Content): content is Extract<Content, { type: CoverType }> => content.type === 'whiteout' || content.type === 'highlight'
+
+/** What whiteout is not (D15). */
+export const COVERS = "Covers what's underneath. It doesn't delete it."
+
+export const HIGHLIGHTS = [
+  { name: 'Yellow', color: '#ffe95c' },
+  { name: 'Green', color: '#b5f2a4' },
+  { name: 'Pink', color: '#ffc2dd' },
+]
+
+/** Its colour, unless it has its own. */
+export const inkOf = ({ props }: Content) => ('ink' in props ? props.ink : undefined)
 
 /** One item added (no `before`), removed (no `after`) or changed, at its place in the items, which is also their order. */
 export interface Patch {

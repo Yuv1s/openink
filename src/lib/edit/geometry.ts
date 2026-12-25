@@ -59,17 +59,42 @@ export function keepOn(page: Size, { x, y, w, h }: Rect, below = 0): Rect {
   return { x: clamp(x, page.width - fitW), y: clamp(y, bottom - fitH), w: fitW, h: fitH }
 }
 
+/** Where a point of the column is on a page as shown, or the nearest point of that page, `edge` points inside it. */
+export function pointOn({ box, width, height }: ShownPage, { top, left }: Point, edge = 0) {
+  const scale = box.width / width
+  const within = (value: number, most: number) => Math.min(Math.max(value, edge), most - edge)
+  return { x: within((left - box.left) / scale, width), y: within((top - box.top) / scale, height) }
+}
+
+export const pageAt = (pages: readonly ShownPage[], { top, left }: Point) =>
+  pages.find(({ box }) => left >= box.left && left <= box.left + box.width && top >= box.top && top <= box.top + box.height)
+
 /** The shortest a side can be made, in points: less is hard to see, and to take hold of again. */
 export const LEAST = 8
+
+const LEAST_LENGTH = 24 // of something thinner than that, as a line drawn across is
+
+interface Limits {
+  /** How many points to leave under it. */
+  below?: number
+  /** It may be thinner than LEAST, as a line drawn across is: then its length is what has a limit. */
+  thin?: boolean
+}
+
+/** How far something can be scaled down in shape. */
+const leastScale = ({ w, h }: Pick<Rect, 'w' | 'h'>, thin: boolean) => {
+  const [short, long] = [Math.min(w, h), Math.max(w, h)]
+  return Math.min(1, thin && short < LEAST - 0.01 ? LEAST_LENGTH / long : LEAST / short)
+}
 
 /** Which corner: left or right, top or bottom. */
 export type Corner = readonly [x: -1 | 1, y: -1 | 1]
 
 /**
  * The rectangle with a corner dragged `by` points and the opposite one held, within the page as shown. It keeps its
- * shape unless it is `free`, and leaves `below` points under it.
+ * shape unless it is `free`.
  */
-export function resize(page: Size, rect: Rect, [right, down]: Corner, by: { x: number; y: number }, { free = false, below = 0 } = {}): Rect {
+export function resize(page: Size, rect: Rect, [right, down]: Corner, by: { x: number; y: number }, { free = false, below = 0, thin = false }: Limits & { free?: boolean } = {}): Rect {
   const { x, y, w, h } = rect
   const most = { w: right > 0 ? page.width - x : x + w, h: down > 0 ? floor(page, below) - y : y + h }
   const wanted = { w: w + right * by.x, h: h + down * by.y }
@@ -77,7 +102,7 @@ export function resize(page: Size, rect: Rect, [right, down]: Corner, by: { x: n
   // Along its diagonal, so it follows the pointer whichever way that goes.
   const scale = within(
     (wanted.w * w + wanted.h * h) / (w * w + h * h),
-    Math.min(1, LEAST / Math.min(w, h)),
+    leastScale(rect, thin),
     Math.min(most.w / w, most.h / h),
   )
   const to = free
@@ -87,8 +112,8 @@ export function resize(page: Size, rect: Rect, [right, down]: Corner, by: { x: n
 }
 
 /** The rectangle made larger or smaller about its middle, and kept on the page as shown. */
-export function scaled(page: Size, { x, y, w, h }: Rect, by: number, below = 0): Rect {
-  const scale = Math.max(by, Math.min(1, LEAST / Math.min(w, h)))
+export function scaled(page: Size, { x, y, w, h }: Rect, by: number, { below = 0, thin = false }: Limits = {}): Rect {
+  const scale = Math.max(by, leastScale({ w, h }, thin))
   const to = { x: x - (w * (scale - 1)) / 2, y: y - (h * (scale - 1)) / 2, w: w * scale, h: h * scale }
   return keepOn(page, to, below)
 }

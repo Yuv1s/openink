@@ -2048,6 +2048,264 @@ test('a checkmark and a cross are placed where they are put, and are in the fini
   expect(texts.map((field) => [field.getText(), field.isMultiline()])).toEqual([['First line\nSecond line', true]])
 })
 
+// Whiteout, highlight, images and drawing on the page (D67).
+
+/** The colours at these points of page 1, given in points from its top left. */
+async function colorsAt(page: Page, ...points: [x: number, y: number][]) {
+  const { x, y } = await boxOf(pageOne(page))
+  const shot = await page.screenshot()
+  return page.evaluate(
+    async ({ base64, places }) => {
+      const image = new Image()
+      image.src = `data:image/png;base64,${base64}`
+      await image.decode()
+      const context = new OffscreenCanvas(image.width, image.height).getContext('2d', { willReadFrequently: true })!
+      context.drawImage(image, 0, 0)
+      return places.map(([x, y]) => [...context.getImageData(x, y, 1, 1).data.slice(0, 3)])
+    },
+    { base64: shot.toString('base64'), places: points.map(([left, top]) => [Math.round(x + (left * 4) / 3), Math.round(y + (top * 4) / 3)]) },
+  )
+}
+const about = (...color: number[]) => color.map((value) => expect.closeTo(value, -1))
+const BLACK = about(0, 0, 0)
+const WHITE = about(255, 255, 255)
+const YELLOW = about(255, 233, 92)
+
+/** Two black bars, at 100 and 200 points from the top, from 200 to 400 across. */
+async function bars() {
+  const doc = await PDFDocument.create()
+  const sheet = doc.addPage([612, 792])
+  for (const top of [100, 200]) sheet.drawRectangle({ x: 200, y: 792 - top - 20, width: 200, height: 20 })
+  return Buffer.from(await doc.save())
+}
+
+test('a highlight lets the page show through and whiteout covers it, on screen and in the finished PDF', async ({ page }) => {
+  await open(page, 'Bars', await bars())
+  const { x, y } = await boxOf(pageOne(page))
+  const drag = (...points: number[][]) => dragAlong(page, ...points.map(([left, top]) => [x + (left * 4) / 3, y + (top * 4) / 3]))
+  await chooseTool(page, 'Highlight')
+  await expect(page.getByText('Click or drag where the highlight goes')).toBeVisible()
+  await drag([300, 130], [190, 90]) // from any corner
+  await expect(named(page, 'Highlight, page 1')).toBeFocused()
+  await chooseTool(page, 'Whiteout')
+  await drag([190, 190], [300, 230])
+  await expect(named(page, 'Whiteout, page 1')).toBeFocused()
+  await saved(page)
+  const [highlight, whiteout] = await storedItems(page)
+  expect(highlight).toMatchObject({ x: expect.closeTo(190, 0), y: expect.closeTo(90, 0), w: expect.closeTo(110, 0), h: expect.closeTo(40, 0) })
+  expect(whiteout).toMatchObject({ x: expect.closeTo(190, 0), y: expect.closeTo(190, 0), w: expect.closeTo(110, 0), h: expect.closeTo(40, 0) })
+  await expect(properties(page)).toContainText("Covers what's underneath. It doesn't delete it.")
+
+  const looks = () => colorsAt(page, [250, 95], [250, 110], [350, 110], [250, 210], [350, 210])
+  const right = [YELLOW, BLACK, BLACK, WHITE, BLACK]
+  await page.mouse.click(x + 400, y + 500) // nothing chosen, and nothing under the pointer
+  await expect(page.locator('[data-chosen]')).toHaveCount(0)
+  await expect.poll(looks).toEqual(right)
+
+  const { name, buffer } = await finish(page, async (dialog) => {
+    await expect(dialog).toContainText('1 highlight')
+    await expect(dialog).toContainText('1 whiteout')
+  })
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(pageOne(page)).toBeVisible()
+  await expect.poll(looks).toEqual(right)
+})
+
+test('a cover is placed with a click too, in one step to undo, and its size and colour are changed beside it', async ({ page }) => {
+  await open(page, 'Cover', await bars())
+  await chooseTool(page, 'Highlight')
+  await page.mouse.click(600, 500)
+  const item = named(page, 'Highlight, page 1')
+  await expect(item).toBeFocused()
+  const cover = item.locator('[data-cover]')
+  expect(await middle(cover)).toEqual(near([600, 500]))
+  await properties(page).getByLabel('Width').fill('60')
+  await properties(page).getByLabel('Height').fill('30')
+  await expect.poll(async () => (await boxOf(cover)).width).toBeCloseTo(80, 0)
+  expect((await boxOf(cover)).height).toBeCloseTo(40, 0)
+  await properties(page).getByTitle('Pink').click()
+  await expect(cover).toHaveCSS('background-color', 'rgb(255, 194, 221)')
+
+  // A corner gives it any shape.
+  await pull(page, 'bottom-right', [100, 0])
+  await page.mouse.up()
+  await expect.poll(async () => (await boxOf(cover)).width).toBeCloseTo(180, 0)
+  expect((await boxOf(cover)).height).toBeCloseTo(40, 0)
+
+  // Escape while it is dragged out leaves nothing.
+  await chooseTool(page, 'Whiteout')
+  await page.mouse.move(500, 300)
+  await page.mouse.down()
+  await page.mouse.move(600, 350, { steps: 5 })
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(page.getByText('Click or drag')).toBeHidden()
+  await expect(named(page, 'Whiteout, page 1')).toHaveCount(0)
+  for (const _ of ['resized', 'pink', 'height', 'width', 'placed']) await undo(page).click()
+  await expect(item).toHaveCount(0)
+})
+
+test('an image keeps its colours, is asked for again when it cannot be read, and is in the finished PDF', async ({ page }) => {
+  await open(page, 'Logo', await pdf(1))
+  const picture = await page.evaluate(async () => {
+    const canvas = new OffscreenCanvas(400, 200)
+    const context = canvas.getContext('2d')!
+    context.fillStyle = '#c81e1e'
+    context.fillRect(0, 0, 200, 200) // the other half is clear
+    return [...new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())]
+  })
+  const give = async (buffer: Buffer) => {
+    const choosing = page.waitForEvent('filechooser')
+    await chooseTool(page, 'Image')
+    await (await choosing).setFiles({ name: 'logo.png', mimeType: 'image/png', buffer })
+  }
+  await give(Buffer.from('not a picture'))
+  const problem = page.getByText("OpenInk can't read that picture. Try a PNG or a JPEG.")
+  await expect(problem).toBeVisible()
+  await give(Buffer.from(picture))
+  await expect(problem).toBeHidden()
+  await expect(page.getByText('Click where the image goes')).toBeVisible()
+  const { x, y } = await boxOf(pageOne(page))
+  await page.mouse.click(x + 400, y + 400) // 300 points across and down
+  const item = named(page, 'Image, page 1')
+  await expect(item).toBeFocused()
+  const { width, height } = await boxOf(item.locator('img'))
+  expect(width / height).toBeCloseTo(2, 1)
+  await expect(named(page, 'Change')).toHaveCount(0) // that is for a saved signature
+  await saved(page)
+  await page.reload()
+  await expect(item.locator('img')).toBeVisible()
+
+  // A long thin one keeps its shape.
+  const banner = await page.evaluate(async () => {
+    const canvas = new OffscreenCanvas(1600, 10)
+    canvas.getContext('2d')!.fillRect(0, 0, 1600, 10)
+    return [...new Uint8Array(await (await canvas.convertToBlob()).arrayBuffer())]
+  })
+  await give(Buffer.from(banner))
+  await expect(page.getByText('Click where the image goes')).toBeVisible()
+  await page.mouse.click(x + 400, y + 150)
+  await expect(item).toHaveCount(2)
+  await saved(page)
+  const { w, h } = (await storedItems(page))[1]
+  expect(w / h).toBeCloseTo(160, 0)
+  await page.keyboard.press('Delete')
+  await expect(item).toHaveCount(1)
+
+  const { name, buffer } = await finish(page, async (dialog) => expect(dialog).toContainText('1 image'))
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(pageOne(page)).toBeVisible()
+  await expect.poll(() => colorsAt(page, [250, 300], [350, 300])).toEqual([about(200, 30, 30), WHITE])
+})
+
+test('drawing on the page goes on until Done, each line one step to undo, and is in the finished PDF', async ({ page }) => {
+  await open(page, 'Notes', await pdf(1))
+  const { x, y } = await boxOf(pageOne(page))
+  const line = (...points: number[][]) => dragAlong(page, ...points.map(([left, top]) => [x + (left * 4) / 3, y + (top * 4) / 3]))
+  await chooseTool(page, 'Drawing')
+  await expect(page.getByText('Draw on the page.')).toBeVisible()
+  await line([200, 300], [300, 300])
+  await line([200, 330], [300, 330])
+  await line([250, 360], [300, 360])
+  const item = named(page, 'Drawing, page 1')
+  await expect(item).toHaveCount(1)
+  const drawn = () => item.locator('path').getAttribute('d').then((path) => path!.split('M').length - 1)
+  expect(await drawn()).toBe(3)
+  await undo(page).click()
+  await expect.poll(drawn).toBe(2)
+  await line([200, 360], [300, 360])
+  await expect.poll(drawn).toBe(3)
+  await named(page, 'Done').click()
+  await expect(page.getByText('Draw on the page.')).toBeHidden()
+  await expect(region(page)).toBeFocused()
+  await line([200, 420], [300, 420]) // draws nothing now
+  expect(await drawn()).toBe(3)
+
+  // Chosen again it is an item like any other, and the next drawing is another one.
+  await item.click()
+  await properties(page).getByTitle('Blue').click()
+  await chooseTool(page, 'Drawing')
+  await line([200, 390], [300, 390])
+  await page.keyboard.press('Escape')
+  await expect(item).toHaveCount(2)
+  await saved(page)
+  await page.reload()
+  await expect(item).toHaveCount(2)
+
+  const { name, buffer } = await finish(page, async (dialog) => expect(dialog).toContainText('2 drawings'))
+  await page.goto('/')
+  await choose(page, name, buffer)
+  await expect(pageOne(page)).toBeVisible()
+  await expect
+    .poll(async () => (await colorsAt(page, [250, 300], [250, 330], [250, 360], [250, 420], [250, 390])).map(([red]) => red < 128))
+    .toEqual([true, true, true, false, true])
+})
+
+test('a palm on the screen neither ends a line nor joins it, and each page has one drawing', async ({ page }) => {
+  await open(page, 'Notes', await pdf(2))
+  await chooseTool(page, 'Drawing')
+  const { x, y } = await boxOf(region(page))
+  const line = async (top: number, meanwhile = async () => {}) => {
+    await page.mouse.move(x + 300, y + top)
+    await page.mouse.down()
+    await page.mouse.move(x + 400, y + top, { steps: 5 })
+    await meanwhile()
+    await page.mouse.move(x + 500, y + top, { steps: 5 })
+    await page.mouse.up()
+  }
+  const palm = () =>
+    page.evaluate(
+      ({ clientX, clientY }) => {
+        const sheet = document.elementFromPoint(clientX, clientY)!
+        for (const type of ['pointerdown', 'pointermove', 'pointercancel']) {
+          sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 99, pointerType: 'touch', isPrimary: true, clientX, clientY }))
+        }
+      },
+      { clientX: x + 350, clientY: y + 300 },
+    )
+  const strokes = async (number: number) => {
+    const paths = await page.getByRole('button', { name: `Drawing, page ${number}` }).locator('path').evaluateAll((all) => all.map((path) => path.getAttribute('d')!))
+    return paths.map((path) => path.split('M').length - 1)
+  }
+  await line(100, palm)
+  await expect.poll(() => strokes(1)).toEqual([1])
+  await saved(page)
+  const [drawn] = await storedItems(page)
+  expect(drawn.h).toBeCloseTo(2, 0) // as straight as it was drawn
+  expect(drawn.w).toBeGreaterThan(140)
+
+  await page.mouse.wheel(0, 900)
+  await expect(page.getByText('Page 2 of 2')).toBeVisible()
+  await line(200)
+  await expect.poll(() => strokes(2)).toEqual([1])
+  await page.mouse.wheel(0, -2000)
+  await expect(page.getByText('Page 1 of 2')).toBeVisible()
+  await line(200)
+  await expect.poll(() => strokes(1)).toEqual([2])
+
+  // A pen is meant even where a palm was down first, and the palm leaves no line.
+  await page.evaluate(
+    ([left, top]) => {
+      const sheet = document.elementFromPoint(left, top)!
+      Element.prototype.setPointerCapture = () => {} // the browser knows only real pointers
+      const send = (type: string, pointerId: number, pointerType: string, across: number, down: number) =>
+        sheet.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId, pointerType, isPrimary: true, clientX: left + across, clientY: top + down }))
+      send('pointerdown', 98, 'touch', 0, 100)
+      send('pointerdown', 97, 'pen', 0, 0)
+      send('pointermove', 98, 'touch', 5, 100)
+      for (const across of [20, 40, 60]) send('pointermove', 97, 'pen', across, 0)
+      send('pointerup', 98, 'touch', 5, 100)
+      send('pointerup', 97, 'pen', 60, 0)
+    },
+    [x + 300, y + 250],
+  )
+  await expect.poll(() => strokes(1)).toEqual([3])
+  // It reaches down to the pen's line, and not to where the palm was.
+  await expect.poll(async () => Math.max(...(await storedItems(page)).map(({ h }) => h))).toBeCloseTo(150 * 0.75 + 2, 0)
+})
+
 // Smart guides, and initials on every page (D55).
 
 test('a drag snaps to the margin, a line of text and a blank, shows where, and Alt turns it off', async ({ page }) => {
@@ -2828,6 +3086,29 @@ test.describe('on a phone', () => {
     await spot.tap()
     await expect(named(page, 'Date, page 2: 7 Sep 2026')).toBeVisible()
     await expect(suggestions(page)).toContainText('3 places to fill in, on page 2.')
+  })
+
+  test('a finger places a cover with a tap, and draws on the page', async ({ page }) => {
+    await open(page, 'Finger', await pdf(1))
+    const tools = page.getByRole('group', { name: 'Tools' })
+    await tools.getByRole('button', { name: 'More' }).tap()
+    await tools.getByRole('button', { name: 'Whiteout' }).tap()
+    await expect(page.getByText('Tap where the whiteout goes.')).toBeVisible()
+    await expect(tools.getByRole('button', { name: 'Drawing' })).toBeHidden() // More has closed, as the page needs the room
+    await page.touchscreen.tap(180, 200)
+    await expect(named(page, 'Whiteout, page 1')).toBeFocused()
+    await tools.getByRole('button', { name: 'More' }).tap()
+    await tools.getByRole('button', { name: 'Drawing' }).tap()
+    await expect(page.getByText('Draw on the page.')).toBeVisible()
+    const cdp = await page.context().newCDPSession(page)
+    for (const [type, ...points] of [['touchStart', 100, 300], ['touchMove', 150, 320], ['touchMove', 220, 300], ['touchEnd']] as const) {
+      await cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.length ? [{ x: points[0]!, y: points[1]! }] : [] })
+    }
+    const drawing = named(page, 'Drawing, page 1')
+    await expect(drawing).toBeVisible()
+    expect((await boxOf(drawing.locator('svg'))).width).toBeGreaterThan(115)
+    await named(page, 'Done').tap() // at once, though the finger was still moving as it lifted
+    await expect(page.getByText('Draw on the page.')).toBeHidden()
   })
 
   test('a check is one tap away, and text is written large enough to read', async ({ page }) => {

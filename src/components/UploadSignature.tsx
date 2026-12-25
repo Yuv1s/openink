@@ -3,13 +3,9 @@ import { ImageUp } from 'lucide-react'
 import { BlobImage } from '@/components/BlobImage'
 import { Finish, InkRow, type MakerProps } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
-import { makeSignature, PhotoError, readPhoto } from '@/lib/ink'
+import { makeSignature, readPhoto } from '@/lib/ink'
+import { explainPhoto } from '@/opening'
 
-const WORDS = {
-  unreadable: "OpenInk can't read that picture. Try a PNG or a JPEG.",
-  'too-large': 'That picture is too large. Try one under 50 megapixels.',
-  'no-ink': "OpenInk couldn't find any ink in that picture. Try dark ink on plain white paper.",
-}
 
 /** A photo or a scan of a signature, with the paper taken away. */
 export function UploadSignature({ kind, ink, onInk, finish }: MakerProps) {
@@ -27,7 +23,7 @@ export function UploadSignature({ kind, ink, onInk, finish }: MakerProps) {
       setPhoto({ file, ink: await readPhoto(file) })
     } catch (error) {
       setPhoto(undefined)
-      setProblem(WORDS[error instanceof PhotoError ? error.reason : 'unreadable'])
+      setProblem(explainPhoto(error))
     }
     setReading(false)
   }

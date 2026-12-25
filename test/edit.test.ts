@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
+import { drawOn, MOST_POINTS } from '../src/lib/edit/drawing'
+import { around, dropAt, fromShown, keepOn, LEAST, lineUnder, overlap, pageAt, pointOn, resize, scaled, toColumn, toShown, turn, type Corner, type Rotation, type ShownPage } from '../src/lib/edit/geometry'
 import { baselinesOf, snap, snapBy } from '../src/lib/edit/guides'
-import { applyStep, emptyPages, invertStep, passNext, type Item, type Step } from '../src/lib/edit/items'
+import { applyStep, emptyPages, invertStep, lineArt, passNext, type Item, type Step } from '../src/lib/edit/items'
 import { align, copyBeside, dropBy, nudge, onEveryPage, onSheets, type Sheet } from '../src/lib/edit/together'
 
 const rect = { x: 10, y: 20, w: 100, h: 40 }
@@ -102,6 +103,15 @@ describe('resizing by a corner', () => {
     expect(scaled(page, from, 1.5)).toEqual({ x: 175, y: 290, w: 150, h: 60 })
     expect(scaled(page, { ...from, x: 0 }, 1.5)).toEqual({ x: 0, y: 290, w: 150, h: 60 })
     expect(scaled(page, from, 0.01).h).toBeCloseTo(LEAST)
+    const small = scaled(page, from, 0.01)
+    expect(scaled(page, small, 0.5).h).toBeCloseTo(LEAST) // and no further
+    const flat = { x: 100, y: 100, w: 200, h: 2 } // a line drawn across, thin from the start
+    expect(scaled(page, flat, 0.5, { thin: true })).toEqual({ x: 150, y: 100.5, w: 100, h: 1 })
+    expect(scaled(page, flat, 0.01, { thin: true }).w).toBeCloseTo(24)
+    expect(resize(page, flat, [1, 1], { x: -100, y: 0 }, { thin: true }).w).toBeCloseTo(100, 0)
+    const text = { x: 100, y: 100, w: 150, h: 7.5 } // 6 points, the smallest there is
+    expect(scaled(page, text, 0.5)).toEqual(text)
+    expect(resize(page, text, [1, 1], { x: -100, y: 0 })).toEqual(text)
     expect(scaled(page, { x: 0, y: 0, w: 600, h: 240 }, 1.5)).toEqual({ x: 0, y: 0, w: 600, h: 240 })
   })
 })
@@ -139,6 +149,51 @@ describe('letting something go in the column', () => {
     expect(dropAt(pages, { top: 415, left: 200 }, size)).toMatchObject({ page: { index: 1 }, rect: { y: 0 } })
     expect(dropAt(pages, { top: 5000, left: 0 }, size)).toMatchObject({ page: { index: 1 }, rect: { x: 0, y: 760 } })
     expect(dropAt(pages, { top: 5000, left: 0 }, size, 12)).toMatchObject({ page: { index: 1 }, rect: { x: 0, y: 748 } })
+  })
+})
+
+describe('drawing on a page', () => {
+  const line = [100, 100, 150, 140, 200, 100]
+
+  it('finds the page under a point, and keeps the point on it', () => {
+    const page: ShownPage = { index: 0, width: 600, height: 800, rotation: 0, box: { top: 20, left: 10, width: 1200, height: 1600 } }
+    expect(pageAt([page], { top: 25, left: 15 })).toBe(page)
+    expect(pageAt([page], { top: 15, left: 15 })).toBeUndefined()
+    expect(pointOn(page, { top: 220, left: 110 })).toEqual({ x: 50, y: 100 })
+    expect(pointOn(page, { top: -50, left: 9000 }, 1)).toEqual({ x: 599, y: 1 })
+  })
+
+  it('makes an item round the line, with half the pen beside it', () => {
+    for (const rotation of [0, 90, 180, 270] as const) {
+      const { place, drawing } = drawOn(shown(rotation), line)!
+      expect(toShown(place, shown(rotation))).toEqual({ x: 99, y: 99, w: 102, h: 42 })
+      expect(drawing).toEqual({ strokes: [[1, 1, 51, 41, 101, 1]], w: 102, h: 42 })
+    }
+  })
+
+  it('adds a line to a drawing, also one that was moved and resized', () => {
+    const paper = shown(90)
+    const { place, drawing } = drawOn(paper, line)!
+    // Twice as large, from the same corner.
+    const larger = { ...place, ...fromShown({ x: 99, y: 99, w: 204, h: 84 }, paper) }
+    const item: Item = { ...larger, id: 'a', pageId: 'p', type: 'drawing', props: { ...drawing, ink: '#000' } }
+    const both = drawOn(paper, [50, 60, 60, 60], item)!
+    expect(both.drawing.strokes).toEqual([
+      [52, 42, 152, 122, 252, 42],
+      [1, 1, 11, 1],
+    ])
+    expect(toShown(both.place, paper)).toEqual({ x: 49, y: 59, w: 253, h: 123 })
+  })
+
+  it('starts another where one has all it can hold', () => {
+    const { place, drawing } = drawOn(shown(0), Array.from({ length: MOST_POINTS * 2 }, (_, n) => n % 500))!
+    const full: Item = { ...place, id: 'a', pageId: 'p', type: 'drawing', props: { ...drawing, ink: '#000' } }
+    expect(drawOn(shown(0), line, full)).toBeUndefined()
+  })
+
+  it('shows a dot, which has only one point', () => {
+    const { drawing } = drawOn(shown(0), [100, 100])!
+    expect(lineArt({ type: 'drawing', props: { ...drawing, ink: '#000' } })).toEqual({ path: 'M1 1l.01 0', w: 2, h: 2, width: 2 })
   })
 })
 

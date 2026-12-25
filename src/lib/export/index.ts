@@ -1,6 +1,6 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { toShown, turn, upright, type Rect, type Rotation } from '../edit/geometry'
-import { NAMES, type Item, type ItemType } from '../edit/items'
+import { inkOf, NAMES, type Item, type ItemType } from '../edit/items'
 import { lineOf } from '../edit/parts'
 import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today } from '../edit/text'
 import type { CertificateRecord, PageRecord, PictureRecord } from '../store'
@@ -10,8 +10,8 @@ import type { Job, Stamp, Written } from './write'
 
 export type { Removed, Written } from './write'
 
-// What a mark is when the page is copied or read aloud.
-const SAYS: Partial<Record<ItemType, string>> = { check: '✓', cross: '✗' }
+// What it is when the page is copied or read aloud, if not its name.
+const SAYS: Partial<Record<ItemType, string>> = { check: '✓', cross: '✗', whiteout: '', highlight: '' }
 
 const TIME_LIMIT_MS = 120_000 // a 100 MB file is written several times over (normalizePdf)
 
@@ -58,7 +58,7 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
   const pngs: Uint8Array[] = []
   const stamps: Stamp[] = []
   const painted = new Map<string, number>() // the same initials on every page go into the file once
-  const stamp = async (page: number, place: Rect & { rotation: Rotation }, says: string, key: string, paint: () => Promise<Blob>, field?: Stamp['field']) => {
+  const stamp = async (page: number, place: Rect & { rotation: Rotation }, says: string, key: string, paint: () => Promise<Blob>, more?: Pick<Stamp, 'field' | 'through'>) => {
     signal.throwIfAborted()
     let picture = painted.get(key)
     if (picture === undefined) {
@@ -66,7 +66,7 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
       painted.set(key, picture)
     }
     const { x, y, w, h, rotation } = place
-    stamps.push({ page, x, y, w, h, rotation, picture, says, field })
+    stamps.push({ page, x, y, w, h, rotation, picture, says, ...more })
   }
 
   for (const item of items) {
@@ -79,8 +79,8 @@ async function prepare({ doc, source, password, pages, items, pictures, signer, 
     const [across, down] = item.rotation % 180 ? [h, w] : [w, h]
     const text = textOf(item)
     const says = text ?? SAYS[item.type] ?? NAMES[item.type]
-    const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: sizeIn(down, text), ink: props.ink }
-    await stamp(page, item, says, JSON.stringify([item.type, props, across, down]), () => paintItem(item, across, down, picture), field)
+    const field = flatten || text === undefined ? undefined : { called: NAMES[item.type], size: sizeIn(down, text), ink: inkOf(item)! }
+    await stamp(page, item, says, JSON.stringify([item.type, props, across, down]), () => paintItem(item, across, down, picture), { field, through: item.type === 'highlight' })
     if (!roomBelow(item)) continue
     const { width, height, rotation } = shown[at].getViewport({ scale: 1 })
     const paper = { width, height, rotation: turn(rotation) }

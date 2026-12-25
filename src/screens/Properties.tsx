@@ -5,10 +5,11 @@ import { InkRow } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { Change, Editor } from '@/lib/edit/editor'
-import { keepOn, toShown, upright, type Paper } from '@/lib/edit/geometry'
-import { NAMES, type Item } from '@/lib/edit/items'
+import { keepOn, LEAST, toShown, upright, type Paper } from '@/lib/edit/geometry'
+import { COVERS, HIGHLIGHTS, inkOf, isCover, NAMES, type Item } from '@/lib/edit/items'
 import { boxFor, breakLines, DATE_FORMATS, fontOf, formatDay, roomAcross, roomBelow, showBroken, sizeIn, textOf, type DateFormat, type FontName } from '@/lib/edit/text'
 import { onEveryPage } from '@/lib/edit/together'
+import { INKS } from '@/lib/ink'
 import type { PdfView } from '@/lib/render'
 import type { PageRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -73,7 +74,13 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
   const one = chosen.length === 1 && page ? chosen[0] : undefined
   const locked = chosen.every((item) => item.locked)
   const each = (change: Change) => Object.fromEntries(chosen.map((item) => [item.id, change]))
-  const inks = new Set(chosen.map(({ props }) => props.ink))
+  const inks = new Set(chosen.map(inkOf))
+  // Together they have only the colours that suit them all.
+  const colors = chosen.every(({ type }) => type === 'highlight')
+    ? HIGHLIGHTS
+    : chosen.every((item) => inkOf(item) && !isCover(item))
+      ? INKS
+      : undefined
 
   // Its text, format, font and line under it change its size.
   const said = one && textOf(one)
@@ -136,12 +143,29 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
             <SizeField size={size} onSize={(wanted, held) => change({}, held, wanted)} />
           </div>
         )}
-        <div className="flex items-center justify-between">
-          <p aria-hidden className="font-medium">
-            Ink
-          </p>
-          <InkRow ink={inks.size === 1 ? chosen[0].props.ink : ''} onInk={(ink) => editor.change(each({ props: { ink } }))} />
-        </div>
+        {one && page && isCover(one) && (
+          <div className="grid grid-cols-2 gap-3">
+            {(['w', 'h'] as const).map((side) => (
+              <SizeField
+                key={side}
+                label={side === 'w' ? 'Width' : 'Height'}
+                size={toShown(one, page)[side]}
+                min={LEAST}
+                max={Math.floor(side === 'w' ? page.width : page.height)}
+                onSize={(size, held) => editor.change({ [one.id]: upright(keepOn(page, { ...toShown(one, page), [side]: size }), page) }, held)}
+              />
+            ))}
+          </div>
+        )}
+        {colors && (
+          <div className="flex items-center justify-between">
+            <p aria-hidden className="font-medium">
+              {colors === INKS ? 'Ink' : 'Color'}
+            </p>
+            <InkRow colors={colors} ink={(inks.size === 1 && inkOf(chosen[0])) || ''} onInk={(ink) => editor.change(each({ props: { ink } }))} />
+          </div>
+        )}
+        {chosen.some(({ type }) => type === 'whiteout') && <p className="text-pretty text-muted-foreground">{COVERS}</p>}
         {one?.type === 'signature' && (
           <div className="grid gap-1">
             <label className="flex items-center gap-2.5 pointer-coarse:min-h-11">
@@ -199,24 +223,30 @@ function Choice<Value extends string>({ label, value, options, onChoose }: { lab
   )
 }
 
-const SIZES = { min: 6, max: 144 } // points
+interface SizeFieldProps {
+  label?: string
+  size: number
+  min?: number
+  max?: number
+  onSize: (size: number, held: boolean) => void
+}
 
-/** The size of text. It changes as a size that will do is typed, as one step to undo. */
-function SizeField({ size, onSize }: { size: number; onSize: (size: number, held: boolean) => void }) {
+/** A size in points, of text if nothing else is said. It changes as one that will do is typed, as one step to undo. */
+function SizeField({ label = 'Size', size, min = 6, max = 144, onSize }: SizeFieldProps) {
   const id = useId()
   const typing = useRef(false)
   const [draft, setDraft] = useState<string>()
   return (
     <div className="grid min-w-0 gap-2">
       <label htmlFor={id} className="font-medium">
-        Size
+        {label}
       </label>
       <Input
         id={id}
         type="number"
         inputMode="decimal"
         step={1}
-        {...SIZES}
+        {...{ min, max }}
         value={draft ?? String(Math.round(size * 10) / 10)}
         onBlur={() => {
           typing.current = false
@@ -225,7 +255,7 @@ function SizeField({ size, onSize }: { size: number; onSize: (size: number, held
         onChange={(event) => {
           setDraft(event.target.value)
           const wanted = event.target.valueAsNumber
-          if (!(wanted >= SIZES.min && wanted <= SIZES.max)) return
+          if (!(wanted >= min && wanted <= max)) return
           onSize(wanted, typing.current)
           typing.current = true
         }}

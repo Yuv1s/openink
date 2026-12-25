@@ -26,6 +26,10 @@ const COUNTED: Record<ItemType, [one: string, more: string]> = {
   text: ['text', 'texts'],
   check: ['checkmark', 'checkmarks'],
   cross: ['cross', 'crosses'],
+  whiteout: ['whiteout', 'whiteouts'],
+  highlight: ['highlight', 'highlights'],
+  image: ['image', 'images'],
+  drawing: ['drawing', 'drawings'],
 }
 
 const LEFT_OUT: Record<Removed, string> = {

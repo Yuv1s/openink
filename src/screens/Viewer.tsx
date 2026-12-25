@@ -1,5 +1,5 @@
 import { useEffect, useEffectEvent, useRef, useState, type PointerEvent, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import {
   ArrowLeft,
   BriefcaseBusiness,
@@ -8,10 +8,14 @@ import {
   CaseUpper,
   Check,
   Ellipsis,
+  Eraser,
   GalleryHorizontalEnd,
+  Highlighter,
+  Image,
   Info,
   Mail,
   Minus,
+  Pencil,
   Plus,
   Redo2,
   Signature,
@@ -29,12 +33,12 @@ import { usePasswordPrompt } from '@/components/PasswordDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor } from '@/lib/edit/editor'
-import { dropAt, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
-import { isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
+import { dropAt, keepOn, LEAST, pageAt, pointOn, toColumn, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
+import { HIGHLIGHTS, isCover, isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
 import { fitIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
-import { INKS } from '@/lib/ink'
+import { INKS, openPicture } from '@/lib/ink'
 import { PdfView, type OpenPdf } from '@/lib/render'
 import {
   getProfile,
@@ -47,7 +51,8 @@ import {
   type Profile,
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, finishDocument, hasFiles, openDocument } from '@/opening'
+import { explain, explainPhoto, finishDocument, hasFiles, openDocument } from '@/opening'
+import { DrawOnPage } from '@/screens/DrawOnPage'
 import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
@@ -60,7 +65,12 @@ const STOPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 4
 
 const TEXT_SIZE = 12 // points, what most forms are set in
 const MARK_SIZE = 12 // about a checkbox
+const COVER_SIZE = { width: 120, height: 16 } // a few words on a line
+const IMAGE_SIZE = 200 // the most, either way, as it is placed
 const TOUCH_SIZE = 17 // CSS pixels: text a phone writes in smaller than 16 makes iOS zoom the whole app
+
+const BAR =
+  'pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2'
 
 const percentOf = (view: PdfView) => (view.scale / REAL_SIZE) * 100
 
@@ -104,8 +114,23 @@ const LETTERS: Record<string, ItemType> = {
   t: 'text',
   v: 'check',
   x: 'cross',
+  w: 'whiteout',
+  h: 'highlight',
+  g: 'image',
+  p: 'drawing',
 }
 const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<ItemType, string>
+
+/** A PNG or JPEG file, in its own colours. */
+async function imageToPlace(file: File): Promise<Placing> {
+  const canvas = await openPicture(file)
+  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve))
+  if (!png) throw new Error('The browser made no picture')
+  const longest = Math.max(canvas.width, canvas.height)
+  const fit = Math.max(Math.min(72 / 96, IMAGE_SIZE / longest), LEAST / longest)
+  const [width, height] = [canvas.width * fit, canvas.height * fit]
+  return { content: { type: 'image', props: { pictureId: crypto.randomUUID() } }, width, height, png }
+}
 
 /** Where the pointer is, for what follows it. */
 type Hover = StoreApi<{ at?: { x: number; y: number }; over: boolean }>
@@ -122,6 +147,10 @@ const WHAT: Record<ItemType, string> = {
   text: 'your text goes',
   check: 'the check goes',
   cross: 'the cross goes',
+  whiteout: 'the whiteout goes',
+  highlight: 'the highlight goes',
+  image: 'the image goes',
+  drawing: 'the drawing goes',
 }
 
 // The picture Recent shows, made the first time a document opens.
@@ -155,6 +184,14 @@ export function Viewer({ id }: { id: string }) {
   const [profile, setProfile] = useState<Profile>()
   const [placing, setPlacing] = useState<Placing>() // until the person says where
   const [writing, setWriting] = useState<Writing>()
+  const [drawing, setDrawing] = useState(false)
+  const lastDrawing = useRef<ReadonlyMap<string, string>>(new Map())
+  const imageInput = useRef<HTMLInputElement>(null)
+  const imageTurn = useRef(0) // the choice the file is for
+  const [badImage, setBadImage] = useState<string>()
+  // A cover drawn to size with the mouse, from one corner to the other. `done` until the click that ends it.
+  const stretch = useRef<{ page: ShownPage; from: { x: number; y: number }; rect?: Rect; done?: boolean }>(undefined)
+  const [stretched, setStretched] = useState<{ page: ShownPage; rect: Rect }>()
   const [suggested, setSuggested] = useState<Suggested>()
   const [looking, setLooking] = useState(false) // for spots; what the last look found stays till this one is done
   const [suggesting, setSuggesting] = useState(false) // what was suggested is kept, as Finish says what is still empty
@@ -229,7 +266,10 @@ export function Viewer({ id }: { id: string }) {
     () =>
       state?.subscribe(({ selected, mode }) => {
         if (!selected.length) setPropertiesOpen(false)
-        if (mode !== 'edit') setWriting(undefined)
+        if (mode !== 'edit') {
+          setWriting(undefined)
+          setDrawing(false)
+        }
       }),
     [state],
   )
@@ -289,8 +329,22 @@ export function Viewer({ id }: { id: string }) {
    */
   const choose = async (type: ItemType, change = false, skips = false): Promise<Placing | undefined> => {
     setPropertiesOpen(false)
+    setDrawing(false)
     const turn = ++choice.current
     const ink = INKS[0].color
+    if (type === 'drawing') {
+      setPlacing(undefined)
+      lastDrawing.current = new Map()
+      return void setDrawing(true)
+    }
+    if (type === 'image') {
+      setPlacing(undefined)
+      setBadImage(undefined)
+      imageTurn.current = turn
+      return void imageInput.current?.click()
+    }
+    if (type === 'whiteout') return { content: { type, props: { ink: '#ffffff' } }, ...COVER_SIZE }
+    if (type === 'highlight') return { content: { type, props: { ink: HIGHLIGHTS[0].color } }, ...COVER_SIZE }
     if (type === 'text') return textToPlace({ type, props: { text: NAMES.text, ink } }) // what is typed takes its place
     if (type === 'check' || type === 'cross') return { content: { type, props: { ink } }, width: MARK_SIZE, height: MARK_SIZE }
     const stored = await getProfile().catch(() => undefined) // another tab may have changed it
@@ -316,6 +370,15 @@ export function Viewer({ id }: { id: string }) {
     setPicking({ id: crypto.randomUUID(), kind: type, saved, name: known.name ?? '', askName, skips })
     setPlacing(undefined) // the picker says what is placed now; what was may be deleted in it
     setPickerOpen(true)
+  }
+  const chooseImage = async (file: File) => {
+    const turn = imageTurn.current
+    try {
+      const what = await imageToPlace(file)
+      if (turn === choice.current) startPlacing(what)
+    } catch (error) {
+      if (turn === choice.current) setBadImage(explainPhoto(error))
+    }
   }
   const chooseToPlace = (type: ItemType, change = false) => void choose(type, change).then((what) => what && startPlacing(what))
 
@@ -361,11 +424,55 @@ export function Viewer({ id }: { id: string }) {
     const taken = (rect: Rect) => others.some(({ x, y }) => Math.abs(x - rect.x) < 0.5 && Math.abs(y - rect.y) < 0.5)
     let rect = dropped
     for (let tries = 0; tries < 20 && taken(rect); tries++) rect = beside(page, rect, below)
+    putDown(page, rect, content, png)
+  }
+  const putDown = (page: ShownPage, rect: Rect, content: Content, png?: Blob) => {
+    if (!shown) return
     flushSync(() => {
-      editor.place({ ...upright(rect, page), pageId }, content, png)
+      shown.editor.place({ ...upright(rect, page), pageId: shown.record.pages[page.index].pageId }, content, png)
       setPlacing(undefined)
     })
     focusItem() // so the arrow keys move it
+  }
+
+  // Pressing and dragging with a cover in hand draws it to size, as in any drawing app. A finger scrolls.
+  const cover = placing && isCover(placing.content) ? placing.content : undefined
+  const inColumn = (event: PointerEvent) => {
+    const { top, left } = view!.overlay.getBoundingClientRect()
+    return { top: event.clientY - top, left: event.clientX - left }
+  }
+  const stretching = {
+    onPointerDown: (event: PointerEvent<HTMLElement>) => {
+      stretch.current = undefined
+      // A press on the scroller itself is on its scrollbar, or beside the pages.
+      if (!cover || event.button !== 0 || event.pointerType === 'touch' || event.target === event.currentTarget) return
+      const at = inColumn(event)
+      const page = pageAt(shownPages.getState().pages, at)
+      if (!page) return
+      event.currentTarget.setPointerCapture(event.pointerId)
+      stretch.current = { page, from: pointOn(page, at) }
+    },
+    onPointerMove: (event: PointerEvent<HTMLElement>) => {
+      const now = stretch.current
+      if (!now || now.done || !cover) return
+      const { page, from } = now
+      const { x, y } = pointOn(page, inColumn(event))
+      const [w, h] = [Math.abs(x - from.x), Math.abs(y - from.y)]
+      if (!now.rect && (Math.hypot(w, h) * page.box.width) / page.width <= 3) return // a hand that shakes in a click
+      now.rect = keepOn(page, { x: Math.min(x, from.x), y: Math.min(y, from.y), w: Math.max(w, LEAST), h: Math.max(h, LEAST) })
+      setStretched({ page, rect: now.rect })
+    },
+    onPointerUp: () => {
+      const now = stretch.current
+      setStretched(undefined)
+      if (!now?.rect || !cover) return
+      now.done = true
+      putDown(now.page, now.rect, cover)
+    },
+    onPointerCancel: () => {
+      stretch.current = undefined
+      setStretched(undefined)
+    },
   }
   const placeInMiddle = (what: Placing) => {
     const { top, left, width, height } = scroller.current!.getBoundingClientRect()
@@ -414,6 +521,7 @@ export function Viewer({ id }: { id: string }) {
     if (suggesting) return stopSuggesting()
     ++choice.current
     setPlacing(undefined)
+    setDrawing(false)
     setPropertiesOpen(false)
     setSuggesting(true)
     const { view, record, editor } = shown
@@ -537,6 +645,11 @@ export function Viewer({ id }: { id: string }) {
     scroller.current?.focus({ preventScroll: true })
   }
 
+  const stopDrawing = () => {
+    setDrawing(false)
+    scroller.current?.focus({ preventScroll: true })
+  }
+
   const onDialogClosed = () => {
     const asked = answer.current
     answer.current = undefined
@@ -555,7 +668,12 @@ export function Viewer({ id }: { id: string }) {
   const onKeyDown = useEffectEvent((event: KeyboardEvent) => {
     if (error) return
     if (rail.current?.moved && event.key === 'Escape') return cancelCarrying()
-    if (placing && event.key === 'Escape') return stopPlacing()
+    if (placing && event.key === 'Escape') {
+      stretch.current = undefined
+      setStretched(undefined)
+      return stopPlacing()
+    }
+    if (drawing && event.key === 'Escape') return stopDrawing()
     if (placing && event.key === 'Enter' && event.target === scroller.current) {
       event.preventDefault()
       return placeInMiddle(placing)
@@ -669,6 +787,17 @@ export function Viewer({ id }: { id: string }) {
           </Notice>
         )}
         {shown && !error && <EditNotice editor={shown.editor} onDone={() => scroller.current?.focus()} />}
+        {badImage && !error && (
+          <Notice
+            action="OK"
+            onAction={() => {
+              setBadImage(undefined)
+              scroller.current?.focus()
+            }}
+          >
+            {badImage}
+          </Notice>
+        )}
         {atRisk && !error && (
           <Notice
             action="OK"
@@ -703,10 +832,16 @@ export function Viewer({ id }: { id: string }) {
             tabIndex={0}
             role="region"
             aria-label="Document"
-            onClick={(event) => (placing ? place(placing, event.clientX, event.clientY) : shown?.editor.select([]))}
-            onPointerMove={(event) =>
-              placing && event.pointerType !== 'touch' && hover.setState({ at: { x: event.clientX, y: event.clientY }, over: true })
-            }
+            {...stretching}
+            onClick={(event) => {
+              if (stretch.current?.done) return void (stretch.current = undefined)
+              if (placing) place(placing, event.clientX, event.clientY)
+              else shown?.editor.select([])
+            }}
+            onPointerMove={(event) => {
+              stretching.onPointerMove(event)
+              if (placing && event.pointerType !== 'touch') hover.setState({ at: { x: event.clientX, y: event.clientY }, over: true })
+            }}
             onPointerLeave={() => !rail.current && hover.setState({ at: undefined })}
             className={cn(
               'pdf-pages isolate size-full overflow-auto overscroll-contain outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset',
@@ -720,7 +855,7 @@ export function Viewer({ id }: { id: string }) {
               shownPages={shownPages}
               pages={shown.record.pages}
               signer={profile?.name ?? ''}
-              placing={(placing ?? carried) !== undefined} // its bar would be in the way
+              placing={drawing || (placing ?? carried) !== undefined} // its bar would be in the way
               writing={writing}
               onWrite={write}
               onWritten={() => setWriting(undefined)}
@@ -731,10 +866,24 @@ export function Viewer({ id }: { id: string }) {
               scroller={scroller}
             />
           )}
-          {shown && suggesting && suggested && !looking && !placing && !carried && !error && (
+          {shown && drawing && !error && (
+            <DrawOnPage editor={shown.editor} column={shown.view.overlay} pages={shown.record.pages} lastRef={lastDrawing} {...{ shownPages }} />
+          )}
+          {shown && suggesting && suggested && !looking && !placing && !carried && !drawing && !error && (
             <Spots editor={shown.editor} shownPages={shownPages} overlay={shown.view.overlay} spots={suggested.spots} onFill={(spots) => void fill(spots)} />
           )}
-          {shown && (carried ?? placing) && (
+          {shown &&
+            stretched &&
+            cover &&
+            createPortal(
+              <div
+                aria-hidden
+                className={cn('absolute z-10 outline outline-paper-accent forced-color-adjust-none', cover.type === 'highlight' && 'mix-blend-multiply')}
+                style={{ ...toColumn(stretched.rect, stretched.page), backgroundColor: cover.props.ink }}
+              />,
+              shown.view.overlay,
+            )}
+          {shown && !stretched && (carried ?? placing) && (
             <Following
               what={(carried ?? placing)!}
               onlyOver={!carried}
@@ -744,14 +893,24 @@ export function Viewer({ id }: { id: string }) {
             />
           )}
           <div role="status" className="pointer-events-none absolute inset-x-3 top-3 flex justify-center">
-            {shown && suggesting && !placing && !error && (
+            {drawing && !error && (
+              <div className={BAR}>
+                <p className="text-pretty">
+                  Draw on the page.<span className="pointer-coarse:hidden"> Undo takes back the last line.</span>
+                </p>
+                <Button variant="ghost" onClick={stopDrawing}>
+                  Done
+                </Button>
+              </div>
+            )}
+            {shown && suggesting && !placing && !drawing && !error && (
               <SpotsBar editor={shown.editor} suggested={suggested} looking={looking} onFill={(spots) => void fill(spots)} onDone={stopSuggesting} />
             )}
             {placing && !error && (
-              <div className="pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2">
+              <div className={BAR}>
                 <p className="text-pretty">
                   <span className="pointer-coarse:hidden">
-                    Click where {WHAT[placing.content.type]}, or press Enter to put{' '}
+                    {cover ? 'Click or drag' : 'Click'} where {WHAT[placing.content.type]}, or press Enter to put{' '}
                     {placing.content.type === 'initials' ? 'them' : 'it'} in the middle.
                   </span>
                   <span className="hidden pointer-coarse:inline">Tap where {WHAT[placing.content.type]}.</span>
@@ -839,6 +998,17 @@ export function Viewer({ id }: { id: string }) {
         </footer>
       )}
       {dialog}
+      <input
+        ref={imageInput}
+        type="file"
+        accept="image/png,image/jpeg"
+        hidden
+        onChange={(event) => {
+          const file = event.target.files?.[0]
+          event.target.value = '' // so the same file can be chosen again
+          if (file) void chooseImage(file)
+        }}
+      />
       <SignatureDialog
         open={pickerOpen}
         picking={picking}
@@ -965,7 +1135,13 @@ const TOOLS: { type: ItemType; icon: LucideIcon; more?: boolean }[] = [
   { type: 'text', icon: Type },
   { type: 'check', icon: Check },
   { type: 'cross', icon: X, more: true },
+  { type: 'whiteout', icon: Eraser, more: true },
+  { type: 'highlight', icon: Highlighter, more: true },
+  { type: 'image', icon: Image, more: true },
+  { type: 'drawing', icon: Pencil, more: true },
 ]
+// Where the whole name is too wide for a phone.
+const SHORT: Partial<Record<ItemType, string>> = { check: 'Check', drawing: 'Draw' }
 const FIRST_MORE = TOOLS.findIndex(({ more }) => more)
 
 interface ToolsProps {
@@ -988,6 +1164,7 @@ interface ToolsProps {
 function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   const [more, setMore] = useState(false)
+  const moreButton = useRef<HTMLButtonElement>(null)
   const look = 'h-14 flex-col gap-1 px-1 text-xs max-sm:w-1/6 max-sm:px-0'
   const inMore = cn('max-sm:order-2', !more && 'max-sm:hidden')
   const button = ({ type, icon: Icon, more: hides }: (typeof TOOLS)[number]) => (
@@ -998,14 +1175,18 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
       title={`${NAMES[type]} (${LETTER[type]})`}
       aria-label={NAMES[type]}
       aria-keyshortcuts={LETTER[type]}
-      onClick={(event) => onChoose(type, event.currentTarget, event.detail === 0)}
+      onClick={(event) => {
+        // The page needs the room now, and focus something to go back to.
+        const from = more && hides ? moreButton.current! : event.currentTarget
+        setMore(false)
+        onChoose(type, from, event.detail === 0)
+      }}
       onPointerDown={(event) => onPointerDown(event, type)}
       {...dragging}
       className={cn(look, hides && inMore)}
     >
       <Icon className="size-5" strokeWidth={1.5} aria-hidden />
-      {/* The whole name is too wide for a phone. */}
-      {type === 'check' ? 'Check' : NAMES[type]}
+      {SHORT[type] ?? NAMES[type]}
     </Button>
   )
   return (
@@ -1019,7 +1200,7 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
       )}
     >
       {TOOLS.slice(0, FIRST_MORE).map(button)}
-      <Button variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'order-1 sm:hidden')}>
+      <Button ref={moreButton} variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'order-1 sm:hidden')}>
         <Ellipsis className="size-5" strokeWidth={1.5} aria-hidden />
         More
       </Button>
@@ -1030,7 +1211,10 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
         title="Suggested spots"
         aria-label="Suggested spots"
         aria-pressed={suggesting}
-        onClick={onSuggest}
+        onClick={() => {
+          setMore(false)
+          onSuggest()
+        }}
         className={cn(look, inMore, 'aria-pressed:bg-primary/10 aria-pressed:text-primary')}
       >
         <Sparkles className="size-5" strokeWidth={1.5} aria-hidden />

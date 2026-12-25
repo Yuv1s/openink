@@ -35,6 +35,8 @@ export interface Stamp extends Rect {
   picture: number
   /** What it says, for copying and for reading aloud. */
   says: string
+  /** What is under it shows through, as under a highlighter. */
+  through?: boolean
   /** Makes it a form field, which other apps can change, instead of part of the page (D15). */
   field?: { called: string; /** In points. */ size: number; /** #rrggbb */ ink: string }
 }
@@ -163,9 +165,9 @@ function stampPage(page: PDFPage, box: PageBox, stamps: Stamp[], images: PDFImag
   })
   const drawn = stamps.filter(({ field }) => !field).map((stamp) => {
     xObjects.set(name(id + stamp.picture), images[stamp.picture].ref)
-    return `/Span <</ActualText ${PDFHexString.fromText(stamp.says)}>> BDC q ${matrix(stamp.rotation, placeOf(stamp, box))} cm /${id}${stamp.picture} Do Q EMC`
+    return `/Span <</ActualText ${PDFHexString.fromText(stamp.says)}>> BDC q ${stamp.through ? `/${id}m gs ` : ''}${matrix(stamp.rotation, placeOf(stamp, box))} cm /${id}${stamp.picture} Do Q EMC`
   })
-  node.set(name('Resources'), context.obj({ XObject: xObjects }))
+  node.set(name('Resources'), context.obj({ XObject: xObjects, ExtGState: { [`${id}m`]: { Type: 'ExtGState', BM: 'Multiply' } } }))
   node.set(name('Contents'), context.register(context.stream([`/${id} Do`, ...under, ...drawn].join('\n'))))
 }
 

@@ -173,7 +173,8 @@ export class PdfView {
     this.layout = this.#layoutNow()
     this.#column.style.position = 'relative'
     this.#sizeColumn()
-    Object.assign(this.overlay.style, { position: 'absolute', inset: '0', zIndex: '1', pointerEvents: 'none' })
+    // No z-index: a highlight has to blend with the pages, which come before this in the column.
+    Object.assign(this.overlay.style, { position: 'absolute', inset: '0', pointerEvents: 'none' })
     this.#column.append(this.overlay)
     container.append(this.#column)
     container.addEventListener('scroll', this.#update, { passive: true })
@@ -429,7 +430,7 @@ export class PdfView {
     if (stale) canvas.style.background = 'none'
     const slot: Slot = { canvas, state: 'waiting', stale }
     this.#position(slot, index)
-    this.#column.append(canvas)
+    this.overlay.before(canvas)
     return slot
   }
 

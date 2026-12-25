@@ -1,30 +1,39 @@
 import { dropAt, type ShownPage } from '@/lib/edit/geometry'
-import { isMark, MARK, type Content } from '@/lib/edit/items'
+import { inkOf, isCover, lineArt, type Content } from '@/lib/edit/items'
 import { layOut, type Parts } from '@/lib/edit/parts'
 import { fontOf, roomBelow, textOf, typeIn } from '@/lib/edit/text'
 import type { Size } from '@/lib/render/layout'
 import { cn } from '@/lib/utils'
 
-/** What an item shows. Ink is a picture's transparency, painted in the item's own colour. */
+/** What an item shows. Ink is a picture's transparency, painted in the item's own colour, if it has one. */
 export function Face({ content, parts: { own, line }, picture }: { content: Content; parts: Parts; picture?: string }) {
   const text = textOf(content)
-  const { ink: color } = content.props
+  const color = inkOf(content)
+  const art = lineArt(content)
   return (
     <>
-      {isMark(content) ? (
+      {art ? (
         <svg
-          viewBox={`0 0 ${MARK.side} ${MARK.side}`}
+          viewBox={`0 0 ${art.w} ${art.h}`}
           preserveAspectRatio="none"
           fill="none"
           stroke={color}
-          strokeWidth={MARK.width}
+          strokeWidth={art.width}
           strokeLinecap="round"
           strokeLinejoin="round"
           className="absolute"
           style={own}
         >
-          <path d={MARK[content.type]} />
+          <path d={art.path} />
         </svg>
+      ) : isCover(content) ? (
+        <span
+          data-cover
+          className={cn('absolute forced-color-adjust-none', content.type === 'highlight' && 'mix-blend-multiply')}
+          style={{ ...own, backgroundColor: color }}
+        />
+      ) : content.type === 'image' ? (
+        <img src={picture} alt="" draggable={false} className="absolute max-w-none forced-color-adjust-none" style={own} />
       ) : text === undefined ? (
         <span
           data-ink

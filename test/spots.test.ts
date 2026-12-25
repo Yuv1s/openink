@@ -143,6 +143,7 @@ describe('suggested spots', () => {
     expect(isOpen(one, item(110, 310, 40, 20, 'b'))).toBe(true)
     expect(isOpen(one, item(90, 200, 300, 200))).toBe(false) // all over it
     expect(isOpen(one, item(100, 325, 100, 60))).toBe(true) // reaches into it from the line below
+    expect(isOpen(one, { ...item(90, 200, 300, 200), type: 'highlight', props: { ink: '#ff0' } })).toBe(true) // to fill in, not filled in
     const turned = spot({ x: 100, y: 300, w: 200, h: 30 }, 90) // which is x 300, y 300 to 500 on the page itself
     expect(isOpen(turned, item(305, 390, 20, 20))).toBe(false)
     expect(isOpen(turned, item(110, 310, 40, 20))).toBe(true)

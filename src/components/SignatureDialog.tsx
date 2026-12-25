@@ -249,14 +249,20 @@ export function Finish({ make, kind, unable, wanted, onWanted, leave, onFinish }
   )
 }
 
-/** Black or blue, in the row below what is being made. */
-export function InkRow({ ink, onInk, children }: Pick<MakerProps, 'ink' | 'onInk'> & { children?: ReactNode }) {
+interface InkRowProps extends Pick<MakerProps, 'ink' | 'onInk'> {
+  /** Black or blue, unless it is something else's colour. */
+  colors?: readonly { name: string; color: string }[]
+  children?: ReactNode
+}
+
+/** The colours to choose from, in the row below what is being made. */
+export function InkRow({ ink, onInk, colors = INKS, children }: InkRowProps) {
   const group = useId()
   return (
     <div className="flex items-center justify-between gap-1">
       <fieldset className="flex">
-        <legend className="sr-only">Ink</legend>
-        {INKS.map(({ name, color }) => (
+        <legend className="sr-only">{colors === INKS ? 'Ink' : 'Color'}</legend>
+        {colors.map(({ name, color }) => (
           <label key={color} title={name} className="relative grid size-9 cursor-pointer place-items-center pointer-coarse:size-11">
             <input
               type="radio"

@@ -42,7 +42,7 @@ import {
 import type { Editor } from '@/lib/edit/editor'
 import { resize, scaled, toColumn, toShown, upright, type Corner, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { snapBy } from '@/lib/edit/guides'
-import { isWritten, NAMES, passNext, type Item } from '@/lib/edit/items'
+import { isCover, isWritten, NAMES, passNext, type Item } from '@/lib/edit/items'
 import { layOut } from '@/lib/edit/parts'
 import { roomBelow, sizeIn, textOf } from '@/lib/edit/text'
 import { align, dropBy, nudge, onSheets, sheetsOf, type Places, type Sheet, type Side } from '@/lib/edit/together'
@@ -107,13 +107,15 @@ interface Drag {
   lines?: Box[]
 }
 
+const limitsOf = (item: Item) => ({ below: roomBelow(item), thin: item.type === 'drawing' || item.type === 'image' })
+
 /** Its rectangle on the page as shown, with a corner dragged as far as `drag` says. */
 function resized(item: Item, page: ShownPage, { by, corner, free }: Drag): Rect {
   const rect = toShown(item, page)
   if (!corner) return rect
   const scale = page.box.width / page.width
   const by_ = { x: by.left / scale, y: by.top / scale }
-  return resize(page, rect, corner, by_, { free: free && textOf(item) === undefined, below: roomBelow(item) })
+  return resize(page, rect, corner, by_, { free: isCover(item) ? !free : free && textOf(item) === undefined, ...limitsOf(item) })
 }
 
 const meets = (a: Box, b: Box) =>
@@ -533,7 +535,8 @@ function PlacedItem({ item, page, label, picture, signer, chosen, written, handl
       <div
         ref={wrapper}
         data-chosen={chosen || undefined}
-        className={cn('absolute', drag && 'z-10', written && 'invisible')}
+        // Raised or scaled it is a layer of its own, so a highlight blends as a whole then.
+        className={cn('absolute', drag && 'z-10', drag && item.type === 'highlight' && 'mix-blend-multiply', written && 'invisible')}
         style={frame}
         onKeyDown={(event) => on.keyDown(event, item, wrapper.current!)}
         onPointerDownCapture={note}
@@ -650,7 +653,7 @@ function Tool({ label, title = label, icon: Icon, ...props }: { label: string; i
 function OneSize({ item, page, editor }: { item: Item; page: ShownPage; editor: Editor }) {
   const sizeBy = (by: number) => {
     const rect = toShown(item, page)
-    const to = scaled(page, rect, by, roomBelow(item))
+    const to = scaled(page, rect, by, limitsOf(item))
     return Math.abs(to.w - rect.w) < 0.01 ? undefined : () => editor.change({ [item.id]: upright(to, page) })
   }
   const [smaller, larger] = [sizeBy(1 / 1.1), sizeBy(1.1)]

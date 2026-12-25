@@ -121,9 +121,8 @@ export function pictureSize(bytes: DataView): { width: number; height: number } 
   }
 }
 
-/** The ink of a photographed or scanned signature, with nothing around it. Only its pixels are kept (§9). */
-// shortcut: anything dark beside the paper counts as ink, so the photo must show paper only; let people crop it here if they ask.
-export async function readPhoto(file: Blob): Promise<HTMLCanvasElement> {
+/** A PNG or JPEG a person chose, no larger than it needs to be, on `paper` if it is given. Only its pixels are kept (§9). */
+export async function openPicture(file: Blob, paper?: string): Promise<HTMLCanvasElement> {
   const size = pictureSize(new DataView(await file.slice(0, MOST_HEADER).arrayBuffer()))
   if (!size) throw new PhotoError('unreadable')
   if (size.width * size.height > MOST_PIXELS) throw new PhotoError('too-large')
@@ -141,19 +140,29 @@ export async function readPhoto(file: Blob): Promise<HTMLCanvasElement> {
     canvas.width = Math.max(1, Math.round(naturalWidth * scale))
     canvas.height = Math.max(1, Math.round(naturalHeight * scale))
     const context = canvas.getContext('2d', { willReadFrequently: true })!
-    context.fillStyle = '#fff' // under a picture that is see-through
-    context.fillRect(0, 0, canvas.width, canvas.height)
+    if (paper) {
+      context.fillStyle = paper
+      context.fillRect(0, 0, canvas.width, canvas.height)
+    }
     context.imageSmoothingQuality = 'high'
     context.drawImage(image, 0, 0, canvas.width, canvas.height)
-    const photo = context.getImageData(0, 0, canvas.width, canvas.height)
-    keepInk(photo.data, canvas.width, canvas.height)
-    const box = inkBounds(photo.data, canvas.width, canvas.height, 128)
-    if (!box || Math.max(box.width, box.height) < 16) throw new PhotoError('no-ink')
-    canvas.width = box.width
-    canvas.height = box.height
-    context.putImageData(photo, -box.left, -box.top)
     return canvas
   } finally {
     URL.revokeObjectURL(url)
   }
+}
+
+/** The ink of a photographed or scanned signature, with nothing around it. */
+// shortcut: anything dark beside the paper counts as ink, so the photo must show paper only; let people crop it here if they ask.
+export async function readPhoto(file: Blob): Promise<HTMLCanvasElement> {
+  const canvas = await openPicture(file, '#fff') // under a picture that is see-through
+  const context = canvas.getContext('2d')!
+  const photo = context.getImageData(0, 0, canvas.width, canvas.height)
+  keepInk(photo.data, canvas.width, canvas.height)
+  const box = inkBounds(photo.data, canvas.width, canvas.height, 128)
+  if (!box || Math.max(box.width, box.height) < 16) throw new PhotoError('no-ink')
+  canvas.width = box.width
+  canvas.height = box.height
+  context.putImageData(photo, -box.left, -box.top)
+  return canvas
 }

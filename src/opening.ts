@@ -1,5 +1,6 @@
 import { ownCertificate } from '@/certificate'
 import { finish, type Removed } from '@/lib/export'
+import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
@@ -249,3 +250,12 @@ export function explain(error: unknown): string {
       return 'Something went wrong. Try again.'
   }
 }
+
+const PHOTO: Record<PhotoError['reason'], string> = {
+  unreadable: "OpenInk can't read that picture. Try a PNG or a JPEG.",
+  'too-large': 'That picture is too large. Try one under 50 megapixels.',
+  'no-ink': "OpenInk couldn't find any ink in that picture. Try dark ink on plain white paper.",
+}
+
+/** The same for a picture a person chose. */
+export const explainPhoto = (error: unknown) => PHOTO[error instanceof PhotoError ? error.reason : 'unreadable']
