@@ -67,12 +67,13 @@ const FORM_KEYS = ['Fields', 'Kids', 'Parent', 'V', 'DV', 'RV', 'Opt', 'XFA'].ma
 /**
  * What the document's own form is made of: its fields, their places on the pages, what those belong to and what they say.
  * Not their pictures, which are part of the pages by now, or the fonts, or anything else that a page shows.
+ * Of a request, also its manifest: a new request says nothing about who was asked before.
  */
 function ownForm(doc: PDFDocument): Set<PDFObject> {
   const { context, catalog } = doc
   const own = new Set<PDFObject>()
   const shown = shownOn(doc, doc.getPages())
-  const toVisit: (PDFObject | undefined)[] = [catalog.get(PDFName.of('AcroForm'))]
+  const toVisit: (PDFObject | undefined)[] = [catalog.get(PDFName.of('AcroForm')), catalog.get(PDFName.of('OpenInkRequest'))]
   for (const [, object] of context.enumerateIndirectObjects()) if (isPlace(object)) toVisit.push(object)
   for (const { node } of doc.getPages()) for (const entry of node.Annots()?.asArray() ?? []) if (isPlace(context.lookup(entry))) toVisit.push(entry)
   while (toVisit.length) {
@@ -98,11 +99,15 @@ function isWhollyOn(page: PDFPage | undefined, [x0, y0, x1, y1]: RequestField['r
 
 /** Makes a request from a finished document, whose own form goes: what it looks like must be part of its pages by now. */
 export async function makeRequest(finished: Uint8Array, manifest: Manifest): Promise<Uint8Array> {
+  return withLayer(await loadPdf(await normalizePdf(finished)), manifest)
+}
+
+/** Puts the request's layer on a document, always in the same way: the objects that it is made of come last. */
+export async function withLayer(doc: PDFDocument, manifest: Manifest): Promise<Uint8Array> {
   const said = writeManifest(manifest)
-  const doc = await loadPdf(await normalizePdf(finished))
   dropDangling(doc)
   const { context, catalog } = doc
-  const [ANNOTS, FORM] = [PDFName.of('Annots'), PDFName.of('AcroForm')]
+  const [ANNOTS, FORM, REQUEST] = ['Annots', 'AcroForm', 'OpenInkRequest'].map((key) => PDFName.of(key))
   const add = (object: Dict | Drawn) => {
     const ref = context.register(
       object instanceof Map
@@ -139,7 +144,8 @@ export async function makeRequest(finished: Uint8Array, manifest: Manifest): Pro
   pages.forEach(({ node }, index) => (lists[index].length ? node.set(ANNOTS, context.obj(lists[index])) : node.delete(ANNOTS)))
 
   const form = add(formOf(fields, add(fontOf())))
+  for (const key of [FORM, REQUEST]) catalog.delete(key) // the new ones come last, whether or not there were any
   catalog.set(FORM, PDFRef.of(form.num, form.gen))
-  catalog.set(PDFName.of('OpenInkRequest'), context.register(context.stream(said)))
+  catalog.set(REQUEST, context.register(context.stream(said)))
   return normalizePdf(await doc.save(SAVE))
 }

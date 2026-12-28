@@ -579,20 +579,31 @@ async function decode(dict: Dict, stream: Uint8Array, room: number): Promise<Uin
   return unfilter(bytes, columns)
 }
 
-async function inflate(stream: Uint8Array, room: number): Promise<Uint8Array> {
+/** Hands over what this unpacks to in parts, and says how many bytes that was. */
+async function unpack(stream: Uint8Array, room: number, take: (part: Uint8Array<ArrayBuffer>) => void = () => {}): Promise<number> {
   const reader = new Blob([Uint8Array.from(stream)]).stream().pipeThrough(new DecompressionStream('deflate')).getReader()
-  const parts: Uint8Array<ArrayBuffer>[] = []
   let size = 0
   for (;;) {
     const { done, value } = await reader.read()
-    if (done) return new Uint8Array(await new Blob(parts).arrayBuffer())
+    if (done) return size
     size += value.length
     if (size > room) {
       void reader.cancel()
       throw new Unclear()
     }
-    parts.push(value)
+    take(value)
   }
+}
+
+async function inflate(stream: Uint8Array, room: number): Promise<Uint8Array> {
+  const parts: Uint8Array<ArrayBuffer>[] = []
+  await unpack(stream, room, (part) => parts.push(part))
+  return new Uint8Array(await new Blob(parts).arrayBuffer())
+}
+
+/** Throws unless this unpacks to exactly so many bytes, with nothing after it. */
+export async function unpackTo(stream: Uint8Array, size: number) {
+  need((await unpack(stream, size)) === size)
 }
 
 /** Undoes PNG's row filters. */

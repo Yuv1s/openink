@@ -25,7 +25,9 @@ export interface Turn {
 const MOST_TEXT = 2000 // characters, of a text field
 const MOST_CONSENT = 4 * 1024 // bytes
 export const MOST_PIXELS = 4_000_000 // of one picture
+export const MOST_PIXELS_IN_ALL = 16_000_000 // of a turn's pictures: a hundred big ones pack into almost nothing
 export const MOST_TURN = 16 * 1024 * 1024 // bytes
+export const ROOMS = [16 * 1024, 64 * 1024] // bytes for a signature, of which it gets the first that it fits in
 
 /** What a turn needs to know of the file it is added to. */
 export interface Before {
@@ -135,6 +137,7 @@ export function writeTurn(from: Before, { version, id, people, fields }: Manifes
   const size = from.trailer.get('Size')
   need(isCount(size))
   let next = size
+  let pixels = 0
   const objects: [number, Dict | Drawn][] = []
   const add = (object: Dict | Drawn) => {
     objects.push([next, object])
@@ -165,6 +168,7 @@ export function writeTurn(from: Before, { version, id, people, fields }: Manifes
     need(isClean(filled.text, isText ? MOST_TEXT : MOST_NAME, isText) && filled.text.trim())
     const { width: Width, height: Height, colours, solid } = filled.picture
     need(isCount(Width) && isCount(Height) && Width > 0 && Height > 0 && Width * Height <= MOST_PIXELS)
+    need((pixels += Width * Height) <= MOST_PIXELS_IN_ALL)
     const mask = add({ dict: dict({ ...PICTURE, Width, Height, ColorSpace: name('DeviceGray') }), bytes: solid })
     const picture = add({ dict: dict({ ...PICTURE, Width, Height, ColorSpace: name('DeviceRGB'), SMask: mask }), bytes: colours })
     objects.push([num, fieldOf(field, page, { look: add(pictureLook(field, picture)) }, filled.text)])
@@ -244,7 +248,7 @@ export const seal = ({ update, start }: Pick<ReturnType<typeof writeTurn>, 'upda
 /** Adds a person's turn to a request, signed with their key. */
 export async function addTurn(pdf: Uint8Array, manifest: Manifest, turn: Turn, key: CryptoKey, chain: Uint8Array[]): Promise<Uint8Array> {
   const from = await before(await StrictPdf.open(pdf), manifest, turn.personId)
-  for (const room of [16 * 1024, 64 * 1024]) {
+  for (const room of ROOMS) {
     const { update, start, end } = writeTurn(from, manifest, turn, room)
     const covered = new Uint8Array(pdf.length + update.length - (end - start))
     covered.set(pdf)

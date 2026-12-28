@@ -872,7 +872,7 @@ function attachedTo({ context }: PDFDocument) {
  * With `keepFiles` what is attached stays, but nothing that opens one in place of the pages.
  * Entries are told by what they hold, not by their key alone, as a font may be called AA.
  */
-function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
+export function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
   const removed = new Set<Removed>()
   const { context, catalog } = doc
   const drop = (dict: PDFObject | undefined, key: string, what: Removed, holds: (value: PDFObject | undefined) => boolean = () => true) => {

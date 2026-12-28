@@ -1,5 +1,5 @@
-import { StrictPdf } from '../sign/strict'
-import { manifestIn } from './manifest'
+import { need } from '../sign/strict'
+import { judgeRequest } from './judge'
 import { addTurn, type Picture, type Turn } from './turn'
 
 /** A picture as a canvas gives it: red, green, blue and how solid it is, for each pixel. */
@@ -29,9 +29,12 @@ async function pictureOf({ width, height, data }: Pixels): Promise<Picture> {
   return { width, height, colours: await deflated(colours), solid: await deflated(solid) }
 }
 
+/** Adds a turn to a request that is as it should be, and gives it back only when it still is. */
 export async function signTurn({ pdf, turn, privateKey, certificateChain }: Signing): Promise<{ pdf: Uint8Array }> {
-  const manifest = await manifestIn(await StrictPdf.open(pdf))
-  if (!manifest) throw new Error('This file is not a request')
+  const was = await judgeRequest(pdf)
+  if (!was) throw new Error('This file is not a request')
   const filled = await Promise.all(turn.filled.map(async (one) => ('on' in one ? one : { id: one.id, text: one.text, picture: await pictureOf(one.pixels) })))
-  return { pdf: await addTurn(pdf, manifest, { ...turn, filled }, privateKey, certificateChain) }
+  const signed = await addTurn(pdf, was.manifest, { ...turn, filled }, privateKey, certificateChain)
+  need((await judgeRequest(signed))?.turns.length === was.turns.length + 1)
+  return { pdf: signed }
 }

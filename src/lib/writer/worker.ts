@@ -1,4 +1,5 @@
 import { PictureTooLarge, readPdf, SourceLocked, writePdf } from '../export/write'
+import { judgeRequest } from '../request/judge'
 import { signTurn } from '../request/sign'
 import { signPdf } from '../sign/pdf'
 import { verifyPdf } from '../sign/verify'
@@ -9,7 +10,9 @@ const answerTo = (job: Job) =>
 
 const finish = async ({ write, seal }: Extract<Job, { write: unknown }>) => {
   const written = await writePdf(write)
-  return seal ? { ...written, pdf: await signPdf(written.pdf, seal) } : written
+  const pdf = seal ? await signPdf(written.pdf, seal) : written.pdf
+  if (write.request) await judgeRequest(pdf) // what the first person couldn't sign is never sent
+  return { ...written, pdf }
 }
 
 // Does one job away from the page, which a hostile source could otherwise freeze (D25). Why it failed
