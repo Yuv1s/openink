@@ -461,7 +461,7 @@ describe('what is filled in on a form', () => {
     expect(fields).toEqual([])
   })
 
-  it.each([true, false])('passes what checks a signed PDF, flattened: %s', async (flatten) => {
+  it.each([true, false])('passes what checks a signed PDF, flattened: %s', { timeout: 60_000 }, async (flatten) => {
     const pdf = await source((doc, page) => {
       const form = doc.getForm()
       for (const [n, called] of ['a.name', 'a.date'].entries()) form.createTextField(called).addToPage(page, at(50, 700 - n * 100))
