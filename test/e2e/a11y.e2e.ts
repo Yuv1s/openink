@@ -25,6 +25,8 @@ async function check(page: Page, what: string) {
     )
   })
   expect.soft(found, what).toEqual([])
+  const wide = await page.evaluate(() => [...document.querySelectorAll('[role=dialog], html')].filter((one) => one.scrollWidth > one.clientWidth).map((one) => one.tagName))
+  expect.soft(wide, `${what}: wider than there is room for`).toEqual([])
   expect.soft(await page.evaluate(tooSmall), `${what}: targets of less than 44px`).toEqual([])
 }
 
@@ -157,6 +159,7 @@ for (const [device, use] of Object.entries({
     test.describe(`on ${device}, ${colorScheme}`, () => {
       test.use({ ...use, colorScheme })
       const phone = 'isMobile' in use
+      const shot = (page: Page, name: string) => page.screenshot({ path: `test/out/ask-${name}-${phone ? 'phone' : 'laptop'}-${colorScheme}.png` })
       const button = (page: Page, name: string | RegExp) => page.getByRole('button', { name, exact: true })
       const open = async (page: Page, name: string, buffer: Buffer) => {
         await page.goto('/')
@@ -203,6 +206,41 @@ for (const [device, use] of Object.entries({
         await page.locator('input[type=file]').setInputFiles({ name: 'Locked.pdf', mimeType: 'application/pdf', buffer: locked })
         await expect(page.getByRole('dialog', { name: 'This PDF needs a password' })).toBeVisible()
         await check(page, 'asking for a password')
+      })
+
+      test('asking others to sign', async ({ page }) => {
+        await open(page, 'Offer letter', letter)
+        await button(page, 'Ask others to sign').click()
+        const people = page.getByRole('dialog', { name: 'Who needs to sign?' })
+        await button(page, 'Add person').click()
+        await button(page, 'Next: place fields').click()
+        await expect(page.getByText('Enter their name.')).toBeVisible()
+        await check(page, 'who signs, without a name')
+        for (const [at, name] of ['Ann Lee', 'Bartholomew Montgomery-Featherstonehaugh'].entries()) {
+          if (at) await button(page, 'Add person').click()
+          await people.getByLabel('Name').nth(at).fill(name)
+        }
+        await check(page, 'who signs')
+        await shot(page, 'people')
+        await button(page, 'Next: place fields').click()
+        await check(page, 'placing fields')
+        for (const name of ['Signature', 'Name', 'Checkbox']) {
+          await button(page, name).click()
+          await page.getByRole('region', { name: 'Document' }).press('Enter')
+        }
+        await page.getByLabel('Fields for', { exact: true }).selectOption({ index: 1 })
+        await button(page, 'Date').click()
+        await page.getByRole('region', { name: 'Document' }).press('Enter')
+        await check(page, 'fields for others')
+        await shot(page, 'fields')
+        await button(page, 'Send').click()
+        await page.getByLabel('Your name').fill('Zoe Ink')
+        await check(page, 'sending')
+        await shot(page, 'send')
+        await button(page, 'Make the PDF').click()
+        await expect(page.getByRole('heading', { name: 'Now send it to Ann Lee' })).toBeVisible()
+        await check(page, 'ready to send')
+        await shot(page, 'ready')
       })
 
       test('a document being signed', async ({ page }) => {

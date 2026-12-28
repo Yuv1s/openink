@@ -261,6 +261,13 @@ describe('the order on a page', () => {
     for (const [id, by] of [['a', -1], ['e', 1], ['b', 1], ['b', -1], ['d', -1], ['gone', 1]] as const) expect(order(id, by)).toBeUndefined()
   })
 
+  it('never puts anything over a field for someone else, or that under it', () => {
+    const ask: Item = { ...item('f', 0), type: 'ask', props: { personId: 'p1', field: 'text', required: true, ink: '#000000' } }
+    expect(passNext([item('a', 0), ask], 'a', 1)).toBeUndefined()
+    expect(passNext([item('a', 0), ask], 'f', -1)).toBeUndefined()
+    expect(passNext([ask, item('a', 0), { ...ask, id: 'g' }], 'f', 1)).toEqual([{ at: 0, before: ask }, { at: 2, after: ask }])
+  })
+
   it('counts more than an edge as an overlap', () => {
     expect(overlap(rect, { ...rect, x: 110 })).toBe(false)
     expect(overlap(rect, { ...rect, x: 109, y: 59 })).toBe(true)

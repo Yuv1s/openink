@@ -1,6 +1,6 @@
 import { createStore } from 'zustand/vanilla'
 import { beforeClosing, getEdit, isGone, saveEdit, StoreError, type PageRecord, type PictureRecord, type SourceRecord } from '../store'
-import { applyPatches, fillStep, invertPatches, MOST_STEPS, passNext, type Content, type Item, type Patch, type Place, type Step } from './items'
+import { applyPatches, fillStep, invertPatches, MOST_STEPS, passNext, type Asking, type Content, type Item, type Patch, type Place, type Step } from './items'
 import { samePages, type PageChange } from './pages'
 import type { DateFormat, FontName } from './text'
 
@@ -14,6 +14,8 @@ export interface Editing {
   items: Item[]
   /** What is filled in on the PDF's own form, by the field's whole name. The others are as the file has them (D70). */
   values: ReadonlyMap<string, string>
+  /** Who is asked to sign, in that order. */
+  people: readonly Asking[]
   undo: Step[]
   redo: Step[]
   /** blob: URLs, by picture id. */
@@ -29,7 +31,7 @@ export interface Editing {
 /** What can change about an item. Only what it already has of `props`. */
 export type Change = Partial<Place> & {
   locked?: boolean
-  props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat; font?: FontName }
+  props?: { ink?: string; idLine?: boolean; text?: string; format?: DateFormat; font?: FontName; personId?: string; required?: boolean }
 }
 
 /** Something to add to a page. `png` is the picture it shows, if it shows one. */
@@ -78,6 +80,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     pages: onScreen,
     items: [],
     values: new Map(),
+    people: [],
     undo: [],
     redo: [],
     pictures: new Map(),
@@ -129,7 +132,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     const edit = await getEdit(documentId)
     if (!edit) throw new StoreError('gone')
     if (closed) return
-    const { pages, items, undo, redo } = edit
+    const { pages, items, people = [], undo, redo } = edit
     await goTo(pages, () => {
       if (closed) return
       const pictures = new Map(getState().pictures)
@@ -139,20 +142,20 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       newPictures = []
       newFiles = []
       const values = new Map(Object.entries(edit.formValues))
-      setState({ pages, items, values, undo, redo, pictures, selected: [], saved: true })
+      setState({ pages, items, values, people, undo, redo, pictures, selected: [], saved: true })
     })
   }
 
   const save = async () => {
     while (unsaved) {
       unsaved = false
-      const { pages, items, values, undo, redo } = getState()
+      const { pages, items, values, people, undo, redo } = getState()
       const formValues = Object.fromEntries(values)
       const pictures = newPictures
       const sources = newFiles
       newPictures = []
       try {
-        revision = await saveEdit(documentId, revision, { pages, items, formValues, undo, redo, pictures, sources })
+        revision = await saveEdit(documentId, revision, { pages, items, formValues, people, undo, redo, pictures, sources })
         newFiles = newFiles.filter((file) => !sources.includes(file))
       } catch (error) {
         unsaved = true
@@ -216,8 +219,10 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
     return done
   }
 
-  const add = (adds: readonly Adding[], select: boolean) => {
-    const { mode, items, pictures } = getState()
+  const add = (all: readonly Adding[], select: boolean) => {
+    const { mode, items, pictures, people } = getState()
+    // An undo can take somebody off the list while a field for them is in hand.
+    const adds = all.filter(({ content }) => content.type !== 'ask' || people.some(({ id }) => id === content.props.personId))
     if (mode !== 'edit' || !adds.length) return
     const known = new Map(pictures)
     for (const { content, png } of adds) {
@@ -241,6 +246,7 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       const moved = { [from]: steps.slice(0, -1), [to]: [...others, last] }
       if (Array.isArray(last)) return { pages, ...show(go(items, last)), ...moved }
       if ('field' in last) return { pages, values: withValue(values, last.field, from === 'undo' ? last.before : last.after), ...moved }
+      if ('people' in last) return { pages, people: last.people[from === 'undo' ? 'before' : 'after'], ...show(go(items, last.items)), ...moved }
       return { pages: go(pages, last.pages), ...show(go(items, last.items)), ...moved }
     }
     if ('pages' in last) void rearrange(make)
@@ -418,6 +424,15 @@ function startEditor(documentId: string, onScreen: PageRecord[], showPages?: Sho
       const item = items.find((item) => item.id === id)
       if (mode !== 'edit' || !item || !places.length) return
       commit(places.map((place, n) => ({ at: items.length + n, after: { ...item, ...place, id: crypto.randomUUID(), locked: false } })))
+    },
+
+    /** Changes who is asked to sign, as one step. The fields of anybody who no longer is go too. */
+    ask(after: readonly Asking[]) {
+      const { mode, items, people: before, undo } = getState()
+      if (mode !== 'edit' || JSON.stringify(after) === JSON.stringify(before)) return
+      const goes = (item: Item) => item.type === 'ask' && !after.some(({ id }) => id === item.props.personId)
+      const step = { people: { before, after }, items: items.flatMap((item, at) => (goes(item) ? [{ at, before: item }] : [])).toReversed() }
+      changed({ people: after, ...show(applyPatches(items, step.items)), undo: [...undo, step].slice(-MOST_STEPS), redo: [] })
     },
 
     /** Deletes those of these items that aren't locked. */

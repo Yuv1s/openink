@@ -3,22 +3,22 @@ import { flushSync } from 'react-dom'
 import { useStore } from 'zustand'
 import { day, hasEnded, problemWith, signingKeyOf, unlock } from '@/certificate'
 import { Field, Tick } from '@/components/Field'
+import { leavesOut } from '@/components/leavesOut'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
 import { filledIn, isMissing } from '@/lib/edit/form'
-import { emptyPages, namePages, type Item, type ItemType } from '@/lib/edit/items'
+import { emptyPages, namePages, type Item, type OwnType } from '@/lib/edit/items'
 import { openSpots, type PageSpot } from '@/lib/edit/spots'
 import { textOf } from '@/lib/edit/text'
-import type { Removed } from '@/lib/export'
 import type { OpenPdf } from '@/lib/render'
 import { CertificateError } from '@/lib/sign/problem'
 import { getCertificate, StoreError, type CertificateRecord, type PageRecord, type Profile } from '@/lib/store'
 import { explain, OpenError, signedName, type FinishChoices, type Finished } from '@/opening'
 
-const COUNTED: Record<ItemType, [one: string, more: string]> = {
+const COUNTED: Record<OwnType, [one: string, more: string]> = {
   signature: ['signature', 'signatures'],
   initials: ['set of initials', 'sets of initials'],
   date: ['date', 'dates'],
@@ -34,20 +34,6 @@ const COUNTED: Record<ItemType, [one: string, more: string]> = {
   image: ['image', 'images'],
   drawing: ['drawing', 'drawings'],
 }
-
-const LEFT_OUT: Record<Removed, string> = {
-  scripts: 'scripts',
-  actions: 'buttons and links that run something or send data',
-  xfa: 'an old kind of form (XFA) that most apps no longer show',
-  media: 'media (video, sound or 3D)',
-  files: 'attached files',
-  signatures: 'earlier digital signatures (any change breaks them)',
-  portfolio: 'the portfolio view that lists its files',
-  notes: "notes or filled-in fields that would cover what you added, or that OpenInk can't draw",
-  'covered-files': 'attached files whose icons were where you added something',
-}
-
-const leavesOut = (what: readonly Removed[]) => `The copy leaves out ${list(what.map((one) => LEFT_OUT[one]))}.`
 
 const list = (parts: string[]) => new Intl.ListFormat('en').format(parts)
 
@@ -109,7 +95,8 @@ export function FinishDialog({ open, onClose, onClosed, ...rest }: FinishDialogP
 }
 
 function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, form, redraws, removes }, profile, onProfile, finish, onClose }: Omit<FinishDialogProps, 'onClosed'>) {
-  const { items, values, saved, problem } = useStore(editor.state)
+  const { items: all, values, saved, problem } = useStore(editor.state)
+  const items = all.filter(({ type }) => type !== 'ask') // what others fill in is no part of this copy
   const [state, setState] = useState<'ready' | 'working' | Finished>('ready')
   const [failure, setFailure] = useState('')
   const [certificate, setCertificate] = useState<CertificateRecord | 'none'>() // undefined until it is known
@@ -239,9 +226,10 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, f
             ? explain(new OpenError('form-unread'))
             : on.length
               ? summary(items, new Set(filled.map(({ field }) => field.name)).size, new Set(on.map(({ pageId }) => pageId)).size)
-              : 'Nothing is on this document yet. Add your signature first.'}
+              : `Nothing ${all.length ? 'of yours ' : ''}is on this document yet. Add your signature first.`}
         </DialogDescription>
       </DialogHeader>
+      {all.length > items.length && <p className="text-pretty">The fields you placed for others aren't in this copy. To have them sign, choose Ask others to sign instead.</p>}
       {ready && (
         <fieldset disabled={state === 'working'} className="grid min-w-0 gap-3 text-pretty">
           {empty && <p>Nothing is on {empty}.</p>}

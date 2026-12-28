@@ -5,6 +5,7 @@ import { inkOf, NAMES, type Item, type ItemType } from '../edit/items'
 import { lineOf } from '../edit/parts'
 import { partsOf } from '../edit/pages'
 import { idLineText, loadTextFont, printedId, roomBelow, sizeIn, textOf, today } from '../edit/text'
+import type { Manifest } from '../request/layer'
 import type { PageRecord, PictureRecord } from '../store'
 import { askWriter, until } from '../writer'
 import { paintItem, paintLine, paintLook } from './paint'
@@ -38,6 +39,8 @@ export interface Finishing {
   keepFiles: boolean
   /** Seals it with a digital signature. */
   seal?: { privateKey: CryptoKey; /** DER, the signer's first. */ certificateChain: readonly Uint8Array[]; location: string }
+  /** Makes it a request for others to sign. It isn't sealed then. */
+  request?: Manifest
   signal: AbortSignal
 }
 
@@ -55,7 +58,7 @@ export function finish({ signal, seal, ...rest }: Finishing): Promise<Written> {
 }
 
 /** Paints everything placed and filled in. */
-async function prepare({ doc, sources, pages, items, pictures, fields, values, signer, sessionId, flatten, keepFiles }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
+async function prepare({ doc, sources, pages, items, pictures, fields, values, signer, sessionId, flatten, keepFiles, request }: Omit<Finishing, 'signal' | 'seal'>, signal: AbortSignal): Promise<Job> {
   await loadTextFont()
   const shown = await Promise.all(pages.map((_, index) => doc.getPage(index + 1)))
   const pngs: Uint8Array[] = []
@@ -76,6 +79,7 @@ async function prepare({ doc, sources, pages, items, pictures, fields, values, s
   }
 
   for (const item of items) {
+    if (item.type === 'ask') continue // what others fill in is no part of this
     const page = pages.findIndex(({ pageId }) => pageId === item.pageId)
     if (page < 0) throw new Error('Something is on a page the document has not got')
     const { w, h, props } = item
@@ -95,15 +99,17 @@ async function prepare({ doc, sources, pages, items, pictures, fields, values, s
   }
 
   const filled: Filled[] = []
-  for (const { field, value } of filledIn(fields, values)) {
+  // Nothing of the form itself is left in a request, so all that it shows becomes part of the pages.
+  const says = request ? new Map([...fields.flatMap(({ name, value }) => (value ? [[name, value] as const] : [])), ...values]) : values
+  for (const { field, value } of filledIn(fields, says)) {
     const look = layField(field, value)
     const { id, on, rotation } = field
     const picture = isMark(field) && !field.drawn ? undefined : await picturing(JSON.stringify(look), () => paintLook(look))
-    filled.push({ id, value: isMark(field) ? value === on : value, says: saysOf(field, value), picture, rotation })
+    filled.push({ id, value: isMark(field) ? value === on : value, says: saysOf(field, value), picture, rotation, untouched: !values.has(field.name) })
   }
 
   const boxes = shown.map(({ view, userUnit }) => ({ view, userUnit }))
   const files = sources.map(({ pdf, password }) => ({ pdf, password }))
-  return { sources: files, parts: partsOf(pages, sources), pages: boxes, pictures: pngs, stamps, filled, flatten, keepFiles }
+  return { sources: files, parts: partsOf(pages, sources), pages: boxes, pictures: pngs, stamps, filled, flatten, keepFiles, request }
 }
 

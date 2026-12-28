@@ -68,6 +68,7 @@ const fieldAt = ({ boxes, papers }: Pages, page: number, who: number, kind: numb
 const make = ({ pdf, boxes }: Pick<Pages, 'pdf' | 'boxes'>, request: Manifest) =>
   writePdf({ sources: [{ pdf }], pages: boxes, pictures: [], stamps: [], request }).then((written) => written.pdf)
 
+const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
 const pixels = { width: 4, height: 2, data: new Uint8ClampedArray(32).fill(200) }
 const says = (field: RequestField) => `${field.type} ${field.personId} – 署名`
 const signing = (manifest: Manifest, personId: string): Signing['turn'] => ({
@@ -327,7 +328,6 @@ it('refuses to sign after a save that gives numbers out again', async () => {
 
 it('makes what the sender placed part of the pages, also what would have been a field', async () => {
   const pages = await pagesOf()
-  const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'))
   const stamp = { page: 0, x: 50, y: 50, w: 200, h: 20, rotation: 0 as const, picture: 0, says: 'Placed by the sender', field: { called: 'Text', size: 12, ink: '#000000' } }
   const request = manifestOf(1, [fieldAt(pages, 1, 0, 0)])
   const { pdf } = await writePdf({ sources: [{ pdf: pages.pdf }], pages: pages.boxes, pictures: [png], stamps: [stamp], request })
@@ -351,6 +351,35 @@ it.each<[string, boolean, (doc: PDFDocument, widget: PDFDict) => void]>([
   const pdf = await doc.save({ updateFieldAppearances: false })
   const made = make({ ...pages, pdf }, manifestOf(1, [fieldAt(pages, 1, 0, 0)]))
   await (isLost ? expect(made).rejects.toThrow('What a field shows') : expect(made).resolves.toBeDefined())
+})
+
+it.each<[string, string, (doc: PDFDocument, widget: PDFDict) => void]>([
+  ['what the file shows', 'the file', () => {}],
+  ['nothing where the file shows nothing', 'nothing', (doc, widget) => widget.set(N('AP'), doc.context.obj({ N: doc.context.register(doc.context.stream('', { Type: 'XObject', Subtype: 'Form', BBox: [0, 0, 200, 20] })) }))],
+  ['its value where the file has no picture of it', 'the value', (_, widget) => widget.delete(N('AP'))],
+  ['its value where the form has its readers draw it', 'the value', (doc) => doc.getForm().acroForm.dict.set(N('NeedAppearances'), doc.context.obj(true))],
+])('shows of a field that nobody changed %s', async (_, shows, change) => {
+  const pages = await pagesOf((doc) => {
+    const text = doc.getForm().createTextField('rent')
+    text.setText('$1,234.50')
+    text.addToPage(doc.getPage(0), { x: 50, y: 50, width: 200, height: 20 })
+  })
+  const doc = await load(pages.pdf)
+  const { dict } = doc.getForm().getTextField('rent').acroField.getWidgets()[0]
+  doc.getForm().getTextField('rent').acroField.dict.set(N('V'), PDFHexString.fromText('1234.5'))
+  change(doc, dict)
+  const pdf = await doc.save({ updateFieldAppearances: false })
+  const [{ id }] = await (await (await open(pdf)).getPage(1)).getAnnotations()
+  const filled = [{ id, value: '1234.5', says: '1234.5', picture: 0, rotation: 0 as const, untouched: true }]
+  const { pdf: sent } = await writePdf({ sources: [{ pdf }], pages: pages.boxes, pictures: [png], stamps: [], filled, request: manifestOf(1, [fieldAt(pages, 1, 0, 0)]) })
+
+  const words = (await (await (await open(sent)).getPage(1)).getTextContent()).items.map((item) => ('str' in item ? item.str : '')).join('')
+  expect(words).toBe(shows === 'the file' ? '$1,234.50' : '')
+  const made = await load(sent)
+  const pictures = made.context.enumerateIndirectObjects().filter(([, object]) => object instanceof PDFRawStream && object.dict.get(N('Subtype')) === N('Image'))
+  expect(pictures.length > 0).toBe(shows === 'the value') // a picture of a value nobody saw mustn't be in the file either
+  const drawn = latin1(decodePDFRawStream(made.getPage(0).node.Contents() as PDFRawStream).decode())
+  expect(drawn.includes(String(PDFHexString.fromText('1234.5')))).toBe(shows === 'the value')
 })
 
 it('keeps what a page shows, also when the document\'s own form leads to it', async () => {

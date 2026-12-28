@@ -1,10 +1,13 @@
 import { hasEnded, ownCertificate, signingKeyOf } from '@/certificate'
 import { PagesError, type Editor } from '@/lib/edit/editor'
-import { isMissing } from '@/lib/edit/form'
+import { isMissing, type Form } from '@/lib/edit/form'
 import { MOST_PAGES, partsOf, samePages, sourcesOf } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
 import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
+import { askFor, type AskProblem } from '@/lib/request/ask'
+import type { Manifest, Person } from '@/lib/request/layer'
+import { codeOf } from '@/lib/request/message'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
 import { addDocument, getCertificate, getDocument, getEdit, getSources, keepSigned, StoreError, type CertificateRecord, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
@@ -229,24 +232,75 @@ const isOf = ({ kind, name, email, fingerprint }: CertificateRecord, seal: NonNu
 
 const chainOf = (certificate: CertificateRecord) => [certificate.certificate, ...(certificate.kind === 'imported' ? certificate.issuers : [])]
 
+/** What is saved of an open document, only as it is on the screen: another tab can have saved more since (D63, D68). */
+async function savedOf({ id, pages }: DocumentRecord, form: Form, revision: number) {
+  const [stored, edit] = await Promise.all([getDocument(id), getEdit(id)])
+  if (!stored || !edit) throw new OpenError('gone')
+  if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
+  if (isMissing(form, Object.keys(edit.formValues))) throw new OpenError('form-unread')
+  return { stored, edit }
+}
+
+const withPasswords = (id: string, files: readonly OpenFile[]) => files.map((file) => ({ ...file, password: passwords.get(id)?.get(file.id) }))
+const asPdf = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+
+export interface Request {
+  pdf: Blob
+  removed: readonly Removed[]
+  manifest: Manifest
+  /** For the people to compare what they have. */
+  code: string
+}
+
+/** Makes an open document into a request for the people on it to sign, or says what is in its way. */
+export async function makeRequest(
+  record: DocumentRecord,
+  { doc, form }: OpenPdf,
+  revision: number,
+  { title, sender }: { title: string; sender: Omit<Person, 'id'> },
+  signal: AbortSignal,
+): Promise<Request | AskProblem> {
+  const { id, pages } = record
+  const { stored, edit } = await until(signal, savedOf(record, form, revision))
+  const { items, pictures, formValues, people = [] } = edit
+  const shown = await until(signal, Promise.all(pages.map((_, index) => doc.getPage(index + 1))))
+  const boxes = shown.map(({ view, userUnit }, index) => ({ pageId: pages[index].pageId, box: { view, userUnit } }))
+  const manifest = askFor({ title, sender, people, items, pages: boxes })
+  if ('why' in manifest) return manifest
+  const { pdf, removed } = await finish({
+    doc,
+    sources: withPasswords(id, await until(signal, filesOf(stored, pages))),
+    pages,
+    items,
+    pictures,
+    fields: form.fields,
+    values: new Map(Object.entries(formValues)),
+    signer: sender.name.trim(),
+    sessionId: Uint8Array.from(manifest.id.match(/../g)!, (byte) => parseInt(byte, 16)), // so a line under a signature says which request
+    flatten: true,
+    keepFiles: false,
+    request: manifest,
+    signal,
+  })
+  return { pdf: asPdf(pdf), removed, manifest, code: await codeOf(pdf as Uint8Array<ArrayBuffer>) }
+}
+
 /**
- * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12). Only
- * at the revision and with the pages that are on the screen, as another tab can have saved more since (D63, D68).
+ * Makes the finished copy of an open document from what is saved of it, and keeps it with the document (D11, D12).
  * Finishing again with nothing changed gives the same copy, not a second signature.
  */
 export async function finishDocument(
-  { id, pages }: DocumentRecord,
+  document: DocumentRecord,
   { doc, form, redraws }: OpenPdf,
   revision: number,
   choices: FinishChoices,
   signal: AbortSignal,
 ): Promise<Finished> {
+  const { id, pages } = document
   const { signer, keepFiles, seal } = choices
   const flatten = choices.flatten || redraws // or each app would draw the text its own way (D60, D70)
-  const [stored, edit, certificate] = await until(signal, Promise.all([getDocument(id), getEdit(id), seal && ('fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))]))
-  if (!stored || !edit) throw new OpenError('gone')
-  if (edit.revision !== revision || !samePages(edit.pages, pages)) throw new OpenError('not-shown')
-  if (isMissing(form, Object.keys(edit.formValues))) throw new OpenError('form-unread')
+  const { stored, edit } = await until(signal, savedOf(document, form, revision))
+  const certificate = await until(signal, Promise.resolve(seal && ('fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))))
   // Changed in another tab meanwhile, so it isn't what the dialog says.
   const privateKey = certificate && signingKeyOf(certificate)
   if (seal && !(privateKey && isOf(certificate, seal))) throw new OpenError('other-certificate')
@@ -264,7 +318,7 @@ export async function finishDocument(
   const sessionId = createSessionId()
   const { pdf: written, removed } = await finish({
     doc,
-    sources: files.map((file) => ({ ...file, password: passwords.get(id)?.get(file.id) })),
+    sources: withPasswords(id, files),
     pages,
     items,
     pictures,
@@ -277,7 +331,7 @@ export async function finishDocument(
     seal: seal && privateKey && { privateKey, certificateChain: chainOf(certificate), location: seal.location },
     signal,
   })
-  const pdf = new Blob([written as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+  const pdf = asPdf(written)
   const record = { ...made, sessionId, removed, createdAt: Date.now() }
   try {
     // The copy of a locked PDF has no password, so it is only handed over (D32).

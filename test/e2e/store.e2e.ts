@@ -452,6 +452,30 @@ test('saves every change with its undo history, across a reload', async ({ page 
   expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1, history: 1, pictures: 1 })
 })
 
+test('a field is placed only for a person on the list, and goes along when they are taken off it', async ({ page }) => {
+  await open(page)
+  await edit(page, await add(page, 'ask.pdf'))
+  await ready(page)
+  const counts = await page.evaluate((place) => {
+    const { editor } = window
+    const field = () => editor.place(place, { type: 'ask', props: { personId: 'ann', field: 'text', required: true, ink: '#000000' } })
+    const count = () => editor.state.getState().items.length
+    const seen: number[] = []
+    const then = (act: () => void) => {
+      act()
+      seen.push(count())
+    }
+    then(field) // for nobody
+    then(() => editor.ask([{ id: 'ann', name: 'Ann', email: '', ink: '#000000' }]))
+    then(field)
+    then(() => editor.ask([]))
+    then(field) // still in hand as she went
+    then(editor.undo)
+    return seen
+  }, PLACE)
+  expect(counts).toEqual([0, 0, 1, 0, 0, 1])
+})
+
 test('what is typed or held is one step, and never joins one that undo came back to', async ({ page }) => {
   await open(page)
   await edit(page, await add(page, 'held.pdf'))

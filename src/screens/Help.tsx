@@ -2,7 +2,7 @@ import { useEffect, type ReactNode } from 'react'
 import { ArrowLeft, ChevronDown } from 'lucide-react'
 import { LETTER, MOD } from '@/commands'
 import { Button } from '@/components/ui/button'
-import { NAMES, type ItemType } from '@/lib/edit/items'
+import { NAMES, type OwnType } from '@/lib/edit/items'
 
 const LINK = 'rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
 
@@ -128,7 +128,7 @@ export function Help() {
             </Question>
             <Question question="Tools">
               <p className="mb-3">While you're working in the document, press a letter to pick a tool.</p>
-              <Keys rows={Object.entries(LETTER).map(([type, letter]) => [letter, NAMES[type as ItemType]])} />
+              <Keys rows={Object.entries(LETTER).map(([type, letter]) => [letter, NAMES[type as OwnType]])} />
             </Question>
           </Topic>
         </div>

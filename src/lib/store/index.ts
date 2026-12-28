@@ -1,6 +1,6 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
 import { samePages } from '../edit/pages'
-import type { Item, ProfileField, SignatureKind, Step } from '../edit/items'
+import type { Asking, Item, ProfileField, SignatureKind, Step } from '../edit/items'
 import type { DateFormat } from '../edit/text'
 
 // The local data model (§8, D11): sources are the files as they came, never changed; a document is what the
@@ -32,6 +32,8 @@ export interface DocumentRecord {
   items: Item[]
   /** What was filled in on the PDF's own form, by the field's whole name. The others are as the file has them (D70). */
   formValues: Record<string, string>
+  /** Who is asked to sign it, in that order, once somebody is. */
+  people?: readonly Asking[]
   createdAt: number
   updatedAt: number
   /** A small picture of page 1 for Recent, made the first time the document is shown. */
@@ -115,6 +117,8 @@ export interface Edit extends Omit<HistoryRecord, 'documentId'> {
   pages: PageRecord[]
   items: Item[]
   formValues: Record<string, string>
+  /** Left out, they stay as they are. */
+  people?: readonly Asking[]
   pictures: PictureRecord[]
   /** Files that were added. */
   sources: SourceRecord[]
@@ -337,8 +341,8 @@ export async function getEdit(documentId: string): Promise<(Omit<Edit, 'sources'
     tx.objectStore('pictures').getAll(picturesOf(documentId)),
   ])
   if (!document) return undefined
-  const { pages, items, formValues, revision } = document
-  return { pages, items, formValues, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
+  const { pages, items, formValues, people, revision } = document
+  return { pages, items, formValues, people, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
 }
 
 /**
@@ -346,7 +350,7 @@ export async function getEdit(documentId: string): Promise<(Omit<Edit, 'sources'
  * returns the new revision. An added file that no page has any more, also not one that undo or redo brings back, goes. Nothing is written when the stored revision isn't `revision`, as another tab changed it meanwhile (D35).
  */
 export async function saveEdit(documentId: string, revision: number, edit: Edit): Promise<number> {
-  const { pages, items, formValues, undo, redo, pictures, sources } = edit
+  const { pages, items, formValues, people, undo, redo, pictures, sources } = edit
   const tx = (await database()).transaction(['documents', 'history', 'pictures', 'sources'], 'readwrite')
   const documents = tx.objectStore('documents')
   const document = await documents.get(documentId)
@@ -362,7 +366,7 @@ export async function saveEdit(documentId: string, revision: number, edit: Edit)
   const unused = baseId === undefined ? [] : stored.filter((id) => !used.has(id))
   const thumbnail = samePages(pages.slice(0, 1), document.pages.slice(0, 1)) ? document.thumbnail : undefined
   await commit(tx, [
-    () => documents.put({ ...document, ...(baseId !== undefined && { baseId }), thumbnail, pages, items, formValues, revision: revision + 1, updatedAt }),
+    () => documents.put({ ...document, ...(baseId !== undefined && { baseId }), ...(people && { people }), thumbnail, pages, items, formValues, revision: revision + 1, updatedAt }),
     () => tx.objectStore('history').put({ documentId, undo, redo }),
     ...pictures.map((picture) => () => tx.objectStore('pictures').put(picture)),
     ...sources.filter(({ id }) => used.has(id)).map((source) => () => files.put(source)),

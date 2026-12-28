@@ -7,6 +7,9 @@ const place = { pageId: 'p1', x: 1, y: 2, w: 30, h: 10, rotation: 0 }
 const date = { id: 'i1', ...place, type: 'date', props: { day: '2026-12-24', format: 'd MMM yyyy', ink: '#1a1a1a' } }
 const mark = { id: 'i2', ...place, type: 'signature', props: { pictureId: 'pic', ink: '#1a1a1a' } }
 
+const ann = { id: 'p1', name: 'Ann', email: '', ink: '#1d4ed8' }
+const asked = { id: 'i3', ...place, type: 'ask', props: { personId: 'p1', field: 'signature', required: true, ink: '#1d4ed8' } }
+
 /** Records as OpenInk keeps them, with one of everything a restore could trip over. */
 const good = () => ({
   sources: [{ id: 's1', documentId: 'd1', bytes: pdf, name: 'Lease.pdf', pageCount: 2 }],
@@ -20,14 +23,15 @@ const good = () => ({
         { pageId: 'p2', width: 612, height: 792, rotation: 0 },
       ] as unknown[],
       baseId: 's1' as unknown,
-      items: [date, mark] as unknown[],
+      items: [date, mark, asked] as unknown[],
+      people: [ann] as unknown,
       formValues: { 'person.name': 'Jane' } as Record<string, unknown>,
       createdAt: 1,
       updatedAt: 2,
       thumbnail: png as unknown,
     },
   ],
-  history: [{ documentId: 'd1', undo: [[{ at: 0, after: date }], { pages: [], items: [{ at: 1, before: mark }] }, { field: 'person.name', after: 'Jane' }] as unknown[], redo: [] as unknown[] }],
+  history: [{ documentId: 'd1', undo: [[{ at: 0, after: date }], { pages: [], items: [{ at: 1, before: mark }] }, { field: 'person.name', after: 'Jane' }, { people: { before: [], after: [ann] }, items: [] }] as unknown[], redo: [] as unknown[] }],
   pictures: [{ id: 'pic', documentId: 'd1', png: png as unknown }],
   signatures: [{ id: 'g', kind: 'signature', source: 'draw', ink: '#1a1a1a', png: png as unknown, width: 10, height: 5, isDefault: true, createdAt: 1 }],
   profile: { name: 'Jane', idLine: false } as unknown,
@@ -53,6 +57,16 @@ test.each<[string, Parameters<typeof broken>[0]]>([
   ['a page turned by an odd angle', ({ documents }) => (documents[0].pages = [{ pageId: 'p1', width: 1, height: 1, rotation: 45 }])],
   ['a first file that is missing', ({ documents }) => (documents[0].baseId = 'gone')],
   ['a picture that is missing', ({ pictures }) => (pictures[0].id = 'other')],
+  ['a field on a page that is not there', ({ documents }) => ((documents[0].items as { type: string; pageId: string }[]).find(({ type }) => type === 'ask')!.pageId = 'gone')],
+  ['a field for nobody', ({ documents }) => (documents[0].people = [])],
+  ['a field of an unknown kind', ({ documents }) => (documents[0].items = [{ ...asked, props: { ...asked.props, field: 'constructor' } }])],
+  ['a person whose number is none', ({ documents }) => (documents[0].people = [ann, { ...ann, id: '__proto__' }])],
+  ['a person whose ink is no color', ({ documents }) => (documents[0].people = [{ ...ann, ink: 'url(//example.com)' }])],
+  ['two people with one number', ({ documents }) => (documents[0].people = [ann, ann])],
+  ['people to come back to that are no list', ({ history }) => (history[0].undo = [{ people: { before: ann, after: [] }, items: [] }])],
+  ['pages to come back to that also say people', ({ history }) => (history[0].undo = [{ pages: [], items: [], people: 'x' }])],
+  ['pages to come back to that also say a field', ({ history }) => (history[0].undo = [{ pages: [], items: [], field: 1 }])],
+  ['people to come back to that also say a field', ({ history }) => (history[0].undo = [{ people: { before: [], after: [ann] }, items: [], field: undefined }])],
   ['a page to come back to of a file that is missing', ({ history }) => (history[0].undo = [{ pages: [{ at: 0, before: { pageId: 'p3', sourceId: 'gone', sourceIndex: 0, rotation: 0 } }], items: [] }])],
   ['a page to come back to past the end of its file', ({ history }) => (history[0].redo = [{ pages: [{ at: 0, after: { pageId: 'p3', sourceId: 's1', sourceIndex: 2, rotation: 0 } }], items: [] }])],
   ['an item to come back to without its picture', ({ history }) => (history[0].undo = [[{ at: 0, before: { ...mark, props: { ...mark.props, pictureId: 'gone' } } }]])],

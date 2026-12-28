@@ -1,4 +1,5 @@
 import { overlap, type Rect, type Rotation } from './geometry'
+import type { FieldKind, Person } from '../request/layer'
 import type { PageRecord } from '../store'
 import type { DateFormat, FontName } from './text'
 
@@ -23,6 +24,20 @@ export type Content =
   | { type: CoverType; props: { ink: string } }
   | { type: 'image'; props: { /** in its own colours */ pictureId: string } }
   | { type: 'drawing'; props: Drawing & { ink: string } }
+  | { type: 'ask'; props: Asked }
+
+/** A field for somebody else to fill in, in that person's colour. */
+export interface Asked {
+  personId: string
+  field: FieldKind
+  required: boolean
+  ink: string
+}
+
+/** Somebody who is asked to sign, and the colour their fields are shown in here. */
+export interface Asking extends Person {
+  ink: string
+}
 
 /** Lines drawn by hand, upright, on a box of `w` by `h` points that is stretched to the item's. */
 export interface Drawing {
@@ -33,6 +48,8 @@ export interface Drawing {
 }
 
 export type ItemType = Content['type']
+/** What the person places for themselves. */
+export type OwnType = Exclude<ItemType, 'ask'>
 
 /** What says what a person typed. */
 export type Written = Extract<Content, { props: { text: string } }>
@@ -63,6 +80,7 @@ export const NAMES: Record<ItemType, string> = {
   highlight: 'Highlight',
   image: 'Image',
   drawing: 'Drawing',
+  ask: 'Field',
 }
 
 const MARKS = { check: 'M3 13l6 6L21 5', cross: 'M4 4l16 16M20 4L4 20' }
@@ -87,6 +105,25 @@ function smooth(points: readonly number[]) {
 
 export const isCover = (content: Content): content is Extract<Content, { type: CoverType }> => content.type === 'whiteout' || content.type === 'highlight'
 
+/** Whether it is a box that takes any shape. */
+export const isBox = (content: Content) => isCover(content) || content.type === 'ask'
+
+/** What each field for somebody else is called. */
+export const FIELD_NAMES: Record<FieldKind, string> = {
+  signature: 'Signature',
+  initials: 'Initials',
+  date: 'Date',
+  name: 'Name',
+  text: 'Text',
+  checkbox: 'Checkbox',
+}
+
+/** What is written in a field for somebody else. */
+export const askSays = ({ field, required }: Asked, who?: string) => `${who ? `${who} · ` : ''}${FIELD_NAMES[field]}${required ? '' : ' (optional)'}`
+
+/** What an item is called: a field for somebody else by what it asks for. */
+export const nameOf = (content: Content) => (content.type === 'ask' ? `${FIELD_NAMES[content.props.field]} field` : NAMES[content.type])
+
 /** What whiteout is not (D15). */
 export const COVERS = "Covers what's underneath. It doesn't delete it."
 
@@ -107,13 +144,19 @@ export interface Patch<T> {
 }
 
 /** What one undo takes back. */
-export type Step = Patch<Item>[] | PageStep | FieldStep
+export type Step = Patch<Item>[] | PageStep | FieldStep | PeopleStep
 
 /** A field of the PDF's own form filled in, by its whole name. Without a value it is as the file has it. */
 export interface FieldStep {
   field: string
   before?: string
   after?: string
+}
+
+/** A change of who is asked to sign, and of the fields of those who no longer are. */
+export interface PeopleStep {
+  people: { before: readonly Asking[]; after: readonly Asking[] }
+  items: Patch<Item>[]
 }
 
 /** A change of the pages, and of what was on them. */
@@ -140,13 +183,14 @@ export function fillStep(steps: readonly Step[], step: FieldStep, held: boolean)
 
 /**
  * Puts an item in front of the next one on its page that it overlaps, or behind it (-1), so that it shows. Undefined
- * where there is none. Only what an item shows itself counts, not the line under a signature.
+ * where there is none. Only what an item shows itself counts, not the line under a signature. Fields for others are over
+ * all else, so those and the rest never pass each other.
  */
 export function passNext(items: readonly Item[], id: string, by: 1 | -1): Patch<Item>[] | undefined {
   const at = items.findIndex((item) => item.id === id)
   const item = items[at]
   for (let to = at + by; item && items[to]; to += by) {
-    if (items[to].pageId === item.pageId && overlap(items[to], item)) return [{ at, before: item }, { at: to, after: item }]
+    if (items[to].pageId === item.pageId && (items[to].type === 'ask') === (item.type === 'ask') && overlap(items[to], item)) return [{ at, before: item }, { at: to, after: item }]
   }
   return undefined
 }

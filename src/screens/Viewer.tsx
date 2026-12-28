@@ -25,6 +25,7 @@ import {
   Type,
   Undo2,
   UserRound,
+  UsersRound,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -33,17 +34,20 @@ import { LETTER, LETTERS, MOD, useCommands } from '@/commands'
 import { FieldDialog, type Asking } from '@/components/FieldDialog'
 import { FinishDialog } from '@/components/FinishDialog'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
+import { PeopleDialog } from '@/components/PeopleDialog'
+import { SendDialog } from '@/components/SendDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor, type ShowPages } from '@/lib/edit/editor'
 import { dropAt, keepOn, LEAST, pageAt, pointOn, toColumn, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
-import { HIGHLIGHTS, isCover, isWritten, NAMES, type Content, type ItemType } from '@/lib/edit/items'
+import { FIELD_NAMES, HIGHLIGHTS, isBox, isWritten, nameOf, NAMES, type Asking as Person, type Content, type OwnType } from '@/lib/edit/items'
 import { samePages } from '@/lib/edit/pages'
 import { fitIn, isIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS, openPicture } from '@/lib/ink'
 import { PdfView, type OpenPdf } from '@/lib/render'
+import type { FieldKind } from '@/lib/request/layer'
 import {
   getProfile,
   isPersisted,
@@ -56,7 +60,8 @@ import {
   type Profile,
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, explainPhoto, finishDocument, hasFiles, openDocument, openPages } from '@/opening'
+import { explain, explainPhoto, finishDocument, hasFiles, makeRequest, openDocument, openPages } from '@/opening'
+import { AskBar } from '@/screens/AskBar'
 import { DrawOnPage } from '@/screens/DrawOnPage'
 import { FormFields } from '@/screens/FormFields'
 import { Ghost } from '@/screens/ItemFace'
@@ -96,6 +101,18 @@ interface Placing {
   width: number
   height: number
   png?: Blob
+  /** The name of the person a field is for. */
+  who?: string
+}
+
+// The tools that place a field for somebody else, while others are asked, and how large it starts out.
+const FIELDS: Partial<Record<OwnType, { field: FieldKind; width: number; height: number }>> = {
+  signature: { field: 'signature', width: 160, height: 40 },
+  initials: { field: 'initials', width: 56, height: 28 },
+  date: { field: 'date', width: 100, height: 20 },
+  name: { field: 'name', width: 160, height: 20 },
+  text: { field: 'text', width: 160, height: 20 },
+  check: { field: 'checkbox', width: 14, height: 14 },
 }
 
 const signatureToPlace = ({ id, kind, ink, png, width, height }: NewSignature, idLine = true): Placing => {
@@ -106,6 +123,11 @@ const signatureToPlace = ({ id, kind, ink, png, width, height }: NewSignature, i
 const textToPlace = (content: Content): Placing => {
   const { w, h } = boxFor(textOf(content) ?? '', TEXT_SIZE)
   return { content, width: w, height: h }
+}
+
+const fieldToPlace = ({ field, width, height }: NonNullable<(typeof FIELDS)[OwnType]>, { id, name, ink }: Person): Placing => {
+  // A box that has to be ticked is the exception, and Properties can say so.
+  return { content: { type: 'ask', props: { personId: id, field, required: field !== 'checkbox', ink } }, width, height, who: name }
 }
 
 /** A PNG or JPEG file, in its own colours. */
@@ -123,7 +145,7 @@ async function imageToPlace(file: File): Promise<Placing> {
 type Hover = StoreApi<{ at?: { x: number; y: number }; over: boolean }>
 
 // What the hint calls it.
-const WHAT: Record<ItemType, string> = {
+const WHAT: Record<OwnType, string> = {
   signature: 'your signature goes',
   initials: 'your initials go',
   date: 'the date goes',
@@ -139,6 +161,8 @@ const WHAT: Record<ItemType, string> = {
   image: 'the image goes',
   drawing: 'the drawing goes',
 }
+
+const goes = (content: Content) => (content.type === 'ask' ? `the ${nameOf(content).toLowerCase()} goes` : WHAT[content.type])
 
 /** The page in view, and how many points down it the middle of the view is, which can be above or below it. */
 function placeIn({ view, record }: Shown, { scrollTop, clientHeight }: HTMLElement) {
@@ -172,7 +196,7 @@ export function Viewer({ id }: { id: string }) {
   const panel = useRef<HTMLElement>(null)
   const choice = useRef(0) // counts the tools chosen
   // A press on a tool, which a drag makes a choice of it.
-  const rail = useRef<{ type: ItemType; button: HTMLElement; x: number; y: number; moved: boolean; what?: Promise<Placing | undefined>; turn?: number }>(undefined)
+  const rail = useRef<{ type: OwnType; button: HTMLElement; x: number; y: number; moved: boolean; what?: Promise<Placing | undefined>; turn?: number }>(undefined)
   const toolClick = useRef(true) // false for the click that ends a drag
   const [hover] = useState<Hover>(() => createStore(() => ({ over: false })))
   const [carried, setCarried] = useState<Placing>() // dragged from a tool
@@ -184,6 +208,11 @@ export function Viewer({ id }: { id: string }) {
   const [asking, setAsking] = useState<Asking>()
   const [askOpen, setAskOpen] = useState(false)
   const [finishOpen, setFinishOpen] = useState(false)
+  const [forOthers, setForOthers] = useState(false) // the tools place fields for others
+  const [who, setWho] = useState<string>() // whose, or the first person's
+  const [peopleOpen, setPeopleOpen] = useState(false)
+  const [sendOpen, setSendOpen] = useState(false)
+  const askButton = useRef<HTMLButtonElement>(null)
   const finishButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Profile>()
   const [placing, setPlacing] = useState<Placing>() // until the person says where
@@ -331,8 +360,10 @@ export function Viewer({ id }: { id: string }) {
   const state = shown?.editor.state
   useEffect(
     () =>
-      state?.subscribe(({ selected, mode }) => {
+      state?.subscribe(({ selected, mode, people }, before) => {
         if (!selected.length) setPropertiesOpen(false)
+        // A field in hand may be for somebody who is no longer asked.
+        if (people !== before.people) setPlacing((now) => (now?.content.type === 'ask' ? undefined : now))
         if (mode !== 'edit') {
           setWriting(undefined)
           setDrawing(false)
@@ -397,10 +428,18 @@ export function Viewer({ id }: { id: string }) {
    * What to place: the default signature or initials, today's date, or what the profile has. Asks for what isn't there
    * yet, and to `change` it, and then gives nothing: what is made there is placed as a click on its tool would.
    */
-  const choose = async (type: ItemType, change = false, skips = false): Promise<Placing | undefined> => {
+  const choose = async (type: OwnType, change = false, skips = false): Promise<Placing | undefined> => {
     setPropertiesOpen(false)
     setDrawing(false)
     const turn = ++choice.current
+    const field = forOthers && FIELDS[type]
+    if (field) {
+      const { people } = shown!.editor.state.getState()
+      const person = people.find(({ id }) => id === who) ?? people.at(0)
+      if (person) return fieldToPlace(field, person)
+      setPlacing(undefined)
+      return void setPeopleOpen(true) // an undo can take everybody off the list
+    }
     if (type === 'drawing') {
       setPlacing(undefined)
       lastDrawing.current = new Map()
@@ -449,7 +488,7 @@ export function Viewer({ id }: { id: string }) {
       if (turn === choice.current) setBadImage(explainPhoto(error))
     }
   }
-  const chooseToPlace = (type: ItemType, change = false) => void choose(type, change).then((what) => what && startPlacing(what))
+  const chooseToPlace = (type: OwnType, change = false) => void choose(type, change).then((what) => what && startPlacing(what))
 
   /** Gives a chosen item the focus, or the document when none is drawn. */
   const focusItem = () => {
@@ -493,11 +532,19 @@ export function Viewer({ id }: { id: string }) {
       const blank = { ...content, props: { ...content.props, text: '' } }
       return write({ id: crypto.randomUUID(), pageId, content: blank, x: dropped.x, y: dropped.y, size: TEXT_SIZE }, { x, y })
     }
-    // Exactly on top of another, it would look as if nothing happened, and print twice.
-    const others = editor.state.getState().items.flatMap((item) => (item.pageId === pageId ? [toShown(item, page)] : []))
-    const taken = (rect: Rect) => others.some(({ x, y }) => Math.abs(x - rect.x) < 0.5 && Math.abs(y - rect.y) < 0.5)
+    const others = editor.state.getState().items.filter((item) => item.pageId === pageId)
     let rect = dropped
-    for (let tries = 0; tries < 20 && taken(rect); tries++) rect = beside(page, rect, below)
+    if (content.type === 'ask') {
+      // No two fields may overlap, so one that would goes under what is there.
+      const fields = others.filter(({ type }) => type === 'ask').map((item) => toShown(item, page))
+      const over = ({ x, y, w, h }: Rect) => fields.find((one) => x < one.x + one.w && one.x < x + w && y < one.y + one.h && one.y < y + h)
+      for (let tries = 0, under = over(rect); tries < 20 && under; tries++, under = over(rect)) rect = keepOn(page, { ...rect, y: under.y + under.h + 4 })
+    } else {
+      // Exactly on top of another, it would look as if nothing happened, and print twice.
+      const places = others.map((item) => toShown(item, page))
+      const taken = (rect: Rect) => places.some(({ x, y }) => Math.abs(x - rect.x) < 0.5 && Math.abs(y - rect.y) < 0.5)
+      for (let tries = 0; tries < 20 && taken(rect); tries++) rect = beside(page, rect, below)
+    }
     putDown(page, rect, content, png)
   }
   const putDown = (page: ShownPage, rect: Rect, content: Content, png?: Blob) => {
@@ -509,8 +556,8 @@ export function Viewer({ id }: { id: string }) {
     focusItem() // so the arrow keys move it
   }
 
-  // Pressing and dragging with a cover in hand draws it to size, as in any drawing app. A finger scrolls.
-  const cover = placing && isCover(placing.content) ? placing.content : undefined
+  // Pressing and dragging with a cover or a field in hand draws it to size, as in any drawing app. A finger scrolls.
+  const cover = placing && isBox(placing.content) ? placing.content : undefined
   const inColumn = (event: PointerEvent) => {
     const { top, left } = view!.overlay.getBoundingClientRect()
     return { top: event.clientY - top, left: event.clientX - left }
@@ -554,7 +601,7 @@ export function Viewer({ id }: { id: string }) {
   }
 
   /** As choose, but waits for what is asked for: undefined where the person cancels, or chooses another tool meanwhile. */
-  const askFor = async (type: ItemType, skips: boolean): Promise<Placing | 'skip' | undefined> => {
+  const askFor = async (type: OwnType, skips: boolean): Promise<Placing | 'skip' | undefined> => {
     const chosen = choose(type, false, skips)
     const turn = choice.current
     const what = await chosen
@@ -567,7 +614,7 @@ export function Viewer({ id }: { id: string }) {
     if (!shown) return
     const { editor, view } = shown
     const types = SPOT_TYPES.filter((type) => spots.some((spot) => spot.type === type))
-    const known = new Map<ItemType, Placing>()
+    const known = new Map<OwnType, Placing>()
     for (const type of types) {
       const what = await askFor(type, types.length > 1)
       if (!what) return
@@ -621,7 +668,7 @@ export function Viewer({ id }: { id: string }) {
   }
   // Pressing a tool and dragging chooses it, and places it where it is let go (D54).
   const fromTool = {
-    onPointerDown: (event: PointerEvent<HTMLElement>, type: ItemType) => {
+    onPointerDown: (event: PointerEvent<HTMLElement>, type: OwnType) => {
       toolClick.current = true
       if (event.button !== 0 || !event.isPrimary) return
       rail.current = { type, button: event.currentTarget, x: event.clientX, y: event.clientY, moved: false }
@@ -675,6 +722,35 @@ export function Viewer({ id }: { id: string }) {
     stopCarrying()
   }
 
+  /** Goes over to placing fields for others, once somebody is asked. */
+  const askOthers = () => {
+    if (!shown || shown.editor.state.getState().mode !== 'edit') return
+    if (!shown.editor.state.getState().people.length) return setPeopleOpen(true)
+    ++choice.current
+    ++search.current
+    setPlacing(undefined)
+    setDrawing(false)
+    setSuggesting(false)
+    setLooking(false)
+    setPropertiesOpen(false)
+    setForOthers(true)
+    scroller.current?.focus({ preventScroll: true })
+  }
+  const stopAsking = () => {
+    ++choice.current
+    setPlacing(undefined)
+    setForOthers(false)
+    scroller.current?.focus({ preventScroll: true })
+  }
+  /** Chooses these items, and goes to the page of the first. */
+  const showItems = (ids: string[]) => {
+    if (!shown) return
+    const { editor, record, view } = shown
+    const first = editor.state.getState().items.find(({ id }) => id === ids[0])
+    editor.select(ids)
+    if (first) view.scrollToPage(record.pages.findIndex(({ pageId }) => pageId === first.pageId) + 1)
+  }
+
   /** What is chosen, placed again a little beside where it is. */
   const duplicate = () => {
     if (!shown) return
@@ -726,7 +802,7 @@ export function Viewer({ id }: { id: string }) {
   }
 
   /** Chooses a tool with no place in mind: its content goes in the middle of the view. */
-  const placeByName = (type: ItemType) => {
+  const placeByName = (type: OwnType) => {
     tool.current = scroller.current
     void choose(type).then((what) => what && placeInMiddle(what))
   }
@@ -742,8 +818,16 @@ export function Viewer({ id }: { id: string }) {
     return [
       ...(mode === 'edit'
         ? [
-            ...TOOLS.map(({ type, icon }) => ({ name: NAMES[type], icon, keys: LETTER[type], run: inDocument(() => placeByName(type)) })),
-            { name: 'Suggested spots', icon: Sparkles, run: inDocument(() => void suggest()) },
+            ...TOOLS.filter(({ type }) => !forOthers || FIELDS[type]).map(({ type, icon }) => ({ name: NAMES[type], icon, keys: LETTER[type], run: inDocument(() => placeByName(type)) })),
+            ...(forOthers
+              ? [
+                  { name: 'People who sign', icon: UsersRound, run: () => setPeopleOpen(true) },
+                  { name: 'Send for signing', icon: Mail, run: () => setSendOpen(true) },
+                ]
+              : [
+                  { name: 'Suggested spots', icon: Sparkles, run: inDocument(() => void suggest()) },
+                  { name: 'Ask others to sign', icon: UsersRound, run: askOthers },
+                ]),
             ...(undo.length ? [{ name: 'Undo', icon: Undo2, keys: `${MOD}Z`, run: inDocument(editor.undo) }] : []),
             ...(redo.length ? [{ name: 'Redo', icon: Redo2, keys: `${MOD}Y`, run: inDocument(editor.redo) }] : []),
             { name: 'Finish and download', icon: Download, run: () => setFinishOpen(true) },
@@ -770,13 +854,13 @@ export function Viewer({ id }: { id: string }) {
     }
     const target = event.target instanceof Element ? event.target : undefined
     // The signature pad has its own undo, and a menu its own keys.
-    const editing = !pickerOpen && !askOpen && !finishOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
+    const editing = !pickerOpen && !askOpen && !finishOpen && !peopleOpen && !sendOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
     const command = event.ctrlKey || event.metaKey
     // In the document, not in a field or a dialog (WCAG 2.1.4).
     const typing = target?.matches('input, textarea, select, [contenteditable]')
     const letter = !command && !event.altKey && !event.repeat && editing && !typing && scroller.current?.contains(target ?? null)
     const type = letter && LETTERS[event.key.toLowerCase()]
-    if (type) {
+    if (type && (!forOthers || FIELDS[type])) {
       event.preventDefault()
       return placeByName(type)
     }
@@ -853,12 +937,18 @@ export function Viewer({ id }: { id: string }) {
         )}
         {shown && !error && (
           <Changes editor={shown.editor}>
+            {!forOthers && (
+              <Button ref={askButton} variant="outline" className="ml-1 max-md:px-2 pointer-coarse:min-w-11" title="Ask others to sign" onClick={askOthers}>
+                <UsersRound className="size-5" strokeWidth={1.5} aria-hidden />
+                <span className="max-md:sr-only">Ask others to sign</span>
+              </Button>
+            )}
             <Button
               ref={finishButton}
               className="ml-1"
-              onClick={() => shown.editor.state.getState().mode === 'edit' && setFinishOpen(true)}
+              onClick={() => shown.editor.state.getState().mode === 'edit' && (forOthers ? setSendOpen : setFinishOpen)(true)}
             >
-              Finish
+              {forOthers ? 'Send' : 'Finish'}
             </Button>
           </Changes>
         )}
@@ -921,6 +1011,7 @@ export function Viewer({ id }: { id: string }) {
           <Tools
             editor={shown.editor}
             covered={propertiesOpen}
+            forOthers={forOthers}
             onChoose={(type, button, keyboard) => {
               if (!keyboard && !toolClick.current) return void (toolClick.current = true)
               tool.current = button
@@ -997,7 +1088,7 @@ export function Viewer({ id }: { id: string }) {
               <div
                 aria-hidden
                 className={cn('absolute z-10 outline outline-paper-accent forced-color-adjust-none', cover.type === 'highlight' && 'mix-blend-multiply')}
-                style={{ ...toColumn(stretched.rect, stretched.page), backgroundColor: cover.props.ink }}
+                style={{ ...toColumn(stretched.rect, stretched.page), backgroundColor: cover.type === 'ask' ? '#fff' : cover.props.ink }}
               />,
               shown.view.overlay,
             )}
@@ -1024,17 +1115,20 @@ export function Viewer({ id }: { id: string }) {
             {shown && suggesting && !placing && !drawing && !error && (
               <SpotsBar editor={shown.editor} suggested={suggested} looking={looking} onFill={(spots) => void fill(spots)} onDone={stopSuggesting} />
             )}
+            {shown && forOthers && !placing && !error && (
+              <AskBar editor={shown.editor} who={who} onWho={setWho} onPeople={() => setPeopleOpen(true)} onDone={stopAsking} />
+            )}
             {placing && !error && (
               <div className={BAR}>
                 <p className="text-pretty">
                   <span className="pointer-coarse:hidden">
-                    {cover ? 'Click or drag' : 'Click'} where {WHAT[placing.content.type]}, or press Enter to put{' '}
+                    {cover ? 'Click or drag' : 'Click'} where {goes(placing.content)}, or press Enter to put{' '}
                     {placing.content.type === 'initials' ? 'them' : 'it'} in the middle.
                   </span>
-                  <span className="hidden pointer-coarse:inline">Tap where {WHAT[placing.content.type]}.</span>
+                  <span className="hidden pointer-coarse:inline">Tap where {goes(placing.content)}.</span>
                 </p>
-                {('pictureId' in placing.content.props || (isWritten(placing.content) && placing.content.type !== 'text')) && (
-                  <Button variant="ghost" onClick={() => chooseToPlace(placing.content.type, true)}>
+                {placing.content.type !== 'ask' && ('pictureId' in placing.content.props || (isWritten(placing.content) && placing.content.type !== 'text')) && (
+                  <Button variant="ghost" onClick={() => chooseToPlace(placing.content.type as OwnType, true)}>
                     Change
                   </Button>
                 )}
@@ -1162,6 +1256,34 @@ export function Viewer({ id }: { id: string }) {
           onClosed={() => finishButton.current?.focus()}
         />
       )}
+      {shown && (
+        <PeopleDialog
+          open={peopleOpen}
+          editor={shown.editor}
+          profile={profile}
+          onDone={() => {
+            setPeopleOpen(false)
+            askOthers()
+          }}
+          onClose={() => setPeopleOpen(false)}
+          onClosed={() => (forOthers ? scroller : askButton).current?.focus({ preventScroll: true })}
+        />
+      )}
+      {shown && (
+        <SendDialog
+          open={sendOpen}
+          editor={shown.editor}
+          title={shown.record.title}
+          locked={shown.locked}
+          pdf={shown.pdf}
+          profile={profile}
+          onProfile={keepProfile}
+          make={(what, signal) => makeRequest(shown.record, shown.pdf, shown.editor.revision, what, signal)}
+          onShow={showItems}
+          onClose={() => setSendOpen(false)}
+          onClosed={() => finishButton.current?.focus()}
+        />
+      )}
       <FieldDialog
         open={askOpen}
         asking={asking}
@@ -1247,7 +1369,7 @@ function EditNotice({ editor, onDone }: { editor: Editor; onDone: () => void }) 
 }
 
 // `more` ones are in a second row on a phone, which More opens.
-const TOOLS: { type: ItemType; icon: LucideIcon; more?: boolean }[] = [
+const TOOLS: { type: OwnType; icon: LucideIcon; more?: boolean }[] = [
   { type: 'signature', icon: Signature },
   { type: 'initials', icon: CaseUpper },
   { type: 'date', icon: CalendarDays },
@@ -1264,19 +1386,21 @@ const TOOLS: { type: ItemType; icon: LucideIcon; more?: boolean }[] = [
   { type: 'drawing', icon: Pencil, more: true },
 ]
 // Where the whole name is too wide for a phone.
-const SHORT: Partial<Record<ItemType, string>> = { check: 'Check', drawing: 'Draw' }
+const SHORT: Partial<Record<OwnType, string>> = { check: 'Check', drawing: 'Draw' }
 const FIRST_MORE = TOOLS.findIndex(({ more }) => more)
 
 interface ToolsProps {
   editor: Editor
   /** The properties are open, which on a phone take their place: there is no room for both and the page. */
   covered: boolean
+  /** They place fields for others. */
+  forOthers: boolean
   suggesting: boolean
   onSuggest: () => void
   /** A click, or a key (`keyboard`), on a tool. */
-  onChoose: (type: ItemType, button: HTMLElement, keyboard: boolean) => void
+  onChoose: (type: OwnType, button: HTMLElement, keyboard: boolean) => void
   dragging: {
-    onPointerDown: (event: PointerEvent<HTMLElement>, type: ItemType) => void
+    onPointerDown: (event: PointerEvent<HTMLElement>, type: OwnType) => void
     onPointerMove: (event: PointerEvent<HTMLElement>) => void
     onPointerUp: (event: PointerEvent<HTMLElement>) => void
     onPointerCancel: () => void
@@ -1284,7 +1408,7 @@ interface ToolsProps {
 }
 
 /** What can be put on a page: down the left side, or along the bottom on a phone. */
-function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
+function Tools({ editor, covered, forOthers, suggesting, onSuggest, onChoose, dragging: { onPointerDown, ...dragging } }: ToolsProps) {
   const mode = useStore(editor.state, (state) => state.mode)
   const [more, setMore] = useState(false)
   const moreButton = useRef<HTMLButtonElement>(null)
@@ -1305,44 +1429,49 @@ function Tools({ editor, covered, suggesting, onSuggest, onChoose, dragging: { o
       }}
       onPointerDown={(event) => onPointerDown(event, type)}
       {...dragging}
-      className={cn(look, hides && inMore)}
+      className={cn(look, hides && !forOthers && inMore)}
     >
       <Icon className="size-5" strokeWidth={1.5} aria-hidden />
-      {SHORT[type] ?? NAMES[type]}
+      {(forOthers && FIELDS[type] && FIELD_NAMES[FIELDS[type].field]) || (SHORT[type] ?? NAMES[type])}
     </Button>
   )
+  const own = !forOthers
   return (
     // The second row opens above the first, so More stays under the finger. It is before what it opens, to a screen reader too.
     <div
       role="region"
-      aria-label="Tools"
+      aria-label={own ? 'Tools' : 'Fields for others'}
       className={cn(
         'flex shrink-0 border-t p-1 max-sm:touch-none max-sm:flex-wrap-reverse sm:w-22 sm:touch-pan-y sm:flex-col sm:overflow-y-auto sm:border-t-0 sm:border-r sm:p-2 sm:[scrollbar-width:thin]',
         covered && 'max-sm:hidden',
       )}
     >
-      {TOOLS.slice(0, FIRST_MORE).map(button)}
-      <Button ref={moreButton} variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'order-1 sm:hidden')}>
-        <Ellipsis className="size-5" strokeWidth={1.5} aria-hidden />
-        More
-      </Button>
-      {TOOLS.slice(FIRST_MORE).map(button)}
-      <Button
-        variant="ghost"
-        disabled={mode !== 'edit'}
-        title="Suggested spots"
-        aria-pressed={suggesting}
-        onClick={() => {
-          setMore(false)
-          onSuggest()
-        }}
-        className={cn(look, inMore, 'aria-pressed:bg-primary/10 aria-pressed:text-primary')}
-      >
-        <Sparkles className="size-5" strokeWidth={1.5} aria-hidden />
-        <span>
-          Suggest<span className="sr-only"> spots</span>
-        </span>
-      </Button>
+      {(own ? TOOLS.slice(0, FIRST_MORE) : TOOLS.filter(({ type }) => FIELDS[type])).map(button)}
+      {own && (
+        <>
+          <Button ref={moreButton} variant="ghost" aria-expanded={more} onClick={() => setMore(!more)} className={cn(look, 'order-1 sm:hidden')}>
+            <Ellipsis className="size-5" strokeWidth={1.5} aria-hidden />
+            More
+          </Button>
+          {TOOLS.slice(FIRST_MORE).map(button)}
+          <Button
+            variant="ghost"
+            disabled={mode !== 'edit'}
+            title="Suggested spots"
+            aria-pressed={suggesting}
+            onClick={() => {
+              setMore(false)
+              onSuggest()
+            }}
+            className={cn(look, inMore, 'aria-pressed:bg-primary/10 aria-pressed:text-primary')}
+          >
+            <Sparkles className="size-5" strokeWidth={1.5} aria-hidden />
+            <span>
+              Suggest<span className="sr-only"> spots</span>
+            </span>
+          </Button>
+        </>
+      )}
     </div>
   )
 }
@@ -1362,12 +1491,12 @@ const pictures = new WeakMap<Blob, string>()
 const pictureOf = (png: Blob) => pictures.get(png) ?? pictures.set(png, URL.createObjectURL(png)).get(png)!
 
 /** What is about to be placed, under the pointer. */
-function Following({ what: { content, png, width, height }, onlyOver, hover, shownPages, column, signer }: FollowingProps) {
+function Following({ what: { content, png, width, height, who }, onlyOver, hover, shownPages, column, signer }: FollowingProps) {
   const { at, over } = useStore(hover)
   const pages = useStore(shownPages, (state) => state.pages)
   const picture = png && pictureOf(png)
   if (!at || (onlyOver && !over)) return null
-  return <Ghost size={{ width, height }} faint={!over} {...{ content, picture, signer, pages, column, at }} />
+  return <Ghost size={{ width, height }} faint={!over} {...{ content, picture, signer, who, pages, column, at }} />
 }
 
 interface NoticeProps {

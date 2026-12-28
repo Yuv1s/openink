@@ -2,6 +2,7 @@ import { DATE_FORMATS } from '../edit/text'
 import { MOST_LETTERS, MOST_WRITTEN } from '../edit/form'
 import { MOST_PAGES } from '../edit/pages'
 import type { Step } from '../edit/items'
+import { MOST_PEOPLE } from '../request/manifest'
 import type { DocumentRecord, Everything, Profile, SourceRecord } from '../store'
 import { MAX_CHAIN_BYTES } from '../sign/problem'
 import { BackupError } from './file'
@@ -42,6 +43,7 @@ const PROPS: Record<string, Check> = {
   date: shape({ day, format: oneOf(...DATE_FORMATS), ink: color }),
   text: shape({ text, ink: color, font: maybe(text) }),
   image: shape({ pictureId: id }),
+  ask: shape({ personId: (value) => personId(value), field: oneOf('signature', 'initials', 'date', 'name', 'text', 'checkbox'), required: yes, ink: color }),
   drawing: shape({ strokes: list((line) => list(number)(line) && (line as number[]).length >= 2 && (line as number[]).length % 2 === 0), w: size, h: size, ink: color }),
   ...Object.fromEntries(['name', 'email', 'company', 'title'].map((type) => [type, shape({ text, ink: color })])),
   ...Object.fromEntries(['check', 'cross', 'whiteout', 'highlight'].map((type) => [type, shape({ ink: color })])),
@@ -51,8 +53,22 @@ const item = both(
   (value) => record(value) && typeof value.type === 'string' && Object.hasOwn(PROPS, value.type) && PROPS[value.type](value.props),
 )
 
+const personId: Check = (value) => typeof value === 'string' && /^p\d{1,4}$/.test(value)
+const people = both(
+  list(shape({ id: personId, name: text, email: text, ink: color }), MOST_PEOPLE),
+  (value) => new Set((value as { id: string }[]).map(({ id }) => id)).size === (value as unknown[]).length,
+)
+
 const patches = (check: Check) => list(both(shape({ at: count, before: maybe(check), after: maybe(check) }), (patch) => record(patch) && !!(patch.before ?? patch.after)))
-const step = either(patches(item), shape({ pages: patches(page), items: patches(item) }), shape({ field: text, before: maybe(filled), after: maybe(filled) }))
+/** One kind of step, which the editor tells from the others by the name that only it has. */
+const stepOf = (kind: 'pages' | 'field' | 'people', fields: Record<string, Check>) =>
+  both(shape(fields), (value) => ['pages', 'field', 'people'].every((name) => name === kind || !Object.hasOwn(value as object, name)))
+const step = either(
+  patches(item),
+  stepOf('pages', { pages: patches(page), items: patches(item) }),
+  stepOf('field', { field: text, before: maybe(filled), after: maybe(filled) }),
+  stepOf('people', { people: shape({ before: people, after: people }), items: patches(item) }),
+)
 
 const signed = shape({
   revision,
@@ -78,6 +94,7 @@ const everything = shape({
       baseId: maybe(id),
       items: list(item),
       formValues: (value) => record(value) && Object.values(value).every(filled) && Object.values(value).join('').length <= MOST_WRITTEN * 5,
+      people: maybe(people),
       createdAt: number,
       updatedAt: number,
       thumbnail: maybe(file('image/png')),
@@ -114,15 +131,16 @@ const everything = shape({
 const sides = <T,>({ before, after }: { before?: T; after?: T }) => [before, after].filter((side) => side !== undefined)
 
 /** Whether every file and picture that a document shows is there, or would show after an undo or a redo. */
-function isWhole({ id, pages, items, baseId }: DocumentRecord, steps: readonly Step[], sources: Map<string, SourceRecord>, pictures: Set<string>) {
+function isWhole({ id, pages, items, people, baseId }: DocumentRecord, steps: readonly Step[], sources: Map<string, SourceRecord>, pictures: Set<string>) {
   const fileOf = (sourceId: string) => {
     const source = sources.get(sourceId)
     return source?.documentId === id ? source : undefined
   }
   return (
     (baseId === undefined || !!fileOf(baseId)) &&
+    items.every((item) => item.type !== 'ask' || (!!people?.some(({ id }) => id === item.props.personId) && pages.some(({ pageId }) => pageId === item.pageId))) &&
     [...pages, ...steps.flatMap((step) => ('pages' in step ? step.pages.flatMap(sides) : []))].every((page) => !('sourceId' in page) || page.sourceIndex < (fileOf(page.sourceId)?.pageCount ?? 0)) &&
-    [...items, ...steps.flatMap((step) => ('field' in step ? [] : ('pages' in step ? step.items : step).flatMap(sides)))].every(({ props }) => !('pictureId' in props) || pictures.has(`${id} ${props.pictureId}`))
+    [...items, ...steps.flatMap((step) => ('field' in step ? [] : ('items' in step ? step.items : step).flatMap(sides)))].every(({ props }) => !('pictureId' in props) || pictures.has(`${id} ${props.pictureId}`))
   )
 }
 

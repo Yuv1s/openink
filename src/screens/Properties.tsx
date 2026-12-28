@@ -1,16 +1,17 @@
 import { useId, useRef, useState, type ChangeEvent, type CompositionEvent, type RefObject } from 'react'
 import { CopyPlus, Lock, LockOpen, Trash2, X } from 'lucide-react'
 import { useStore } from 'zustand'
-import { Choice } from '@/components/Field'
+import { Choice, Tick } from '@/components/Field'
 import { InkRow } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import type { Change, Editor } from '@/lib/edit/editor'
 import { keepOn, LEAST, toShown, upright, type Paper } from '@/lib/edit/geometry'
-import { COVERS, HIGHLIGHTS, inkOf, isCover, NAMES, type Item } from '@/lib/edit/items'
+import { COVERS, HIGHLIGHTS, inkOf, isBox, nameOf, type Item } from '@/lib/edit/items'
 import { boxFor, breakLines, fontOf, formatsFor, roomAcross, roomBelow, showBroken, sizeIn, textOf, type DateFormat, type FontName } from '@/lib/edit/text'
 import { onEveryPage } from '@/lib/edit/together'
 import { INKS } from '@/lib/ink'
+import { mayBeOptional } from '@/lib/request/ask'
 import type { PdfView } from '@/lib/render'
 import type { PageRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -68,6 +69,7 @@ interface DetailsProps extends Pick<PropertiesProps, 'view' | 'pages' | 'editor'
 function Details({ chosen, page, view, pages, editor, scroller, onClose, onFormat }: DetailsProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const id = useId()
+  const people = useStore(editor.state, (state) => state.people)
   useFocusBack(wrapper, scroller)
   const one = chosen.length === 1 && page ? chosen[0] : undefined
   const locked = chosen.every((item) => item.locked)
@@ -76,7 +78,7 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
   // Together they have only the colours that suit them all.
   const colors = chosen.every(({ type }) => type === 'highlight')
     ? HIGHLIGHTS
-    : chosen.every((item) => inkOf(item) && !isCover(item))
+    : chosen.every((item) => inkOf(item) && !isBox(item))
       ? INKS
       : undefined
 
@@ -100,7 +102,7 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
   return (
     <div ref={wrapper} className="grid gap-5 max-sm:gap-3">
       <div className="flex min-h-9 items-center justify-between">
-        <h2 className="font-medium text-balance">{chosen.length === 1 ? NAMES[chosen[0].type] : `${chosen.length} items`}</h2>
+        <h2 className="font-medium text-balance">{chosen.length === 1 ? nameOf(chosen[0]) : `${chosen.length} items`}</h2>
         <Button variant="ghost" size="icon" aria-label="Close" title="Close" onClick={onClose} className="-mr-2 lg:hidden">
           <X className="size-5" strokeWidth={1.5} />
         </Button>
@@ -113,6 +115,19 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
             fit={(text) => (size ? broken(one, text, size) : text)}
             onText={(text, held) => change({ text }, held)}
           />
+        )}
+        {one?.type === 'ask' && (
+          <Choice
+            label="For"
+            value={one.props.personId}
+            options={people.map(({ id, name }) => [id, name])}
+            onChoose={(personId) => editor.change({ [one.id]: { props: { personId, ink: people.find(({ id }) => id === personId)!.ink } } })}
+          />
+        )}
+        {one?.type === 'ask' && mayBeOptional(one.props.field) && (
+          <Tick label="Required" checked={one.props.required} onChecked={(required) => editor.change({ [one.id]: { props: { required } } })}>
+            {one.props.field === 'checkbox' ? "They can't finish until they tick it." : "They can't finish until they fill it in."}
+          </Tick>
         )}
         {one?.type === 'date' && (
           <Choice
@@ -141,7 +156,7 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
             <SizeField size={size} onSize={(wanted, held) => change({}, held, wanted)} />
           </div>
         )}
-        {one && page && isCover(one) && (
+        {one && page && isBox(one) && (
           <div className="grid grid-cols-2 gap-3">
             {(['w', 'h'] as const).map((side) => (
               <SizeField

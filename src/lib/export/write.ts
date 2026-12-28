@@ -54,6 +54,8 @@ export interface Filled {
   /** Which of the job's pictures shows it, unless the file has its own. */
   picture?: number
   rotation: Rotation
+  /** Nobody changed it here, so what the file shows of it stays, and this is only for where the file has no picture to go by. */
+  untouched?: boolean
 }
 
 /** A file the document is made from. */
@@ -670,8 +672,11 @@ function fillIn(doc: PDFDocument, filled: readonly Filled[], images: PDFImage[])
     for (const entry of entries) {
       const one = entry instanceof PDFRef ? byId.get(idOf(entry)) : undefined
       if (!one) continue
-      const { id, value, says: text, picture, rotation } = one
+      const { id, value, says: text, picture, rotation, untouched } = one
       const widget = context.lookup(entry, PDFDict)
+      found.add(id)
+      // Its value can be another than what it shows, which is all that the person saw.
+      if (untouched && !isLost(doc, widget, new Map())) continue
       const rect = numbersIn(widget, 'Rect', 4)
       if (!rect) throw new Error('A field that was filled in has no place')
       const field = emptied(widget)
@@ -690,7 +695,6 @@ function fillIn(doc: PDFDocument, filled: readonly Filled[], images: PDFImage[])
         painted.set(entry, widget)
       }
       those.set(widget, text)
-      found.add(id)
     }
     // Readers draw them in this order, and here these were shown over all the others. Tab follows it too, so it only changes for that.
     const over = coveredBy([...painted.values()].map(insideOf))

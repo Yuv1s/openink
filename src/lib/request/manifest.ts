@@ -8,7 +8,7 @@ export const MOST_PEOPLE = 10
 export const MOST_FIELDS = 100 // for one person
 export const MOST_NAME = 200 // characters, of a name, a title or an address
 const MOST_BYTES = 256 * 1024
-const LEAST_SIDE = 0.1 // of the page's own units, which can be large
+export const LEAST_SIDE = 0.1 // of the page's own units, which can be large
 const FURTHEST = 100_000 // of those units, past any page
 const KINDS = new Set<FieldKind>(['signature', 'initials', 'date', 'name', 'text', 'checkbox'])
 

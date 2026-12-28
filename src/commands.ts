@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react'
 import type { LucideIcon } from 'lucide-react'
-import type { ItemType } from '@/lib/edit/items'
+import type { OwnType } from '@/lib/edit/items'
 
 export const MOD = /Mac|iPhone|iPad/.test(navigator.userAgent) ? '⌘' : 'Ctrl+'
 
 // What places each in the middle of the view (D54).
-export const LETTERS: Record<string, ItemType> = {
+export const LETTERS: Record<string, OwnType> = {
   s: 'signature',
   i: 'initials',
   d: 'date',
@@ -21,7 +21,7 @@ export const LETTERS: Record<string, ItemType> = {
   g: 'image',
   p: 'drawing',
 }
-export const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<ItemType, string>
+export const LETTER = Object.fromEntries(Object.entries(LETTERS).map(([letter, type]) => [type, letter.toUpperCase()])) as Record<OwnType, string>
 
 export interface Command {
   name: string

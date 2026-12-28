@@ -43,7 +43,7 @@ import {
 import type { Editor } from '@/lib/edit/editor'
 import { resize, scaled, toColumn, toShown, upright, type Corner, type Rect, type ShownPage } from '@/lib/edit/geometry'
 import { snapBy } from '@/lib/edit/guides'
-import { isCover, isWritten, NAMES, passNext, type Item } from '@/lib/edit/items'
+import { askSays, isBox, isWritten, nameOf, passNext, type Asking, type Item } from '@/lib/edit/items'
 import { layOut } from '@/lib/edit/parts'
 import { roomBelow, sizeIn, textOf } from '@/lib/edit/text'
 import { align, dropBy, nudge, onSheets, sheetsOf, type Places, type Sheet, type Side } from '@/lib/edit/together'
@@ -119,7 +119,7 @@ function resized(item: Item, page: ShownPage, { by, corner, free }: Drag): Rect 
   if (!corner) return rect
   const scale = page.box.width / page.width
   const by_ = { x: by.left / scale, y: by.top / scale }
-  return resize(page, rect, corner, by_, { free: isCover(item) ? !free : free && textOf(item) === undefined, ...limitsOf(item) })
+  return resize(page, rect, corner, by_, { free: isBox(item) ? !free : free && textOf(item) === undefined, ...limitsOf(item) })
 }
 
 const meets = (a: Box, b: Box) =>
@@ -129,7 +129,7 @@ const meets = (a: Box, b: Box) =>
 export function PlacedItems(props: PlacedItemsProps) {
   const { view, editor, shownPages, pages, signer, snaps, placing, writing, propertiesOpen, scroller } = props
   const { onWrite, onWritten, onProperties, focusItem, onDuplicate } = props
-  const { mode, items, pictures, selected } = useStore(editor.state)
+  const { mode, items, pictures, people, selected } = useStore(editor.state)
   const shown = useStore(shownPages, (state) => state.pages)
   const keys = useId()
   const column = view.overlay
@@ -148,7 +148,9 @@ export function PlacedItems(props: PlacedItemsProps) {
 
   const chosen = items.filter(({ id }) => selected.includes(id))
   const sheets = () => sheetsOf(view.laidOut(), pages)
-  const drawn = shown.flatMap((page) => items.filter(({ pageId }) => pageId === pages[page.index].pageId).map((item) => ({ item, page })))
+  // Fields for others come last, over all else, as they are in the PDF that is sent.
+  const layered = [...items.filter(({ type }) => type !== 'ask'), ...items.filter(({ type }) => type === 'ask')]
+  const drawn = shown.flatMap((page) => layered.filter(({ pageId }) => pageId === pages[page.index].pageId).map((item) => ({ item, page })))
 
   // In the column, not the window, so scrolling while dragging doesn't throw it off.
   const pointAt = (event: PointerEvent): Point => {
@@ -337,7 +339,7 @@ export function PlacedItems(props: PlacedItemsProps) {
 
   const owner = drawn.findLast(({ item }) => selected.includes(item.id)) // the bar goes with it
   const bar = owner && live && !drag && !writing && (
-    <Bar label={chosen.length === 1 ? NAMES[chosen[0].type] : `${chosen.length} items`} {...{ column, scroller }}>
+    <Bar label={chosen.length === 1 ? nameOf(chosen[0]) : `${chosen.length} items`} {...{ column, scroller }}>
       {allLocked ? (
         <Button variant="ghost" onClick={lock}>
           <LockOpen className="size-5" strokeWidth={1.5} aria-hidden />
@@ -354,7 +356,7 @@ export function PlacedItems(props: PlacedItemsProps) {
           <Tool label="Duplicate" icon={CopyPlus} onClick={onDuplicate} />
           <Tool label="Properties" icon={SlidersHorizontal} aria-expanded={propertiesOpen} onClick={onProperties} className="lg:hidden" />
           <Tool
-            label={deletable.length === 1 ? `Delete ${deletable[0].type}` : `Delete ${deletable.length} items`}
+            label={deletable.length === 1 ? `Delete ${deletable[0].type === 'ask' ? 'field' : deletable[0].type}` : `Delete ${deletable.length} items`}
             title="Delete"
             icon={Trash2}
             onClick={remove}
@@ -386,8 +388,8 @@ export function PlacedItems(props: PlacedItemsProps) {
           const parts = layOut(item, toShown(item, page), page, signer)
           const picture = 'pictureId' in item.props ? pictures.get(item.props.pictureId) : undefined
           return (
-            <div key={item.id} role="img" aria-label={labelOf(item, page, signer)} className="absolute select-none" style={parts.frame}>
-              <Face content={item} parts={parts} picture={picture} />
+            <div key={item.id} role="img" aria-label={labelOf(item, page, signer, people)} className="absolute select-none" style={parts.frame}>
+              <Face content={item} parts={parts} picture={picture} who={whoFor(item, people)} />
             </div>
           )
         })
@@ -409,7 +411,8 @@ export function PlacedItems(props: PlacedItemsProps) {
                 <PlacedItem
                   key={item.id}
                   {...{ item, page, signer, keys, scroller, live }}
-                  label={labelOf(item, page, signer)}
+                  label={labelOf(item, page, signer, people)}
+                  who={whoFor(item, people)}
                   picture={'pictureId' in item.props ? pictures.get(item.props.pictureId) : undefined}
                   chosen={selected.includes(item.id)}
                   written={writing?.id === item.id}
@@ -478,10 +481,14 @@ export function PlacedItems(props: PlacedItemsProps) {
   )
 }
 
-function labelOf(item: Item, page: ShownPage, signer: string) {
+const whoFor = (item: Item, people: readonly Asking[]) => (item.type === 'ask' ? people.find(({ id }) => id === item.props.personId)?.name : undefined)
+
+function labelOf(item: Item, page: ShownPage, signer: string, people: readonly Asking[]) {
   const text = textOf(item)
+  // It begins with what can be read in it, for whoever says that to press it.
+  const name = item.type === 'ask' ? `${askSays(item.props, whoFor(item, people))} field` : nameOf(item)
   const says = text !== undefined ? `: ${text}` : item.type === 'signature' && signer ? `, signed by ${signer}` : ''
-  return `${NAMES[item.type]}, page ${page.index + 1}${says}${item.locked ? ', locked' : ''}`
+  return `${name}, page ${page.index + 1}${says}${item.locked ? ', locked' : ''}`
 }
 
 interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> {
@@ -489,6 +496,8 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   page: ShownPage
   label: string
   picture?: string
+  /** Who fills it in, if somebody else does. */
+  who?: string
   chosen: boolean
   /** It is open to be written in, which shows it. */
   written: boolean
@@ -514,7 +523,7 @@ interface PlacedItemProps extends Pick<PlacedItemsProps, 'signer' | 'scroller'> 
   }
 }
 
-function PlacedItem({ item, page, label, picture, signer, chosen, written, handles, drag, over, live, keys, scroller, bar, on }: PlacedItemProps) {
+function PlacedItem({ item, page, label, picture, who, signer, chosen, written, handles, drag, over, live, keys, scroller, bar, on }: PlacedItemProps) {
   const wrapper = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLButtonElement>(null)
   useFocusBack(wrapper, scroller) // it may be deleted, or its page scrolled far away
@@ -535,7 +544,7 @@ function PlacedItem({ item, page, label, picture, signer, chosen, written, handl
     <>
       {left && (
         <div aria-hidden className="absolute select-none" style={left.frame}>
-          <Face content={item} parts={left} picture={picture} />
+          <Face content={item} parts={left} picture={picture} who={who} />
         </div>
       )}
       <div
@@ -584,7 +593,7 @@ function PlacedItem({ item, page, label, picture, signer, chosen, written, handl
               )}
               style={ring}
             />
-            <Face content={item} parts={parts} picture={picture} />
+            <Face content={item} parts={parts} picture={picture} who={who} />
             {chosen && item.locked && (
               <span
                 aria-hidden
@@ -709,7 +718,8 @@ function Bar({ label, column, scroller, children }: BarProps) {
       }
       const { top, left } = view.getBoundingClientRect()
       const [right, bottom] = [left + view.clientWidth, top + view.clientHeight]
-      const [under, over] = [all.bottom + 12, all.top - 12 - height]
+      const gap = Math.max(12, 22 - (all.bottom - all.top) / 2) // clear of the 44px a finger has for a small one
+      const [under, over] = [all.bottom + gap, all.top - gap - height]
       // On it, when it is taller than the view.
       const y = under + height <= bottom ? under : over >= top ? over : bottom - height - 8
       const x = Math.max(Math.min((all.left + all.right - width) / 2, right - width - 8), left + 8)

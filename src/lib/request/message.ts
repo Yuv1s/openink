@@ -1,0 +1,52 @@
+import type { Person } from './layer'
+
+// What goes with a request to the person whose turn it is (BUILDPLAN §11). It leaves from their own mail or share sheet.
+
+const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ' // without I, L, O and U, which are misread or misheard
+
+/** The first 60 bits of the SHA-256 of a request as it was sent, for two people to compare. */
+export async function codeOf(sent: Uint8Array<ArrayBuffer>) {
+  const digest = new DataView(await crypto.subtle.digest('SHA-256', sent))
+  const bits = digest.getBigUint64(0) >> 4n
+  return Array.from({ length: 12 }, (_, at) => LETTERS[Number((bits >> BigInt(55 - at * 5)) & 31n)]).join('').replace(/.{4}(?=.)/g, '$&-')
+}
+
+/** Whether it is one address and nothing else: a comma, a space or a question mark would make a draft say more. */
+export const isOneAddress = (email: string) => /^[a-z0-9.!#$%&'*+/=^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(email) && email.length <= 200
+
+export interface Message {
+  subject: string
+  body: string
+}
+
+const MOST_TITLE = 60 // letters: Windows opens no draft from a link of over about 2,000, and one letter can take 9
+const short = (title: string) => ([...title].length > MOST_TITLE ? `${[...title].slice(0, MOST_TITLE - 1).join('')}…` : title)
+
+interface Asks {
+  title: string
+  sender: string
+  to: string
+  code: string
+  /** Where OpenInk is. */
+  app: string
+}
+
+export const messageFor = ({ title, sender, to, code, app }: Asks): Message => ({
+  subject: `Please sign: ${short(title)}`,
+  body: `Hi ${to},
+
+${sender} asks you to sign “${short(title)}”.
+
+1. Save the attached PDF.
+2. Go to ${app} and open the PDF there. It's free, needs no account, and your file isn't uploaded.
+3. Fill in the fields with your name, then send the PDF on as OpenInk tells you.
+
+Check code: ${code}
+OpenInk shows the same code when you open the PDF. To be sure it's the right file, compare it with ${sender} by phone.`,
+})
+
+/** A link that opens a draft. The address is left out unless it is one plain address, and all of it is encoded. */
+export function draftOf({ subject, body }: Message, { email }: Pick<Person, 'email'>) {
+  const to = isOneAddress(email) ? encodeURIComponent(email).replace('%40', '@') : ''
+  return `mailto:${to}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body.replaceAll('\n', '\r\n'))}`
+}
