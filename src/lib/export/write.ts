@@ -13,8 +13,10 @@ import {
   type PDFObject,
   type PDFPage,
 } from '@cantoo/pdf-lib'
-import type { Rect, Rotation } from '../edit/geometry'
+import { placeOf, type Rect, type Rotation } from '../edit/geometry'
 import { readable } from '../outside'
+import { makeRequest } from '../request/base'
+import type { Manifest } from '../request/layer'
 import { formOf, hex, loadPdf, normalizePdf, SAVE, sweep } from '../sign/pdf'
 import { makeRoom } from '../sign/room'
 import { assemble, contentOf, decoded, join, type Part } from './assemble'
@@ -75,6 +77,8 @@ export interface Job {
   flatten?: boolean
   /** Leaves in the files attached to the first source (D34). */
   keepFiles?: boolean
+  /** Makes it a request for others to sign: all that its own form shows becomes part of the pages, and the form goes. */
+  request?: Manifest
 }
 
 export interface Read {
@@ -214,7 +218,7 @@ type Covers = (what: Removed) => void
 const name = PDFName.of
 
 /** Builds the finished PDF from its sources, which stay as they are: what was placed becomes part of the pages, or of its form. */
-export async function writePdf({ sources, parts, pages, pictures, stamps, filled = [], flatten, keepFiles }: Job): Promise<Written> {
+export async function writePdf({ sources, parts, pages, pictures, stamps, filled = [], flatten, keepFiles, request }: Job): Promise<Written> {
   const { doc, removed } = await putTogether(sources, parts, keepFiles) // as it was shown
   if (doc.getPageCount() !== pages.length) throw new Error('pdf-lib and pdf.js count different pages')
   const attached = keepFiles ? attachedTo(doc).length : 0
@@ -225,12 +229,18 @@ export async function writePdf({ sources, parts, pages, pictures, stamps, filled
   const says = fillIn(doc, filled, images)
   const annotations = () => new Set(doc.getPages().flatMap(({ node }) => annotationsOf(node)).map((entry) => doc.context.lookup(entry)))
   const before = annotations()
+  if (request && doc.getPages().some(({ node }, index) => annotationsOf(node).some((entry) => isLost(doc, doc.context.lookup(entry), says[index])))) {
+    throw new Error('What a field shows cannot become part of its page')
+  }
   doc.getPages().forEach((page, index) => {
-    const own = inOrder(stamps.filter((stamp) => stamp.page === index))
+    const placed = stamps.filter((stamp) => stamp.page === index)
+    const own = inOrder(request ? placed.map((stamp) => ({ ...stamp, field: undefined })) : placed) // a request has no fields but its own
     const flat = flatten && says[index].size > 0
-    if (!own.length && !flat) return
+    if (!own.length && !flat && !request) return
     const covered = coveredBy(own.map((stamp) => placeOf(stamp, pages[index])))
-    stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)), covers, flat ? flattened(says[index], covered) : covered, says[index])
+    const goesUnder: GoesUnder = flat ? flattened(says[index], covered) : covered
+    const allFields: GoesUnder = (kind, extent, annotation) => kind === '/Widget' || goesUnder(kind, extent, annotation)
+    stampPage(page, pages[index], own, images, () => (tags ??= readTags(doc)), covers, request ? allFields : goesUnder, says[index])
     for (const stamp of own) if (stamp.field) (addField ??= fieldsOf(doc))(page, stamp, stamp.field, pages[index], images[stamp.picture])
   })
   const after = annotations()
@@ -238,7 +248,7 @@ export async function writePdf({ sources, parts, pages, pictures, stamps, filled
   const pdf = await normalizePdf(await doc.save(SAVE))
   // A file whose pin went can still be in the list of the whole document.
   if (removed.has('covered-files') && attachedTo(await loadPdf(pdf)).length === attached) removed.delete('covered-files')
-  return { pdf, removed: [...removed] }
+  return { pdf: request ? await makeRequest(pdf, request) : pdf, removed: [...removed] }
 }
 
 /** Readers draw every field over the page, so one that something on the page covers has to be part of the page too. */
@@ -397,10 +407,14 @@ function numbersIn(dict: PDFDict, key: string, length: number) {
   return values.length === length && values.every((value) => value instanceof PDFNumber) ? values.map((value) => value.asNumber()) : undefined
 }
 
-/** Whether a form field without a picture of its own has something to show: a value, maybe from a field above it, or a box. */
+/** Whether a form field without a picture of its own has something to show: a value or a box. */
 function isFilled(field: PDFDict) {
   const look = field.lookup(name('MK'))
-  if (look instanceof PDFDict && ['BG', 'BC', 'CA'].some((key) => look.has(name(key)))) return true
+  return (look instanceof PDFDict && ['BG', 'BC', 'CA'].some((key) => look.has(name(key)))) || hasValue(field)
+}
+
+/** A value of its own, or of a field above it. */
+function hasValue(field: PDFDict) {
   let from: PDFObject | undefined = field
   for (let depth = 0; from instanceof PDFDict && depth < 100; depth++) {
     const value: PDFObject | undefined = from.lookup(name('V'))
@@ -408,6 +422,13 @@ function isFilled(field: PDFDict) {
     from = from.lookup(name('Parent'))
   }
   return false
+}
+
+/** Whether readers show what this field says, but there is no picture of it that can become part of the page. */
+function isLost(doc: PDFDocument, field: PDFObject | undefined, says: Says) {
+  if (!(field instanceof PDFDict) || field.lookup(name('Subtype')) !== name('Widget') || says.has(field)) return false
+  if (field.has(name('OC')) || hasFlag(field, NOT_SHOWN) || field.lookup(name('AS')) === name('Off')) return false
+  return hasValue(field) && (redraws(doc) || !pictureOf(field))
 }
 
 /** What pdf.js shows of an annotation. */
@@ -550,12 +571,6 @@ function fit([left, bottom, right, top]: Corners, [a, b, c, d, e, f]: number[], 
 
 // Never as 1e-7, which a PDF can't say.
 const written = (values: number[]) => values.map((value) => value.toFixed(10).replace(/\.?0+$/, '')).join(' ')
-
-/** Where a stamp goes: from points down from the top left to the page's own units. */
-function placeOf({ x, y, w, h }: Stamp, { view: [left, , , top], userUnit }: PageBox): Corners {
-  const [x0, y1] = [left + x / userUnit, top - y / userUnit]
-  return [x0, y1 - h / userUnit, x0 + w / userUnit, y1]
-}
 
 /** Puts a picture, which is one unit wide and high, in its place. */
 function matrix(rotation: Rotation, [x0, y0, x1, y1]: Corners) {

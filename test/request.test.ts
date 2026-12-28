@@ -20,7 +20,7 @@ const manifest: Manifest = {
   version: 1,
   id: '00112233445566778899aabbccddeeff',
   title: 'Trial agreement',
-  createdAt: '2026-12-28T00:00:00Z',
+  createdAt: '2026-12-28T00:00:00.000Z',
   sender: { name: people[0].name, email: people[0].email },
   people,
   // The first page is upright and the second is turned, so its looks are turned back.
@@ -29,8 +29,8 @@ const manifest: Manifest = {
       const [page, y] = [at === 1 ? 1 : 0, 600 - who * 270 - at * 40]
       const [w, h] = type === 'signature' ? [180, 50] : type === 'checkbox' ? [14, 14] : [130, 24]
       return page
-        ? { id: `f${at}`, personId, type, page, rect: [100 + who * 60, 100, 100 + h + who * 60, 100 + w], rotation: 90, required: true }
-        : { id: `f${at}`, personId, type, page, rect: [200, y, 200 + w, y + h], rotation: 0, required: type !== 'text' }
+        ? { id: `f${who * 6 + at}`, personId, type, page, rect: [100 + who * 60, 100, 100 + h + who * 60, 100 + w], rotation: 90, required: true }
+        : { id: `f${who * 6 + at}`, personId, type, page, rect: [200, y, 200 + w, y + h], rotation: 0, required: type !== 'text' && type !== 'checkbox' }
     }),
   ),
 }
@@ -99,9 +99,9 @@ it('refuses a turn that is not only that person\'s, once', async () => {
   expect(write(turn.filled.map((one) => ('on' in one ? { ...one, on: false } : one)))).not.toThrow()
   const [signature, ...rest] = turn.filled
   expect(write([{ id: signature.id, on: true }, ...rest])).toThrow()
-  expect(write([{ ...signature, id: 'f5' }])).toThrow()
-  expect(write([signature, signature])).toThrow()
-  expect(write([{ ...signature, id: 'f9' }])).toThrow()
+  expect(write([...turn.filled.filter((one) => !('on' in one)), { ...signature, id: 'f5' }])).toThrow() // a picture for a tick
+  expect(write([signature, ...turn.filled])).toThrow()
+  for (const id of ['f6', 'f99']) expect(write([{ ...signature, id }, ...turn.filled])).toThrow() // the other person's, and nobody's
   expect(() => writeTurn(sent, manifest, other, 1024)).toThrow()
   const { keyPair, certificate } = await createSelfSignedCertificate({ ...people[0], keyType: 'p-256' })
   const signed = await addTurn(file, manifest, turn, keyPair.privateKey, [certificate])

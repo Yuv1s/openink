@@ -1,7 +1,8 @@
-import { type PDFContext, PDFArray, PDFDict, PDFHexString, type PDFDocument, PDFName, PDFNull, type PDFObject, PDFPageLeaf, PDFPageTree, PDFRef, PDFStream, PDFString } from '@cantoo/pdf-lib'
+import { type PDFContext, PDFArray, PDFDict, PDFHexString, type PDFDocument, PDFName, PDFNull, type PDFObject, type PDFPage, PDFPageLeaf, PDFRef, PDFStream, PDFString } from '@cantoo/pdf-lib'
 import { loadPdf, normalizePdf, SAVE } from '../sign/pdf'
 import { type Dict, Name, Ref, Text, type Value } from '../sign/strict'
-import { type Drawn, fieldOf, fontOf, formOf, type Manifest, sealOf, tickedLook, waitingLook } from './layer'
+import { type Drawn, fieldOf, fontOf, formOf, type Manifest, type RequestField, sealOf, tickedLook, waitingLook } from './layer'
+import { writeManifest } from './manifest'
 
 // The document as it is sent: one whole save, after which nothing is written again (D21).
 
@@ -16,20 +17,67 @@ function held(context: PDFContext, value: Value): PDFObject {
   return value === null ? PDFNull : context.obj(value)
 }
 
+/** Takes out what refers to objects that are not there: one that is added later could get that number, and show there. */
+function dropDangling({ context }: PDFDocument) {
+  const { trailerInfo } = context
+  if (trailerInfo.Info && !context.lookup(trailerInfo.Info)) trailerInfo.Info = undefined
+  const isGone = (value: PDFObject) => value instanceof PDFRef && !context.lookup(value)
+  const toVisit = context.enumerateIndirectObjects().map(([, object]) => object)
+  while (toVisit.length) {
+    const object = toVisit.pop()
+    if (object instanceof PDFArray) {
+      for (const [at, one] of object.asArray().entries()) {
+        if (isGone(one)) object.set(at, PDFNull)
+        else toVisit.push(one)
+      }
+    } else {
+      const dict = object instanceof PDFStream ? object.dict : object
+      if (!(dict instanceof PDFDict)) continue
+      for (const [key, one] of dict.entries()) {
+        if (isGone(one)) dict.set(key, PDFNull)
+        else toVisit.push(one)
+      }
+    }
+  }
+}
+
+/** What the pages are and show, apart from the form's own places on them. */
+function shownOn({ context, catalog }: PDFDocument, pages: PDFPage[]): Set<PDFObject> {
+  const shown = new Set<PDFObject>()
+  const toVisit: (PDFObject | undefined)[] = [catalog.get(PDFName.of('Pages')), catalog.get(PDFName.of('OCProperties'))]
+  for (const { node } of pages) {
+    for (const entry of node.Annots()?.asArray() ?? []) {
+      const note = context.lookup(entry)
+      if (note instanceof PDFDict && !isPlace(note)) toVisit.push(note.get(PDFName.of('AP')))
+    }
+  }
+  while (toVisit.length) {
+    const object = context.lookup(toVisit.pop())
+    if (!object || shown.has(object) || isPlace(object)) continue
+    shown.add(object)
+    if (object instanceof PDFArray) for (const one of object.asArray()) toVisit.push(one)
+    const dict = object instanceof PDFStream ? object.dict : object
+    if (!(dict instanceof PDFDict)) continue
+    for (const [key, one] of dict.entries()) if (!(dict instanceof PDFPageLeaf && key === PDFName.of('Annots'))) toVisit.push(one)
+  }
+  return shown
+}
+
 const FORM_KEYS = ['Fields', 'Kids', 'Parent', 'V', 'DV', 'RV', 'Opt', 'XFA'].map((key) => PDFName.of(key))
 /**
  * What the document's own form is made of: its fields, their places on the pages, what those belong to and what they say.
- * Not their pictures, which are part of the pages by now, or the fonts.
+ * Not their pictures, which are part of the pages by now, or the fonts, or anything else that a page shows.
  */
 function ownForm(doc: PDFDocument): Set<PDFObject> {
   const { context, catalog } = doc
   const own = new Set<PDFObject>()
+  const shown = shownOn(doc, doc.getPages())
   const toVisit: (PDFObject | undefined)[] = [catalog.get(PDFName.of('AcroForm'))]
   for (const [, object] of context.enumerateIndirectObjects()) if (isPlace(object)) toVisit.push(object)
   for (const { node } of doc.getPages()) for (const entry of node.Annots()?.asArray() ?? []) if (isPlace(context.lookup(entry))) toVisit.push(entry)
   while (toVisit.length) {
     const object = context.lookup(toVisit.pop())
-    if (!object || own.has(object) || object instanceof PDFPageLeaf || object instanceof PDFPageTree || object === catalog) continue
+    if (!object || own.has(object) || shown.has(object) || object instanceof PDFPageLeaf || object === catalog) continue
     if (object instanceof PDFArray) for (const one of object.asArray()) toVisit.push(one)
     else if (object instanceof PDFDict) toVisit.push(...FORM_KEYS.map((key) => object.get(key)))
     else if (!(object instanceof PDFString || object instanceof PDFHexString || object instanceof PDFStream)) continue
@@ -39,9 +87,20 @@ function ownForm(doc: PDFDocument): Set<PDFObject> {
 }
 const isPlace = (object: PDFObject | undefined) => object instanceof PDFDict && object.lookup(PDFName.of('Subtype')) === PDFName.of('Widget')
 
+/** Whether all of it shows: a page shows what its two boxes have in common. */
+function isWhollyOn(page: PDFPage | undefined, [x0, y0, x1, y1]: RequestField['rect']) {
+  return page && [page.getMediaBox(), page.getCropBox()].every(({ x, y, width, height }) => {
+    const [left, right, bottom, top] = [Math.min(x, x + width), Math.max(x, x + width), Math.min(y, y + height), Math.max(y, y + height)]
+    const spare = 0.001 // for the rounding
+    return x0 >= left - spare && x1 <= right + spare && y0 >= bottom - spare && y1 <= top + spare
+  })
+}
+
 /** Makes a request from a finished document, whose own form goes: what it looks like must be part of its pages by now. */
 export async function makeRequest(finished: Uint8Array, manifest: Manifest): Promise<Uint8Array> {
+  const said = writeManifest(manifest)
   const doc = await loadPdf(await normalizePdf(finished))
+  dropDangling(doc)
   const { context, catalog } = doc
   const [ANNOTS, FORM] = [PDFName.of('Annots'), PDFName.of('AcroForm')]
   const add = (object: Dict | Drawn) => {
@@ -71,6 +130,7 @@ export async function makeRequest(finished: Uint8Array, manifest: Manifest): Pro
     lists[index].push(PDFRef.of(ref.num, ref.gen))
   }
   for (const field of manifest.fields) {
+    if (!isWhollyOn(pages[field.page], field.rect)) throw new Error('A field is not wholly on a page')
     const waiting = add(waitingLook(field))
     const looks = field.type === 'checkbox' ? { on: add(tickedLook(field)), off: waiting } : { look: waiting }
     place(field.page, fieldOf(field, refOf(field.page), looks))
@@ -80,6 +140,6 @@ export async function makeRequest(finished: Uint8Array, manifest: Manifest): Pro
 
   const form = add(formOf(fields, add(fontOf())))
   catalog.set(FORM, PDFRef.of(form.num, form.gen))
-  catalog.set(PDFName.of('OpenInkRequest'), context.register(context.stream(new TextEncoder().encode(JSON.stringify(manifest)))))
+  catalog.set(PDFName.of('OpenInkRequest'), context.register(context.stream(said)))
   return normalizePdf(await doc.save(SAVE))
 }

@@ -1,5 +1,6 @@
 import { createCms } from '../sign/cms'
 import { type Dict, isCount, isName, Name, need, Ref, StrictPdf, Text, type Value } from '../sign/strict'
+import { isClean, MOST_NAME } from './manifest'
 import { type Drawn, dict, fieldName, fieldOf, type Looks, type Manifest, name, pictureLook, plain, sealName, sealOf, textOf, tickedLook, waitingLook } from './layer'
 
 // One person's turn: one update after bytes that stay as they are, written here as text in one exact form (D76). Nothing
@@ -20,6 +21,11 @@ export interface Turn {
   /** In any order. A field that isn't here stays as it was. */
   filled: Filled[]
 }
+
+const MOST_TEXT = 2000 // characters, of a text field
+const MOST_CONSENT = 4 * 1024 // bytes
+export const MOST_PIXELS = 4_000_000 // of one picture
+export const MOST_TURN = 16 * 1024 * 1024 // bytes
 
 /** What a turn needs to know of the file it is added to. */
 export interface Before {
@@ -58,6 +64,7 @@ async function pagesOf(pdf: StrictPdf, root: Value | undefined) {
  * turn takes over from them is then what OpenInk wrote, whatever was done to the file since.
  */
 export async function before(pdf: StrictPdf, { people, fields: all }: Manifest, personId: string): Promise<Before> {
+  need(!(await pdf.refersAhead())) // a page could show this turn's own objects where nothing was to be seen
   const catalog = await pdf.dict(pdf.trailer.get('Root'))
   const form = await pdf.dict(catalog?.get('AcroForm'))
   const listed = form?.get('Fields')
@@ -142,8 +149,11 @@ export function writeTurn(from: Before, { version, id, people, fields }: Manifes
   const theirs = fields.filter(({ personId }) => personId === person.id)
   const values = new Map(turn.filled.map((one) => [one.id, one]))
   need(values.size === turn.filled.length && [...values.keys()].every((id) => theirs.some((field) => field.id === id)))
+  need(turn.consent.trim() && isClean(turn.consent, MOST_CONSENT, true) && new TextEncoder().encode(turn.consent).length <= MOST_CONSENT)
+  need(/^\d{4}-/.test(turn.at.toISOString()))
   for (const field of theirs) {
     const filled = values.get(field.id)
+    need(filled ? !('on' in filled) || filled.on || !field.required : !field.required) // what is required is there, or ticked
     if (!filled) continue
     need('on' in filled === (field.type === 'checkbox'))
     const { num, page, looks } = held(fieldName(field))
@@ -151,7 +161,10 @@ export function writeTurn(from: Before, { version, id, people, fields }: Manifes
       objects.push([num, fieldOf(field, page, looks!, filled.on)])
       continue
     }
+    const isText = field.type === 'text'
+    need(isClean(filled.text, isText ? MOST_TEXT : MOST_NAME, isText) && filled.text.trim())
     const { width: Width, height: Height, colours, solid } = filled.picture
+    need(isCount(Width) && isCount(Height) && Width > 0 && Height > 0 && Width * Height <= MOST_PIXELS)
     const mask = add({ dict: dict({ ...PICTURE, Width, Height, ColorSpace: name('DeviceGray') }), bytes: solid })
     const picture = add({ dict: dict({ ...PICTURE, Width, Height, ColorSpace: name('DeviceRGB'), SMask: mask }), bytes: colours })
     objects.push([num, fieldOf(field, page, { look: add(pictureLook(field, picture)) }, filled.text)])
@@ -211,6 +224,7 @@ export function writeTurn(from: Before, { version, id, people, fields }: Manifes
   const kept = ['Root', 'Info', 'ID'].flatMap((key): [string, Value][] => (from.trailer.has(key) ? [[key, from.trailer.get(key)!]] : []))
   put(`trailer\n${written(new Map<string, Value>([['Size', next], ...kept, ['Prev', from.index]]))}\nstartxref\n${index}\n%%EOF\n`)
 
+  need(at - from.length <= MOST_TURN)
   const update = new Uint8Array(at - from.length)
   let filledTo = 0
   for (const part of parts) {

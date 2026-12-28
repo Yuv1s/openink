@@ -75,7 +75,11 @@ function look(field: RequestField, drawing: (w: number, h: number) => string, pi
     bytes: ascii(`1 g 0 0 ${w} ${h} re f ${drawing(w, h)}`),
   }
 }
-const edge = (w: number, h: number) => `0.6 G 1 w 0.5 0.5 ${round(w - 1)} ${round(h - 1)} re S`
+/** One point wide, and less on a small box, as one is on a page that is measured in larger units. */
+function edge(w: number, h: number) {
+  const wide = round(Math.min(1, Math.min(w, h) / 14))
+  return `0.6 G ${wide} w ${round(wide / 2)} ${round(wide / 2)} ${round(w - wide)} ${round(h - wide)} re S`
+}
 export const waitingLook = (field: RequestField) => look(field, edge)
 export const tickedLook = (field: RequestField) =>
   look(field, (w, h) => {

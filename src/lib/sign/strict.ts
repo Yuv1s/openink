@@ -302,18 +302,24 @@ export class StrictPdf {
 
   /** Whether the index has another object start within this one, so that it can be read in two ways. */
   private startsInside(start: number, end: number): boolean {
+    const offsets = this.starts()
+    let [low, high] = [0, offsets.length]
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (offsets[middle] <= start) low = middle + 1
+      else high = middle
+    }
+    return low < offsets.length && offsets[low] < end
+  }
+
+  /** Where the index has objects start, in their order in the file. */
+  private starts() {
     if (!this.offsets) {
       const all: number[] = []
       for (const { entries } of this.sections) for (const entry of entries.values()) if (entry !== 'free' && 'offset' in entry) all.push(entry.offset)
       this.offsets = Float64Array.from(all).sort()
     }
-    let [low, high] = [0, this.offsets.length]
-    while (low < high) {
-      const middle = (low + high) >> 1
-      if (this.offsets[middle] <= start) low = middle + 1
-      else high = middle
-    }
-    return low < this.offsets.length && this.offsets[low] < end
+    return this.offsets
   }
 
   private async objectAt(offset: number, expected?: Ref) {
@@ -390,6 +396,33 @@ export class StrictPdf {
     const bytes = await decode(dict, stream, MAX_INFLATED - this.inflated)
     this.inflated += bytes.length
     return bytes
+  }
+
+  /**
+   * Whether anything refers to an object that could not be there yet when it was saved, or a later save gives numbers out
+   * again. Whoever saves next then chooses what shows in that place, in what was signed before.
+   */
+  async refersAhead(): Promise<boolean> {
+    for (const [i, { entries, trailer }] of this.sections.entries()) {
+      const state = new StrictPdf(this.bytes)
+      state.sections.push(...this.sections.slice(i))
+      state.inflated = this.inflated
+      state.offsets = this.starts() // once, as there can be many of both
+      const [size, older] = [trailer.get('Size'), this.sections[i + 1]?.trailer.get('Size') ?? 0]
+      need(isCount(size) && isCount(older))
+      if (size < older) return true
+      for (const [num, entry] of entries) {
+        if (entry === 'free') continue
+        const toVisit = [(await state.find(new Ref(num, 'gen' in entry ? entry.gen : 0))).value]
+        while (toVisit.length) {
+          const value = toVisit.pop()!
+          if (value instanceof Ref && value.num >= size) return true
+          if (value instanceof Map || Array.isArray(value)) for (const one of value.values()) toVisit.push(one)
+        }
+      }
+      this.inflated = state.inflated
+    }
+    return false
   }
 
   /** Whether a signature's range of bytes is written anywhere, also where it is packed. What can't be unpacked can't be told. */

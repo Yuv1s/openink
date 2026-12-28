@@ -42,6 +42,12 @@ export function fromShown({ x, y, w, h }: Rect, { width, height, rotation }: Pap
   return { x, y, w, h }
 }
 
+/** The same place in the page's own units, up from its origin: left, bottom, right, top. `view` is its visible box in those. */
+export function placeOf({ x, y, w, h }: Rect, { view: [left, , , top], userUnit }: { view: readonly number[]; userUnit: number }): [number, number, number, number] {
+  const [x0, y1] = [left + x / userUnit, top - y / userUnit]
+  return [x0, y1 - h / userUnit, x0 + w / userUnit, y1]
+}
+
 /** Where something goes that reads upright in this rectangle of the page as shown. */
 // shortcut: everything placed reads upright, as OpenInk can't turn a page yet; keep an item's own turn once it can.
 export const upright = (rect: Rect, paper: Paper) => ({ ...fromShown(rect, paper), rotation: turn(-paper.rotation) })
