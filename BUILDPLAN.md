@@ -7,7 +7,7 @@ SPEC_VERSION 1.0 (frozen 2026-12-17 after architecture review; decisions in DECI
 **What it is:** drop in any PDF, drag signatures, initials, dates and text onto it, edit its pages, sign it, and download it. It's free, it runs entirely on your device, it works offline, and it never uploads anything. It does the same job as DocuSign, done more simply and better.
 
 **v1 (this plan in full):** the editor and signing it yourself.
-**v2 (outlined in §11):** sending to other people, who sign and send it back.
+**v2 (specified in §11):** sending to other people, who sign and send it back.
 
 This file is the spec. A person or an AI agent should be able to build v1 from it without asking. Anything it doesn't cover is a product decision, so stop and ask the owner.
 
@@ -280,16 +280,60 @@ Each phase ends with its tests passing and a commit. Don't start the next phase 
 
 ---
 
-## 11. v2 outline: signing with other people (not built in v1)
+## 11. v2: signing with other people
 
-The PDF is the envelope: no server, and the file carries everything.
-- **Prepare:** add recipients (name, email, colour) and assign fields to each one. A manifest (JSON) is embedded in the PDF as an attachment.
-- **Share:** you sign your part and send the file any way you like, with a ready-made message.
-- **They sign:** they open OpenInk, drop the file, see only their fields highlighted with a "Next field" bar, sign, and send it back. Each signature is an incremental update, so earlier ones stay valid. No full rewrite may happen after the first signature, so the manifest and every assignable field go in before it (D21).
-- **Audit trail:** an embedded, append-only JSON log (consent, fields filled, signed, declined, device and time), covered by each signature.
-- **Completed:** dropping the returned file updates your library: "2 of 2 signed, unchanged".
-- Also in v2: templates with roles, signing order, decline, and an optional verified timestamp (sends only a hash; off by default).
-- Trade-offs to state plainly: no automatic emails or reminders, signer identity is self-declared unless they bring a certificate, and losing the device loses the files without a backup.
+The PDF is the envelope: no server and no account, and the file carries everything. This replaces the v2 outline. It was frozen on 2026-12-28 (D76 to D80).
+
+### What it does
+- **Prepare.** From an open document, "Ask others to sign" lists the people (name, email, a colour) in the order they sign, up to 10. The person then places fields for each: signature, initials, date, name, text, checkbox. A field belongs to one person and is required, or optional for text and checkboxes. "I sign too" puts the sender first.
+- **Send.** The message has the title, who it is from, what to do, a link to OpenInk, and the request's check code. On a device that can share files, the share sheet gets the PDF and the message. Everywhere else the PDF is saved, and a draft opens in the person's own mail app with the address, subject and message. The screen says in plain words that the file has to be attached, as no web page can do that.
+- **Sign.** Opening such a PDF says whose turn it is ("This is Bob's turn. Continue as Bob?"), who the file says sent it, and its check code. It shows that person's fields, with a "Next field" bar, and lets them change nothing else. Fields that somebody else has still to fill in are shown as boxes with their name. Finishing needs every required field and the same consent wording as v1. Then "Send it on" goes to the next person, or back to the sender after the last.
+- **Decline.** Opens a message to the sender with an optional reason. The file doesn't change.
+- **Follow.** Home shows "Waiting for Bob · 1 of 2 signed" on what was sent. Opening the returned file updates it. A returned file that isn't the one that was sent, continued, is refused with the reason.
+- **Verify.** Says for each person whether they signed, when they say they did, and whether anything changed that wasn't theirs to change.
+- **Templates.** A prepared document can be kept with roles ("Client") in place of people, and used again.
+
+### What it can't do, said plainly in Help and where it matters
+- No automatic reminders, and no way to know that somebody opened it. "Remind" opens another draft.
+- People sign one after another. Two copies signed at the same time can't be made one, as a signature covers the bytes before it.
+- Whoever can change the email on its way can change the file and the message alike. The check code (the first 60 bits of the SHA-256 of the file as it was sent, as 12 letters and digits) lets two people compare what they have, over the phone for example. The signer signs what they are shown, and the sender's OpenInk refuses anything that didn't grow from the file they sent.
+- Nobody's identity is checked. Whoever holds the file can sign as the person it names, as with any emailed PDF.
+- Everyone who gets the file can see the names and email addresses in it.
+
+### How the file is made
+- **Base.** The document is finished as in v1. Then its own form goes entirely, filled in or not (what it looks like stays on the page), and a new form is made that holds only OpenInk's fields. The manifest, every person's fields and one signature field for each person go in before the last full save. `SigFlags` is set there too. Nothing is fully rewritten after it (D21).
+- **Manifest.** One stream of JSON, of at most 256 KB, that the document's catalog names under `/OpenInkRequest`: `{ version: 1, id, title, createdAt, sender, people: [{ id, name, email }], fields: [{ id, personId, type, page, rect, rotation, required }] }`. `id` is 16 random bytes, new for every request, one made from a template included. The order of `people` is the signing order. A strict parser refuses unknown versions, unknown or repeated keys, repeated ids, over 10 people, over 100 fields for one person, and text over 200 characters.
+- **Fields.** Text fields for signature, initials, date, name and text, with a value that can be read aloud and a picture of it, as D15 has them; checkboxes for checkboxes. **Every field is opaque from the start:** a white box with a thin edge while it waits, and the person's picture on the same white once it is filled in. So what lies under a field is never shown to anybody, before or after, and a later person can neither cover what an earlier one saw nor uncover what they didn't. The sender sees the same boxes while placing them. Fields lie wholly on the visible page. Names are flat, with no dots: `openink_<person>_<field>` and `openink_<person>_seal`. No two fields overlap.
+- **A turn.** One incremental update holds one person's values and pictures and their digital signature. OpenInk writes it as text itself, in one exact form (version 1): a fixed order of objects, a classic index, and a trailer that differs from the one before only in `Size` and `Prev`. It writes that person's field objects again, with only `V`, `AS` and `AP` changed (they are read-only from the start, so no other program fills them in), their signature field with `V` set, and new objects for the pictures and the signature. It doesn't write the document's catalog, form or pages. pdf-lib takes no part in it.
+- **What a turn says.** The signature dictionary has a private key `/OpenInkTurn`: the version, the request's id, the person's id, the time they say it was, and the whole consent wording they agreed to (at most 4 KB). That is the audit trail: append-only, and each part covered by its own signature. There is no separate log. The signature covers every byte before it, so a turn can't be moved to another request or another copy.
+- **Limits.** A turn is at most 16 MB, and a picture at most 4 million pixels, unpacked with a limit that is known before unpacking. Typed text is at most 200 characters for a name, 2,000 for text, with control and direction characters taken out.
+- **The request's layer** is the form, the fields, the signature fields, their waiting looks and the manifest's stream. OpenInk writes all of it from the manifest alone, in one exact form.
+
+### How a file is judged
+- **The base** is accepted only when all of this holds. It is one save whose objects fill the file: each is in the index once, with nothing between them, so no two readers can find different copies (D58). It has nothing in it that a finished copy leaves out, the manifest apart. The request's layer is what OpenInk makes from the manifest: the same keys with the same values and **no others**, so there is no first value, action, calculation, layer, look or flag that OpenInk didn't put there. Each field is one object that is field and place in one, is in the form's list once and on one page's list once, and is referred to from nowhere else in the file. Fields come last on their page's list, so nothing is drawn over them.
+- **A turn** is accepted only when OpenInk can make it again: it reads a few plain things out of the update, writes the update anew from the state before it and those, and gets **exactly the same bytes**. The plain things are the only ones that it takes from the file: text as characters, ticks as yes or no, the time as a date, a picture as its width, height and two packed runs of bytes that must unpack to exactly that many pixels with nothing left over, and the signature as CMS bytes. Every key, name, reference, dictionary and drawing command comes from OpenInk. So there is no list of allowed changes to get around. Another index, trailer, object, copy or stray byte is a difference, and a difference is "Changed by someone it wasn't for" or "Couldn't check", never "signed". Then the signature is checked over every byte but its own, the person must be the next one in order, and every required field must have a value.
+- **The same bytes** are judged, shown and signed. They are judged when the file opens, and the finished turn is judged again before anybody gets it.
+- **Any other PDF** is judged by `verifyPdf` as in v1. A file that has a manifest but fails here is shown that way, with a notice.
+- **By whoever sent it,** the returned file must also start with the bytes that OpenInk last accepted for that request.
+- **What it can't tell:** a signer who alters OpenInk can sign a picture that says something other than its readable value. Both are theirs, and Verify shows the value beside the page.
+- **Text from the file** (names, title, emails) is shown as text, cut to length, with control and direction characters removed. An address goes into a draft only if it is one plain address, and everything put in a `mailto:` is encoded.
+
+### What is kept
+IndexedDB version 8 adds `requests`: the id, the document, the people, the exact bytes last accepted with their digest, whose turn it is, and when it was sent on. A returned file is taken in one transaction that first checks the digest is still the one it was judged against, so two tabs can't overwrite each other. The same file again changes nothing. A file that grew from an earlier state in another way is a second copy: OpenInk says so, and keeps the one it had. Backups include requests, and restoring one never replaces a request that is further along. Deleting the document deletes them.
+
+### Slices
+**Phase 6: Signing with other people.** Each slice leaves the app working, and nothing is shown to people before 6d.
+- **6a: prove the file.** The base and two turns, for two people with every kind of field, in the form above. Done when `pdfsig` finds both signatures valid and qpdf finds nothing wrong (in CI), pdf.js, Chrome and Edge show it right, and Acrobat calls both signatures valid and doesn't call Ann's turn changed by Bob's. Also tried here: `/Lock` with FieldMDP on each person's own fields, which goes in only if Acrobat needs it. If Acrobat objects, the kinds of field change before anything else is built.
+- **6b: manifest, base and turns.** In the worker. Done when requests for 1, 2 and 10 people work on turned, cropped and scaled pages; a test that doesn't use the writer checks that a turn leaves every earlier byte alone and which objects it writes; StrictPdf, pdf.js and pdf-lib read the same values from the result; each limit is tested just under and just over; and hostile manifests are refused.
+- **6c: judging.** Done when, from a file known to be good, each change in a written table of forbidden changes (kept with the tests, one row for each, each made alone) gives an answer that isn't "signed": another person's field, a moved field, a swapped picture, a replaced page, another `Root`, a redirected index, a second copy that the index doesn't name, a freed object, a field shared by two pages or people, a hidden layer, an added action, first value or key on a waiting field, something drawn over a field, hide and replace, a skipped person, a repeated turn, a turn from another request, a base changed after sending, and pictures that unpack too large. Then 20,000 changes from a fixed seed (a byte changed, added or removed, spread over every kind of object, the indexes and the trailers) are made to good files, and none of the results is called signed.
+- **6d: prepare and send.** People, assigning fields, and the send screen. Done when a request can be made and sent by touch, mouse and keyboard at 375px and on a laptop.
+- **6e: sign and send on.** The signer's view, "Next field", finish, send on, decline. Done when, at 375px and with no signature saved, signing three fields from the opened file takes at most 12 taps besides drawing and typing, by a test that counts them. Yuvi tries it once on a phone, with 60 seconds as the aim.
+- **6f: follow.** Home, returned files, Verify (with the document as each person signed it), backup, Help. Done when "2 of 2 signed" shows only for a file that passes 6c and grew from the one accepted before, two tabs taking two files at once keep one and name the other, and an old backup doesn't undo a newer turn.
+- **6g: templates and release.** Done when a request made from a template shares no id with another, an independent security audit has no open BLOCKER or HIGH, axe finds nothing on the new screens, the whole flow passes in Chromium, Firefox and WebKit, and a 100-page request with 10 turns is judged in under 5 seconds on the build machine.
+
+### Left out until Yuvi decides
+- **O3: sending from Gmail or Outlook inside OpenInk,** with the PDF attached.
+- **O4: a verified time.** The outline had an optional timestamp. A time server has to allow requests from web pages, and most are not known to, so it needs a server of ours or is dropped.
 
 ---
 
