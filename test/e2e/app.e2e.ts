@@ -3129,6 +3129,8 @@ test('a page is dragged to another place in the strip, and a mouse has the tools
   await dragAlong(page, third, [third[0], 200]) // let go away from the strip: nothing
   await haveOrder(page, TWO, THREE, ONE)
 
+  // The drag library stops every click for 50 ms after a drop, which only a test is quick enough to meet.
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 60)))
   await page.mouse.move(first[0], first[1])
   await strip(page).getByTitle('Delete page 1').click()
   await haveOrder(page, THREE, ONE)
