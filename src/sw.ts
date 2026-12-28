@@ -22,7 +22,8 @@ const files = new Map(
 )
 
 // The hash is checked as it arrives, so a deploy caught halfway, with new and old files mixed, is never kept.
-const download = (address: string, { integrity }: File) => fetch(address, { cache: 'no-cache', integrity })
+// Past the browser's own cache: when both use it for the same file at once, WebKit cuts the page's download short and says nothing (D87).
+const download = (address: string, { integrity }: File) => fetch(address, { cache: 'no-store', integrity })
 
 async function install() {
   const cache = await caches.open(CACHE)

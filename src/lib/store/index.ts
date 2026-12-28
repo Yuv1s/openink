@@ -80,8 +80,16 @@ export interface RequestRecord {
   sentAt?: number
 }
 
+/** A document as it is listed: whether its signed copy has a file, which only getDocument reads. */
+export interface ListedDocument extends Omit<DocumentRecord, 'signed'> {
+  signed?: Omit<SignedCopy, 'pdf'> & { pdf?: true }
+}
+
+/** A request as it is listed. Only getRequest and getRequestOf read its file. */
+export type ListedRequest = Omit<RequestRecord, 'pdf'>
+
 /** Whether the finished copy is of the document as it is now (D11). */
-export const isSigned = ({ revision, signed }: DocumentRecord) => signed?.revision === revision
+export const isSigned = ({ revision, signed }: { revision: number; signed?: { revision: number } }) => signed?.revision === revision
 
 interface AnyCertificate {
   name: string
@@ -175,15 +183,35 @@ export interface Profile extends Partial<Record<ProfileField, string>> {
   snap?: boolean
 }
 
+/** A file as it is stored. Safari can lose a stored Blob once its record is written again, but no bytes (D88). */
+interface Kept {
+  bytes: Uint8Array<ArrayBuffer>
+  type: string
+}
+
+/** A record as it is stored. Its files are Blobs until `move` has got to it, when it is from before version 8. */
+type Stored<T> = { [Field in keyof T]: NonNullable<T[Field]> extends Blob ? Kept | Blob : T[Field] }
+/** `true` is for a file that is in `files`. */
+type StoredDocument = Stored<Omit<DocumentRecord, 'signed'>> & { signed?: Omit<SignedCopy, 'pdf'> & { pdf?: true | Blob } }
+
+/** Where a record from before version 8 has a Blob. A document's signed copy may have one too. */
+const BLOB_IN = { sources: 'bytes', documents: 'thumbnail', pictures: 'png', signatures: 'png' } as const
+type OldStore = keyof typeof BLOB_IN
+type OldRecord = { [Field in (typeof BLOB_IN)[OldStore]]?: Kept | Blob } & Pick<StoredDocument, 'signed'>
+
 interface Schema extends DBSchema {
-  sources: { key: string; value: SourceRecord; indexes: { documentId: string } }
-  documents: { key: string; value: DocumentRecord; indexes: { updatedAt: number } }
+  sources: { key: string; value: Stored<SourceRecord>; indexes: { documentId: string } }
+  documents: { key: string; value: StoredDocument; indexes: { updatedAt: number } }
   history: { key: string; value: HistoryRecord }
-  pictures: { key: [documentId: string, id: string]; value: PictureRecord }
-  signatures: { key: string; value: SignatureRecord }
+  pictures: { key: [documentId: string, id: string]; value: Stored<PictureRecord> }
+  signatures: { key: string; value: Stored<SignatureRecord> }
   profile: { key: 'me'; value: Profile }
   certificate: { key: 'me'; value: CertificateRecord }
-  requests: { key: string; value: RequestRecord; indexes: { documentId: string } }
+  requests: { key: string; value: ListedRequest; indexes: { documentId: string } }
+  /** The PDFs of signed copies and of requests. Apart, so that a list or a change of their records doesn't load them. */
+  files: { key: [of: 'signed' | 'request', id: string]; value: Kept }
+  /** The records that may still hold a Blob. */
+  blobs: { key: [name: OldStore, key: string | [string, string]]; value: true }
 }
 
 /** Why something couldn't be stored or read. The UI chooses the words. */
@@ -238,9 +266,10 @@ function startOver() {
 }
 
 function database(): Promise<IDBPDatabase<Schema>> {
-  opening ??= openDB<Schema>(NAME, VERSION, {
+  if (opening) return opening
+  opening = openDB<Schema>(NAME, VERSION, {
     // Each step runs once, in order, from whatever version this device has (D14).
-    upgrade(db, oldVersion) {
+    async upgrade(db, oldVersion, _newVersion, tx) {
       if (oldVersion < 1) {
         db.createObjectStore('sources', { keyPath: 'id' }).createIndex('documentId', 'documentId')
         db.createObjectStore('documents', { keyPath: 'id' }).createIndex('updatedAt', 'updatedAt')
@@ -255,7 +284,12 @@ function database(): Promise<IDBPDatabase<Schema>> {
       }
       if (oldVersion < 4) db.createObjectStore('certificate')
       // 5 to 7 change nothing here: they keep an OpenInk that takes pages to be as they came, or all from one file, away from others (D68, D69), and one that knows no filled-in fields, which it would lose (D70).
-      if (oldVersion < 8) db.createObjectStore('requests', { keyPath: 'id' }).createIndex('documentId', 'documentId')
+      if (oldVersion < 8) {
+        db.createObjectStore('requests', { keyPath: 'id' }).createIndex('documentId', 'documentId')
+        db.createObjectStore('files')
+        const blobs = db.createObjectStore('blobs')
+        for (const name of Object.keys(BLOB_IN) as OldStore[]) for (const key of await tx.objectStore(name).getAllKeys()) await blobs.put(true, [name, key])
+      }
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, wanted, event) {
@@ -273,6 +307,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
       cause: error,
     })
   })
+  settle().catch(() => {}) // in the background
   return opening
 }
 
@@ -307,6 +342,50 @@ async function commit(tx: { abort(): void; done: Promise<void> }, writes: (() =>
   }
 }
 
+// A file as it is stored. It is made before the transaction that writes it, which would end while a Blob is read.
+const kept = async (file: Blob): Promise<Kept> => ({ bytes: new Uint8Array(await file.arrayBuffer()), type: file.type })
+const keptPng = async <T extends { png: Blob }>(record: T) => ({ ...record, png: await kept(record.png) })
+const keptSource = async (source: SourceRecord) => ({ ...source, bytes: await kept(source.bytes) })
+const keptRequest = async <T extends { pdf: Blob }>({ pdf, ...request }: T) => ({ request, pdf: await kept(pdf) })
+
+const blobOf = (file: Kept | Blob) => (file instanceof Blob ? file : new Blob([file.bytes], { type: file.type }))
+
+/**
+ * A stored file as it is given. One that is still a Blob is read at once, as Safari can't any more after `move` has written
+ * its record. When that was just now, `again` finds the bytes. One that can't be read at all is given as it is.
+ */
+const opened = async (file: Kept | Blob, again: () => Promise<Kept | Blob | undefined>) =>
+  blobOf(file instanceof Blob ? ((await kept(file).catch(again)) ?? file) : file)
+
+/**
+ * Moves the Blobs that were stored before version 8, of these records or of all: in the background once the storage is
+ * open, and before a record is written again, as Safari can lose a Blob that is (D88). One that can't be read waits for
+ * the next visit.
+ */
+async function settle(which?: Schema['blobs']['key'] | IDBKeyRange) {
+  const db = await database()
+  for (const at of await db.getAllKeys('blobs', which)) await move(db, at).catch(() => {})
+}
+
+// All Blobs of one record, or none. Only what still is one is replaced, as the record may have been moved, changed or deleted since it was read, here or in another tab.
+async function move(db: IDBPDatabase<Schema>, [name, key]: Schema['blobs']['key']) {
+  const field = BLOB_IN[name]
+  const before: OldRecord = (await db.get(name, key)) ?? {}
+  const file = before[field] instanceof Blob && (await kept(before[field]))
+  const pdf = before.signed?.pdf instanceof Blob && (await kept(before.signed.pdf))
+  const tx = db.transaction([name, 'files', 'blobs'], 'readwrite')
+  const record = await tx.objectStore(name).get(key)
+  const now: OldRecord = record ?? {}
+  const writes: (() => Promise<unknown>)[] = [() => tx.objectStore('blobs').delete([name, key])]
+  if (record && (now[field] instanceof Blob || now.signed?.pdf instanceof Blob)) writes.push(() => tx.objectStore(name).put(record))
+  if (file && now[field] instanceof Blob) now[field] = file
+  if (pdf && now.signed?.pdf instanceof Blob) {
+    now.signed.pdf = true
+    writes.push(() => tx.objectStore('files').put(pdf, ['signed', key as string]))
+  }
+  await commit(tx, writes)
+}
+
 // Later than every stored change, even one made in the same millisecond or in another tab, so Recent's order is exact.
 async function nextTime(documents: Documents) {
   const latest = await documents.index('updatedAt').openKeyCursor(null, 'prev')
@@ -323,24 +402,25 @@ export const titleFrom = (fileName: string) => fileName.replace(/\.pdf$/i, '').t
  */
 export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, pageCount: number, request?: Omit<RequestRecord, 'documentId'>): Promise<string> {
   await checkSpace(bytes.byteLength + (request?.pdf.size ?? 0))
+  const asked = request && (await keptRequest(request))
   const db = await database()
   const id = crypto.randomUUID()
   const sourceId = crypto.randomUUID()
   const pages = Array.from({ length: pageCount }, (_, sourceIndex): PageRecord => {
     return { pageId: crypto.randomUUID(), sourceId, sourceIndex, rotation: 0 }
   })
-  const tx = db.transaction(['sources', 'documents', 'requests'], 'readwrite')
+  const tx = db.transaction(['sources', 'documents', 'requests', 'files'], 'readwrite')
   if (request && (await tx.objectStore('requests').getKey(request.id))) {
     await tx.done
     throw new StoreError('changed')
   }
   const now = await nextTime(tx.objectStore('documents'))
-  const source = { id: sourceId, documentId: id, bytes: new Blob([bytes], { type: 'application/pdf' }), name, pageCount }
+  const source = { id: sourceId, documentId: id, bytes: { bytes, type: 'application/pdf' }, name, pageCount }
   const document = { id, title: titleFrom(name), revision: 0, pages, items: [], formValues: {}, createdAt: now, updatedAt: now }
   await commit(tx, [
     () => tx.objectStore('sources').add(source),
     () => tx.objectStore('documents').add(document),
-    ...(request ? [() => tx.objectStore('requests').add({ ...request, documentId: id })] : []),
+    ...(asked ? [() => tx.objectStore('requests').add({ ...asked.request, documentId: id }), () => tx.objectStore('files').put(asked.pdf, ['request', asked.request.id])] : []),
   ])
   asking = requestPersistence() // with the first document (D12), and again with each until the browser agrees
   return id
@@ -351,6 +431,9 @@ export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, 
  * copy has ids of its own, and neither its history nor its signed copy. With a `revision`, only when it is still at that.
  */
 export async function copyDocument(id: string, change: Pick<DocumentRecord, 'title' | 'people' | 'template'>, revision?: number): Promise<string> {
+  await settle(['documents', id])
+  await settle(IDBKeyRange.bound(['pictures', [id]], ['pictures', [id, []]]))
+  for (const source of await (await database()).getAllKeysFromIndex('sources', 'documentId', id)) await settle(['sources', source])
   const tx = (await database()).transaction(['documents', 'sources', 'pictures'], 'readwrite')
   const documents = tx.objectStore('documents')
   const [document, sources, pictures] = await Promise.all([
@@ -378,29 +461,53 @@ export async function copyDocument(id: string, change: Pick<DocumentRecord, 'tit
     formValues,
     createdAt: now,
     updatedAt: now,
-    thumbnail,
+    ...(!(thumbnail instanceof Blob) && { thumbnail }),
+  }
+  // One that is still a Blob can't be read, so it can't be copied either.
+  const moved = (file: Kept | Blob) => {
+    if (file instanceof Blob) throw new Error("A file of this document can't be read")
+    return file
   }
   // Only those with a page in it: the others were kept for undo, which it hasn't.
   const used = new Set([baseId, ...filesIn(pages)])
   await commit(tx, [
     () => documents.add(copy),
-    ...sources.filter((source) => sources.length === 1 || used.has(source.id)).map((source) => () => tx.objectStore('sources').add({ ...source, id: files.get(source.id)!, documentId })),
-    ...pictures.filter(({ id }) => shown.has(id)).map((picture) => () => tx.objectStore('pictures').add({ ...picture, documentId })),
+    ...sources.filter((source) => sources.length === 1 || used.has(source.id)).map((source) => () => tx.objectStore('sources').add({ ...source, id: files.get(source.id)!, documentId, bytes: moved(source.bytes) })),
+    ...pictures.filter(({ id }) => shown.has(id)).map((picture) => () => tx.objectStore('pictures').add({ ...picture, documentId, png: moved(picture.png) })),
   ])
   return documentId
 }
 
 /** Every document, the most recently changed first. */
-export async function listDocuments(): Promise<DocumentRecord[]> {
-  return (await (await database()).getAllFromIndex('documents', 'updatedAt')).reverse()
+export async function listDocuments(): Promise<ListedDocument[]> {
+  const db = await database()
+  return Promise.all((await db.getAllFromIndex('documents', 'updatedAt')).reverse().map((document) => listed(db, document)))
+}
+
+const listed = async (db: IDBPDatabase<Schema>, document: StoredDocument): Promise<ListedDocument> => {
+  const { id, thumbnail, signed } = document
+  return {
+    ...document,
+    thumbnail: thumbnail && (await opened(thumbnail, async () => (await db.get('documents', id))?.thumbnail)),
+    signed: signed && { ...signed, pdf: signed.pdf && true },
+  }
 }
 
 export async function getDocument(id: string): Promise<DocumentRecord | undefined> {
-  return (await database()).get('documents', id)
+  const db = await database()
+  const tx = db.transaction(['documents', 'files'])
+  const document = await tx.objectStore('documents').get(id)
+  if (!document) return undefined
+  const { signed } = document
+  const file = signed?.pdf === true ? await tx.objectStore('files').get(['signed', id]) : signed?.pdf
+  const pdf = signed?.pdf && (await opened(file!, () => db.get('files', ['signed', id])))
+  return { ...(await listed(db, document)), signed: signed && { ...signed, pdf } }
 }
 
 export async function getSources(documentId: string): Promise<SourceRecord[]> {
-  return (await database()).getAllFromIndex('sources', 'documentId', documentId)
+  const db = await database()
+  const sources = await db.getAllFromIndex('sources', 'documentId', documentId)
+  return Promise.all(sources.map(async (source) => ({ ...source, bytes: await opened(source.bytes, async () => (await db.get('sources', source.id))?.bytes) })))
 }
 
 // Every picture of one document: its id, then anything.
@@ -408,13 +515,15 @@ const picturesOf = (documentId: string) => IDBKeyRange.bound([documentId], [docu
 
 /** The pages of a document, what has been placed on them, its undo history and its revision, all from the same moment. */
 export async function getEdit(documentId: string): Promise<(Omit<Edit, 'sources'> & { revision: number }) | undefined> {
-  const tx = (await database()).transaction(['documents', 'history', 'pictures'])
-  const [document, history, pictures] = await Promise.all([
+  const db = await database()
+  const tx = db.transaction(['documents', 'history', 'pictures'])
+  const [document, history, stored] = await Promise.all([
     tx.objectStore('documents').get(documentId),
     tx.objectStore('history').get(documentId),
     tx.objectStore('pictures').getAll(picturesOf(documentId)),
   ])
   if (!document) return undefined
+  const pictures = await Promise.all(stored.map(async (picture) => ({ ...picture, png: await opened(picture.png, async () => (await db.get('pictures', [documentId, picture.id]))?.png) })))
   const { pages, items, formValues, people, revision } = document
   return { pages, items, formValues, people, revision, undo: history?.undo ?? [], redo: history?.redo ?? [], pictures }
 }
@@ -424,7 +533,10 @@ export async function getEdit(documentId: string): Promise<(Omit<Edit, 'sources'
  * returns the new revision. An added file that no page has any more, also not one that undo or redo brings back, goes. Nothing is written when the stored revision isn't `revision`, as another tab changed it meanwhile (D35).
  */
 export async function saveEdit(documentId: string, revision: number, edit: Edit): Promise<number> {
-  const { pages, items, formValues, people, undo, redo, pictures, sources } = edit
+  const { pages, items, formValues, people, undo, redo } = edit
+  const pictures = await Promise.all(edit.pictures.map(keptPng))
+  const sources = await Promise.all(edit.sources.map(keptSource))
+  await settle(['documents', documentId])
   const tx = (await database()).transaction(['documents', 'history', 'pictures', 'sources'], 'readwrite')
   const documents = tx.objectStore('documents')
   const document = await documents.get(documentId)
@@ -457,7 +569,9 @@ const filesIn = (pages: PageRecord[], ...histories: Step[][]) =>
   ].flatMap((page) => (page && 'sourceId' in page ? [page.sourceId] : []))
 
 /** Keeps the Recent picture. It isn't a change to the document, so the revision and the time stay as they are. */
-export async function setThumbnail(id: string, thumbnail: Blob): Promise<void> {
+export async function setThumbnail(id: string, picture: Blob): Promise<void> {
+  const thumbnail = await kept(picture)
+  await settle(['documents', id])
   const tx = (await database()).transaction('documents', 'readwrite')
   const document = await tx.store.get(id)
   if (document) await tx.store.put({ ...document, thumbnail })
@@ -468,28 +582,41 @@ export async function setThumbnail(id: string, thumbnail: Blob): Promise<void> {
  * Keeps the finished copy with its document, as long as the document is still at the revision it was made from (D12).
  * It isn't a change to the document, so the revision and the time stay as they are.
  */
-export async function keepSigned(id: string, signed: SignedCopy, signal?: AbortSignal): Promise<void> {
-  if (signed.pdf) await checkSpace(signed.pdf.size)
-  const tx = (await database()).transaction('documents', 'readwrite')
-  const document = await tx.store.get(id)
+export async function keepSigned(id: string, { pdf, ...signed }: SignedCopy, signal?: AbortSignal): Promise<void> {
+  if (pdf) await checkSpace(pdf.size)
+  const file = pdf && (await kept(pdf))
+  await settle(['documents', id])
+  const tx = (await database()).transaction(['documents', 'files'], 'readwrite')
+  const [documents, files] = [tx.objectStore('documents'), tx.objectStore('files')]
+  const document = await documents.get(id)
   if (document?.revision !== signed.revision) {
     await tx.done
     throw new StoreError(document ? 'changed' : 'gone')
   }
-  await commit(tx, [() => tx.store.put({ ...document, signed })], signal)
+  await commit(
+    tx,
+    [
+      () => documents.put({ ...document, signed: { ...signed, ...(file && { pdf: true }) } }),
+      () => (file ? files.put(file, ['signed', id]) : files.delete(['signed', id])), // the one of an earlier copy
+    ],
+    signal,
+  )
 }
 
 /** Every request, in no order. */
-export async function listRequests(): Promise<RequestRecord[]> {
+export async function listRequests(): Promise<ListedRequest[]> {
   return (await database()).getAll('requests')
 }
 
 export async function getRequest(id: string): Promise<RequestRecord | undefined> {
-  return (await database()).get('requests', id)
+  const tx = (await database()).transaction(['requests', 'files'])
+  const [request, file] = await Promise.all([tx.objectStore('requests').get(id), tx.objectStore('files').get(['request', id])])
+  return request && { ...request, pdf: blobOf(file!) }
 }
 
 export async function getRequestOf(documentId: string): Promise<RequestRecord | undefined> {
-  return (await database()).getFromIndex('requests', 'documentId', documentId)
+  const id = await (await database()).getKeyFromIndex('requests', 'documentId', documentId)
+  return id === undefined ? undefined : getRequest(id)
 }
 
 /**
@@ -499,7 +626,9 @@ export async function getRequestOf(documentId: string): Promise<RequestRecord | 
 export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: string | undefined, signal?: AbortSignal): Promise<void> {
   // Said only once it is known that no other tab was first: with no room, this one goes on with its own.
   const noRoom = await checkSpace(request.pdf.size).catch((error: unknown) => error)
-  const tx = (await database()).transaction(['requests', 'documents'], 'readwrite')
+  const asked = await keptRequest(request)
+  await settle(['documents', request.documentId])
+  const tx = (await database()).transaction(['requests', 'documents', 'files'], 'readwrite')
   const [documents, requests] = [tx.objectStore('documents'), tx.objectStore('requests')]
   const [known, document] = await Promise.all([requests.get(request.id), documents.get(request.documentId)])
   if (!document || known?.digest !== was || (known && known.documentId !== request.documentId)) {
@@ -511,7 +640,7 @@ export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: s
     throw noRoom
   }
   const updatedAt = await nextTime(documents)
-  await commit(tx, [() => requests.put(request), () => documents.put({ ...document, updatedAt })], signal)
+  await commit(tx, [() => requests.put(asked.request), () => tx.objectStore('files').put(asked.pdf, ['request', request.id]), () => documents.put({ ...document, updatedAt })], signal)
 }
 
 /** Notes that this very file was sent on. */
@@ -522,14 +651,15 @@ export async function setSent(id: string, digest: string): Promise<void> {
   await tx.done
 }
 
-/** Deletes a document together with its sources, its history, its pictures and its request. */
+/** Deletes a document together with its sources, its history, its pictures, its signed copy and its request. */
 export async function deleteDocument(id: string): Promise<void> {
-  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures', 'requests'], 'readwrite')
-  const [sources, requests] = [tx.objectStore('sources'), tx.objectStore('requests')]
+  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures', 'requests', 'files'], 'readwrite')
+  const [sources, requests, files] = [tx.objectStore('sources'), tx.objectStore('requests'), tx.objectStore('files')]
   const [keys, asked] = await Promise.all([sources.index('documentId').getAllKeys(id), requests.index('documentId').getAllKeys(id)])
   await Promise.all([
     ...keys.map((key) => sources.delete(key)),
-    ...asked.map((key) => requests.delete(key)),
+    ...asked.flatMap((key) => [requests.delete(key), files.delete(['request', key])]),
+    files.delete(['signed', id]),
     tx.objectStore('documents').delete(id),
     tx.objectStore('history').delete(id),
     tx.objectStore('pictures').delete(picturesOf(id)),
@@ -540,29 +670,34 @@ export async function deleteDocument(id: string): Promise<void> {
 /** The most signatures, and the most sets of initials, that are kept (S3). */
 export const MOST_SAVED = 5
 
-const byAge = (signatures: SignatureRecord[], kind: SignatureKind) =>
+const byAge = (signatures: Stored<SignatureRecord>[], kind: SignatureKind) =>
   signatures.filter((signature) => signature.kind === kind).sort((a, b) => a.createdAt - b.createdAt)
 
 /** The saved signatures or initials, the oldest first. */
 export async function listSignatures(kind: SignatureKind): Promise<SignatureRecord[]> {
-  return byAge(await (await database()).getAll('signatures'), kind)
+  const db = await database()
+  const signatures = byAge(await db.getAll('signatures'), kind)
+  return Promise.all(signatures.map(async (signature) => ({ ...signature, png: await opened(signature.png, async () => (await db.get('signatures', signature.id))?.png) })))
 }
 
 // What is written follows from what is there, read in the same transaction, so two tabs can't leave two defaults or a sixth.
-async function changeSignatures(change: (all: SignatureRecord[]) => { put?: SignatureRecord[]; remove?: string }) {
+async function changeSignatures(change: (all: Stored<SignatureRecord>[]) => { put?: Stored<SignatureRecord>[]; remove?: string }) {
+  await settle(IDBKeyRange.bound(['signatures'], ['signatures', []]))
   const tx = (await database()).transaction('signatures', 'readwrite')
   const { put = [], remove } = change(await tx.store.getAll())
   await commit(tx, [...put.map((record) => () => tx.store.put(record)), ...(remove ? [() => tx.store.delete(remove)] : [])])
 }
 
 /** Keeps a signature. The first of its kind is the default. Throws StoreError('too-many') when there is no place for it. */
-export const addSignature = (signature: NewSignature) =>
-  changeSignatures((all) => {
+export async function addSignature(made: NewSignature): Promise<void> {
+  const signature = await keptPng(made)
+  await changeSignatures((all) => {
     const others = byAge(all, signature.kind)
     if (others.length >= MOST_SAVED) throw new StoreError('too-many')
     const createdAt = Math.max(Date.now(), (others.at(-1)?.createdAt ?? 0) + 1)
     return { put: [{ ...signature, isDefault: !others.length, createdAt }] }
   })
+}
 
 /** Has its tool place this one from now on. Changes nothing when it was deleted meanwhile. */
 export const setDefaultSignature = (id: string) =>
@@ -614,22 +749,33 @@ export async function replaceCertificate(made: CertificateRecord, was: Certifica
   await commit(tx, [() => tx.store.put(made, 'me')])
 }
 
-const STORES = ['sources', 'documents', 'history', 'pictures', 'signatures', 'profile', 'certificate', 'requests'] as const
+const STORES = ['sources', 'documents', 'history', 'pictures', 'signatures', 'profile', 'certificate', 'requests', 'blobs'] as const
 
 /** Everything, all from the same moment. */
 export async function readEverything(): Promise<Everything> {
-  const tx = (await database()).transaction(STORES)
-  const [sources, documents, history, pictures, signatures, profile, certificate, requests] = await Promise.all([
-    tx.objectStore('sources').getAll(),
-    tx.objectStore('documents').getAll(),
+  await settle() // Safari couldn't read a Blob any more that is moved after this
+  const tx = (await database()).transaction([...STORES, 'files'] as const)
+  const pdfOf = async (of: 'signed' | 'request', id: string) => blobOf((await tx.objectStore('files').get([of, id]))!)
+  // One PDF after the other: the browser can keep a Blob on disk, so they aren't all in memory.
+  const sources: SourceRecord[] = []
+  for await (const { value } of tx.objectStore('sources')) sources.push({ ...value, bytes: blobOf(value.bytes) })
+  const documents: DocumentRecord[] = []
+  for await (const { value } of tx.objectStore('documents')) {
+    const { id, thumbnail, signed } = value
+    const pdf = signed?.pdf === true ? await pdfOf('signed', id) : signed?.pdf
+    documents.push({ ...value, thumbnail: thumbnail && blobOf(thumbnail), signed: signed && { ...signed, pdf } })
+  }
+  const requests: RequestRecord[] = []
+  for await (const { value } of tx.objectStore('requests')) requests.push({ ...value, pdf: await pdfOf('request', value.id) })
+  const [history, pictures, signatures, profile, certificate] = await Promise.all([
     tx.objectStore('history').getAll(),
     tx.objectStore('pictures').getAll(),
     tx.objectStore('signatures').getAll(),
     tx.objectStore('profile').get('me'),
     tx.objectStore('certificate').get('me'),
-    tx.objectStore('requests').getAll(),
   ])
-  return { sources, documents, history, pictures, signatures, profile, certificate, requests }
+  const withBlob = <T extends { png: Kept | Blob }>(record: T) => ({ ...record, png: blobOf(record.png) })
+  return { sources, documents, history, pictures: pictures.map(withBlob), signatures: signatures.map(withBlob), profile, certificate, requests }
 }
 
 /**
@@ -638,29 +784,46 @@ export async function readEverything(): Promise<Everything> {
  * for it, so whether it fits is for the write to say.
  */
 export async function replaceEverything({ profile, certificate, ...all }: Everything): Promise<void> {
-  const tx = (await database()).transaction(STORES, 'readwrite')
+  // shortcut: every file is in memory at once, as one transaction writes them all. Write them in steps first if a backup is ever too large for that.
+  const sources = await Promise.all(all.sources.map(keptSource))
+  const pictures = await Promise.all(all.pictures.map(keptPng))
+  const signatures = await Promise.all(all.signatures.map(keptPng))
+  const asked = await Promise.all(all.requests.map(keptRequest))
+  const made = await Promise.all(
+    all.documents.map(async (document) => ({
+      document: { ...document, thumbnail: document.thumbnail && (await kept(document.thumbnail)) },
+      pdf: document.signed?.pdf && (await kept(document.signed.pdf)),
+    })),
+  )
+  const tx = (await database()).transaction([...STORES, 'files'] as const, 'readwrite')
+  const files = tx.objectStore('files')
   const nextRevision = new Map((await tx.objectStore('documents').getAll()).map(({ id, revision }) => [id, revision + 1]))
   // Another tab may be about to save a change to a document that is replaced. At a revision past its own, it can't.
-  const documents = all.documents.map((document) => {
+  const documents = made.map(({ document }) => {
     const { revision, signed } = document
     const later = Math.max(0, (nextRevision.get(document.id) ?? 0) - revision)
-    return { ...document, revision: revision + later, ...(signed && { signed: { ...signed, revision: signed.revision + later } }) }
+    return { ...document, revision: revision + later, signed: signed && { ...signed, revision: signed.revision + later, pdf: signed.pdf && (true as const) } }
   })
   const here = await tx.objectStore('requests').getAll()
-  const requests = all.requests.map((request) => {
+  const requests = asked.map(({ request }) => {
     const known = here.find(({ id }) => id === request.id)
     return known && known.turns >= request.turns ? { ...known, documentId: request.documentId } : request
   })
   // Its document may have been backed up before its request was kept.
   requests.push(...here.filter(({ id, documentId, turns }) => turns && all.documents.some((document) => document.id === documentId) && !requests.some((request) => request.id === id || request.documentId === documentId)))
+  // The file of a request that stays as it is here stays too.
+  const unused = (await files.getAllKeys()).filter(([of, id]) => of === 'signed' || !requests.some((request) => request.id === id))
   await commit(tx, [
     ...STORES.map((name) => () => tx.objectStore(name).clear()),
-    ...all.sources.map((record) => () => tx.objectStore('sources').put(record)),
+    ...unused.map((key) => () => files.delete(key)),
+    ...sources.map((record) => () => tx.objectStore('sources').put(record)),
     ...documents.map((record) => () => tx.objectStore('documents').put(record)),
+    ...made.flatMap(({ document, pdf }) => (pdf ? [() => files.put(pdf, ['signed', document.id])] : [])),
     ...all.history.map((record) => () => tx.objectStore('history').put(record)),
-    ...all.pictures.map((record) => () => tx.objectStore('pictures').put(record)),
-    ...all.signatures.map((record) => () => tx.objectStore('signatures').put(record)),
+    ...pictures.map((record) => () => tx.objectStore('pictures').put(record)),
+    ...signatures.map((record) => () => tx.objectStore('signatures').put(record)),
     ...requests.map((record) => () => tx.objectStore('requests').put(record)),
+    ...asked.flatMap(({ request, pdf }) => (requests.includes(request) ? [() => files.put(pdf, ['request', request.id])] : [])),
     ...(profile ? [() => tx.objectStore('profile').put(profile, 'me')] : []),
     ...(certificate ? [() => tx.objectStore('certificate').put(certificate, 'me')] : []),
   ])

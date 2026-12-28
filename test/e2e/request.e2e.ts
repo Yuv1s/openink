@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument, PDFHexString, StandardFonts } from '@cantoo/pdf-lib'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test as base, type Page } from '@playwright/test'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { openBackup, sealBackup } from '../../src/lib/backup/file'
 import { pack, unpack } from '../../src/lib/backup/pack'
@@ -14,11 +14,26 @@ import { createSelfSignedCertificate } from '../../src/lib/sign'
 // Asking others to sign (BUILDPLAN §11), in the app as built: a request is made and sent by mouse, keyboard and touch,
 // and what comes out is judged as whoever opens it does.
 
+// Playwright's own contexts are private windows. WebKit stores things another way in those, so there it gets a normal one.
+const test = base.extend({
+  context: async ({ context, browserName, playwright, baseURL, viewport, hasTouch, isMobile, deviceScaleFactor }, give) => {
+    if (browserName !== 'webkit') return give(context)
+    const normal = await playwright.webkit.launchPersistentContext('', { baseURL, viewport, hasTouch, isMobile, deviceScaleFactor })
+    await normal.addInitScript(() => localStorage.setItem('openink-welcomed', 'yes'))
+    await give(normal)
+    await normal.close()
+  },
+})
+
+// Firefox says this of its own accord as a PDF opens. It names no file of ours, and everything still works.
+const FIREFOX_SAYS = 'The execution of microtasks on this page was reordered to avoid unsafe execution.'
+
 let problems: string[]
 test.beforeEach(async ({ page }) => {
   problems = []
   page.on('pageerror', (error) => problems.push(error.message))
   page.on('console', (message) => {
+    if (message.text().includes(FIREFOX_SAYS)) return
     if (message.type() === 'error' || message.type() === 'warning') problems.push(message.text())
   })
   page.on('request', (request) => {
@@ -27,6 +42,15 @@ test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator.storage, 'persisted', { value: async () => true }))
 })
 test.afterEach(() => expect(problems).toEqual([]))
+
+// WebKit keeps no Blobs there (D88).
+test('a PDF opened in a private window is still there after a reload', async ({ browser }) => {
+  const page = await browser.newPage()
+  await open(page)
+  await page.reload()
+  await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+  await page.close()
+})
 
 async function lease() {
   const doc = await PDFDocument.create()
@@ -796,9 +820,12 @@ for (const [how, first] of [['no longer checks out', true], ['is no longer a req
       new Promise<void>((resolve, reject) => {
         const opening = indexedDB.open('openink')
         opening.onsuccess = () => {
-          const tx = opening.result.transaction('requests', 'readwrite')
-          const all = tx.objectStore('requests').getAll()
-          all.onsuccess = () => tx.objectStore('requests').put({ ...all.result[0], pdf: new Blob([...(first ? [all.result[0].pdf] : []), 'more'], { type: 'application/pdf' }) })
+          const tx = opening.result.transaction('files', 'readwrite')
+          const kept = tx.objectStore('files').openCursor(IDBKeyRange.bound(['request'], ['request', []]))
+          kept.onsuccess = () => {
+            const { bytes, type } = kept.result!.value
+            kept.result!.update({ bytes: new Uint8Array([...(first ? bytes : []), ...new TextEncoder().encode('more')]), type })
+          }
           tx.oncomplete = () => (opening.result.close(), resolve())
           tx.onerror = () => reject(tx.error)
         }

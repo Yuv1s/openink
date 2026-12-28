@@ -1294,6 +1294,7 @@ test('an email is asked for once, and Change asks again', async ({ page }) => {
   await expect(region(page)).toBeFocused()
   await page.mouse.click(500, 300)
   await expect(named(page, 'Email, page 1: zoe@example.com')).toBeFocused()
+  await saved(page)
 
   await page.reload()
   await expect(tool(page)).toBeEnabled()
@@ -3373,7 +3374,7 @@ test('an added PDF that cannot be read, or is too much, is refused in words', as
           const files = opening.result.transaction('sources', 'readwrite').objectStore('sources')
           const all = files.getAll()
           all.onsuccess = () => {
-            const big = { ...all.result.find(({ id }) => id !== 'unused'), bytes: new Blob([new Uint8Array(100 * 1024 * 1024 - 500)]) }
+            const big = { ...all.result.find(({ id }) => id !== 'unused'), bytes: { bytes: new Uint8Array(100 * 1024 * 1024 - 500), type: 'application/pdf' } }
             files.put(unused ? { ...big, id: 'unused' } : big).onsuccess = () => {
               opening.result.close()
               resolve()

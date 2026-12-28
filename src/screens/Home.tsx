@@ -21,16 +21,18 @@ import { ago } from '@/lib/ago'
 import { download } from '@/lib/download'
 import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
-import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listRequests, type DocumentRecord, type RequestRecord } from '@/lib/store'
+import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listRequests, type ListedDocument, type ListedRequest } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, forget, handedOver, importFile, newestOf, OpenError, openTemplate, signedName } from '@/opening'
 import { isNew, setNew } from '@/welcome'
 
-/** The signed copy, if it is of the document as it is now and was kept. */
-const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.signed?.pdf : undefined)
+/** The signed copy, if it is of the document as it is now and was kept. A list only says whether there is one. */
+function signedCopy<Pdf>(document: { revision: number; signed?: { revision: number; pdf?: Pdf } }) {
+  return isSigned(document) ? document.signed?.pdf : undefined
+}
 
 // Without a signed copy, what there is to download is the file as it came.
-async function save(shown: DocumentRecord, asked?: RequestRecord) {
+async function save(shown: ListedDocument, asked?: ListedRequest) {
   const [document, request] = await Promise.all([getDocument(shown.id), getRequestOf(shown.id)]) // another tab may have changed or deleted it
   if (!document) throw new OpenError('gone')
   const { id, title, baseId } = document
@@ -50,7 +52,7 @@ async function save(shown: DocumentRecord, asked?: RequestRecord) {
 }
 
 /** How far a request is, in a few words. Only a file that was judged gets a record (D76). */
-function progressOf({ people, turns, here, sentAt }: RequestRecord) {
+function progressOf({ people, turns, here, sentAt }: ListedRequest) {
   const next = people.at(turns)
   const signed = `${turns} of ${people.length} signed`
   if (!next) return signed
@@ -59,9 +61,9 @@ function progressOf({ people, turns, here, sentAt }: RequestRecord) {
 
 /** S1: open a PDF, or go back to a recent one. */
 export function Home() {
-  const [all, setDocuments] = useState<DocumentRecord[]>([])
+  const [all, setDocuments] = useState<ListedDocument[]>([])
   const [templates, documents] = [all.filter(({ template }) => template), all.filter(({ template }) => !template)]
-  const [requests, setRequests] = useState<ReadonlyMap<string, RequestRecord>>(new Map())
+  const [requests, setRequests] = useState<ReadonlyMap<string, ListedRequest>>(new Map())
   const [atRisk, setAtRisk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [openError, setOpenError] = useState<string>()
@@ -108,7 +110,7 @@ export function Home() {
     }
   }
 
-  const start = async (template: DocumentRecord) => {
+  const start = async (template: ListedDocument) => {
     if (busy) return
     setOpenError(undefined)
     setBusy(true)
@@ -254,8 +256,8 @@ const listAll = async () => {
 }
 
 interface RecentCardProps {
-  document: DocumentRecord
-  request?: RequestRecord
+  document: ListedDocument
+  request?: ListedRequest
   onDownload?: () => void
   /** For a template, which is copied and not opened. */
   onUse?: () => void

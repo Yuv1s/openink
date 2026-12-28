@@ -214,16 +214,19 @@ Three short cards: "Drop a PDF" → "Drag in your signature" → "Finish and dow
 
 ```
 profile      name, email, company, title, dateFormat, then ink, idLine, flatten and snap as slices need them (D52, D53)
-signatures   id, kind [signature|initials], source [draw|type|upload], ink, png (blob), width, height (points), isDefault, createdAt      (D52)
+signatures   id, kind [signature|initials], source [draw|type|upload], ink, png (file), width, height (points), isDefault, createdAt      (D52)
 certificate  kind [self|imported], certDer, chainDer[], signingKey (non-extractable CryptoKey, self only), deviceKey (non-extractable AES-GCM CryptoKey),
              encryptedPkcs8 {salt?, nonce, ciphertext} (device-key or passphrase, D6), fingerprint
-sources      id, documentId, bytes (blob, never modified), name, pageCount      (the original and each merged file)
+sources      id, documentId, bytes (file, never modified), name, pageCount      (the original and each merged file)
 documents    id, title, revision (integer, +1 per committed change), pages[] (see below), items[], formValues{},
-             signed? {revision, sessionId, blob, certFingerprint, createdAt}, createdAt, updatedAt
+             signed? {revision, sessionId, pdf? (true: it is in files), certFingerprint, createdAt}, createdAt, updatedAt
 history      documentId, undo[], redo[] (commands, capped at 100), committed with the document in one transaction
-pictures     id, documentId, png (blob, never modified)      (the document's own copy of each signature placed in it, D51)
+pictures     id, documentId, png (file, never modified)      (the document's own copy of each signature placed in it, D51)
+requests     see §11
+files        [signed, documentId] or [request, requestId]: the PDFs of signed copies and requests      (D88)
+blobs        the records from before version 8 whose files are still to be moved      (D88)
 ```
-A **page** is `{ pageId, sourceId, sourceIndex, rotation }`, in display order. An **item** is `{ id, type, pageId, x, y, w, h, rotation, props, locked }`, with the rectangle in PDF points in the page's unrotated CropBox space, origin top-left (D10). A document shows "Signed" when `signed.revision` equals `revision`. The sources are never changed: the signed file is built fresh from sources + pages + items + form values at Finish. That makes undo and re-export safe.
+A **file** is `{ bytes, type }`, never a `Blob` (D88). A **page** is `{ pageId, sourceId, sourceIndex, rotation }`, in display order. An **item** is `{ id, type, pageId, x, y, w, h, rotation, props, locked }`, with the rectangle in PDF points in the page's unrotated CropBox space, origin top-left (D10). A document shows "Signed" when `signed.revision` equals `revision`. The sources are never changed: the signed file is built fresh from sources + pages + items + form values at Finish. That makes undo and re-export safe.
 
 ---
 
@@ -319,7 +322,7 @@ The PDF is the envelope: no server and no account, and the file carries everythi
 - **Text from the file** (names, title, emails) is shown as text, cut to length, with control and direction characters removed. An address goes into a draft only if it is one plain address, and everything put in a `mailto:` is encoded.
 
 ### What is kept
-IndexedDB version 8 adds `requests`: the id, the document, the people, the exact bytes last accepted with their digest, whose turn it is, and when it was sent on. A returned file is taken in one transaction that first checks the digest is still the one it was judged against, so two tabs can't overwrite each other. The same file again changes nothing. A file that grew from an earlier state in another way is a second copy: OpenInk says so, and keeps the one it had. Backups include requests, and restoring one never replaces a request that is further along. Deleting the document deletes them.
+IndexedDB version 8 adds `requests`: the id, the document, the people, the digest of the exact bytes last accepted (which are in `files`, D88), whose turn it is, and when it was sent on. A returned file is taken in one transaction that first checks the digest is still the one it was judged against, so two tabs can't overwrite each other. The same file again changes nothing. A file that grew from an earlier state in another way is a second copy: OpenInk says so, and keeps the one it had. Backups include requests, and restoring one never replaces a request that is further along. Deleting the document deletes them.
 
 ### Slices
 **Phase 6: Signing with other people.** Each slice leaves the app working, and nothing is shown to people before 6d.

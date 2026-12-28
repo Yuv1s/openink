@@ -19,7 +19,7 @@ const app = {
   storageState: { cookies: [], origins: [{ origin: 'http://localhost:5198', localStorage: [{ name: 'openink-welcomed', value: 'yes' }] }] },
 }
 // Asking, signing, sending on and following, start to finish. In CI's own job, as most machines only have Chromium.
-const flow = { testMatch: 'request.e2e.ts', grep: /two people are asked with the mouse|signed by one person, sent on|what was sent is on Home|a template is used again/ }
+const flow = { testMatch: 'request.e2e.ts', grep: /two people are asked with the mouse|signed by one person, sent on|what was sent is on Home|a template is used again|a private window/ }
 
 export default defineConfig({
   testDir: '.',

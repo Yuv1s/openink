@@ -156,41 +156,293 @@ test('steps aside for a newer version in another tab', async ({ page, context })
   expect(await newer.evaluate(() => window.reasonOf(() => window.store.listDocuments()))).toBe('outdated')
 })
 
-for (const version of [1, 2, 3, 4, 5, 6]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
-  await open(page)
-  await page.evaluate(
-    (version) =>
+// What version 7 kept as Blobs (D88). Each has a size of its own, which onRead goes by.
+const OLD = { source: PDF, thumbnail: [1], signed: [2, 2], picture: [3, 3, 3], signature: [4, 4, 4, 4] }
+
+/** Leaves the storage as an older version did, with an empty document, or one from version 7 with a Blob everywhere it could have one. */
+const older = (page: Page, version: number, files?: typeof OLD) =>
+  page.evaluate(
+    ([version, files]) =>
       new Promise<void>((resolve, reject) => {
         const request = indexedDB.open('openink', version)
         request.onerror = () => reject(request.error)
         request.onupgradeneeded = () => {
           const db = request.result
-          db.createObjectStore('sources', { keyPath: 'id' }).createIndex('documentId', 'documentId')
+          const sources = db.createObjectStore('sources', { keyPath: 'id' })
+          sources.createIndex('documentId', 'documentId')
           const documents = db.createObjectStore('documents', { keyPath: 'id' })
           documents.createIndex('updatedAt', 'updatedAt')
-          documents.add({ id: 'old', title: 'Old', revision: 0, pages: [], items: [], formValues: {}, createdAt: 1, updatedAt: 1 })
+          const document = { id: 'old', title: 'Old', revision: 0, pages: [], items: [], formValues: {}, createdAt: 1, updatedAt: 1 }
+          documents.add(document)
           if (version < 2) return
           db.createObjectStore('history', { keyPath: 'documentId' })
-          db.createObjectStore('pictures', { keyPath: ['documentId', 'id'] })
+          const pictures = db.createObjectStore('pictures', { keyPath: ['documentId', 'id'] })
           if (version < 3) return
-          db.createObjectStore('signatures', { keyPath: 'id' })
+          const signatures = db.createObjectStore('signatures', { keyPath: 'id' })
           db.createObjectStore('profile')
           if (version < 4) return
           db.createObjectStore('certificate')
+          if (!files) return
+          const blob = (bytes: number[], type = 'image/png') => new Blob([new Uint8Array(bytes)], { type })
+          documents.put({
+            ...document,
+            pages: [{ pageId: 'page', rotation: 0, sourceId: 'file', sourceIndex: 0 }],
+            items: [{ id: 'item', pageId: 'page', x: 1, y: 1, w: 9, h: 9, rotation: 0, z: 0, type: 'image', props: { pictureId: 'logo' } }],
+            thumbnail: blob(files.thumbnail),
+            signed: { revision: 0, sessionId: new Uint8Array(16), pdf: blob(files.signed, 'application/pdf'), removed: [], signer: 'Zoe Ink', location: '', flatten: true, keepFiles: false, createdAt: 1 },
+          })
+          sources.add({ id: 'file', documentId: 'old', bytes: blob(files.source, 'application/pdf'), name: 'old.pdf', pageCount: 1 })
+          pictures.add({ id: 'logo', documentId: 'old', png: blob(files.picture) })
+          signatures.add({ id: 'ink', kind: 'signature', source: 'draw', ink: '#000', png: blob(files.signature), width: 100, height: 40, isDefault: true, createdAt: 1 })
         }
         request.onsuccess = () => {
           request.result.close()
           resolve()
         }
       }),
-    version,
+    [version, files] as const,
   )
+
+for (const version of [1, 2, 3, 4, 5, 6]) test(`brings a version ${version} database up to date with its documents`, async ({ page }) => {
+  await open(page)
+  await older(page, version)
   expect(await page.evaluate(() => window.store.getEdit('old'))).toEqual({ pages: [], items: [], formValues: {}, revision: 0, undo: [], redo: [], pictures: [] })
   expect(await page.evaluate(() => window.store.saveEdit('old', 0, { pages: [], items: [], formValues: {}, undo: [], redo: [], pictures: [], sources: [] }))).toBe(1)
   expect(await keep(page, 'a')).toBe('none')
   expect(await kept(page)).toEqual(['a, default'])
   expect(await page.evaluate(() => window.store.getProfile())).toBeUndefined()
   expect(await page.evaluate(() => window.store.getCertificate())).toBeUndefined()
+})
+
+const filed = (page: Page) => page.evaluate(() => window.filed())
+/** What `filed` says of version 7's files once all of them were moved. */
+const MOVED = { blobs: [], waiting: [], files: ['signed,old'] }
+
+/** Every file from version 7 as it reads back, by itself and with everything, and all that is kept with them. */
+const readOld = (page: Page) =>
+  page.evaluate(async () => {
+    const { getDocument, getEdit, getSources, listDocuments, listSignatures, readEverything } = window.store
+    const [[listed], document, [source], edit, [signature], all] = await Promise.all([listDocuments(), getDocument('old'), getSources('old'), getEdit('old'), listSignatures('signature'), readEverything()])
+    const bytes = async (files: Record<string, Blob | undefined>) =>
+      Object.fromEntries(await Promise.all(Object.entries(files).map(async ([name, file]) => [name, await window.bytesOf(file!)])))
+    return {
+      each: await bytes({ source: source.bytes, thumbnail: document!.thumbnail, signed: document!.signed!.pdf, picture: edit!.pictures[0].png, signature: signature.png }),
+      all: await bytes({ source: all.sources[0].bytes, thumbnail: all.documents[0].thumbnail, signed: all.documents[0].signed!.pdf, picture: all.pictures[0].png, signature: all.signatures[0].png }),
+      listed: await window.bytesOf(listed.thumbnail!),
+      rest: JSON.stringify([listed, document, source, edit, signature, all], (_, value) => (value instanceof Blob ? value.type : value)),
+    }
+  })
+
+/** What becomes of the next reads of a Blob of this size, in order: one waits for `letGo`, or fails. As in Safari, a Blob that failed can't be read again. */
+const onRead = (page: Page, size: number, ...what: ('waits' | 'fails')[]) =>
+  page.evaluate(
+    ([size, what]) => {
+      const held: ((fails: boolean) => void)[] = []
+      Object.assign(window, { held })
+      const lost = new WeakSet<Blob>()
+      const { arrayBuffer } = Blob.prototype
+      Blob.prototype.arrayBuffer = async function () {
+        const next = this.size === size ? what.shift() : undefined
+        if (next === 'fails' || (next === 'waits' && (await new Promise<boolean>((resolve) => held.push(resolve))))) lost.add(this)
+        if (lost.has(this)) throw new DOMException('gone', 'NotFoundError')
+        return arrayBuffer.call(this)
+      }
+    },
+    [size, what] as const,
+  )
+const held = (page: Page) => page.evaluate(() => (window as unknown as { held: unknown[] }).held.length)
+const letGo = (page: Page, at: number, fails = false) => page.evaluate(([at, fails]) => (window as unknown as { held: ((fails: boolean) => void)[] }).held[at](fails), [at, fails] as const)
+/** Has the next write to a store refused, for want of room. */
+const refuse = (page: Page, method: 'put' | 'add', name: string) =>
+  page.evaluate(
+    ([method, name]) => {
+      const write = IDBObjectStore.prototype[method]
+      IDBObjectStore.prototype[method] = function (...record) {
+        if (this.name !== name) return write.apply(this, record)
+        IDBObjectStore.prototype[method] = write // once
+        throw new DOMException('No room', 'QuotaExceededError')
+      }
+    },
+    [method, name] as const,
+  )
+/** Opens the storage, which has its files moved, without reading any. */
+const begin = (page: Page) => page.evaluate(() => window.store.getProfile())
+
+test('what version 7 kept as Blobs reads back at once, and is bytes once it was moved', async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  // Nothing can be moved on this visit.
+  await page.evaluate(() => {
+    const { transaction } = IDBDatabase.prototype
+    IDBDatabase.prototype.transaction = function (stores, mode, ...how) {
+      if (mode === 'readwrite' && [stores].flat().includes('blobs')) throw new DOMException('No room', 'QuotaExceededError')
+      return transaction.call(this, stores, mode, ...how)
+    }
+  })
+  const before = await readOld(page)
+  expect(before).toMatchObject({ each: OLD, all: OLD, listed: OLD.thumbnail })
+  expect(await filed(page)).toEqual({
+    blobs: ['documents old.thumbnail', 'documents old.signed.pdf', 'pictures old,logo.png', 'signatures ink.png', 'sources file.bytes'],
+    waiting: ['documents,old', 'pictures,old,logo', 'signatures,ink', 'sources,file'],
+    files: [],
+  })
+  await open(page) // the next visit, which reads them as they are being moved
+  expect(await readOld(page)).toEqual(before)
+  await expect.poll(() => filed(page)).toEqual(MOVED)
+  expect(await readOld(page)).toEqual(before)
+})
+
+for (const [how, trouble] of [
+  ["can't be read", (page: Page) => onRead(page, OLD.signed.length, 'fails', 'fails')],
+  ["can't be written", (page: Page) => refuse(page, 'put', 'files')],
+] as const) test(`a file from version 7 that ${how} stays as it is until a later visit, and stops no other`, async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  await trouble(page)
+  await begin(page)
+  // All of its record or nothing: Safari could lose the picture if the record were written with it.
+  await expect.poll(() => filed(page)).toEqual({ blobs: ['documents old.thumbnail', 'documents old.signed.pdf'], waiting: ['documents,old'], files: [] })
+  expect(await page.evaluate(async () => (await window.store.getDocument('old'))!.signed!.pdf!.size)).toBe(OLD.signed.length)
+  await open(page)
+  expect(await readOld(page)).toMatchObject({ each: OLD, all: OLD })
+  await expect.poll(() => filed(page)).toEqual(MOVED)
+})
+
+test('files that were being moved as the page closed are moved on the next visit, and hold nothing up', async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  await onRead(page, OLD.picture.length, 'waits')
+  await begin(page)
+  await expect.poll(() => filed(page)).toEqual({ blobs: ['pictures old,logo.png', 'signatures ink.png', 'sources file.bytes'], waiting: ['pictures,old,logo', 'signatures,ink', 'sources,file'], files: ['signed,old'] })
+  expect(await page.evaluate(() => window.store.finishAndClose())).toBe(true)
+  await open(page)
+  expect(await readOld(page)).toMatchObject({ each: OLD, all: OLD })
+  await expect.poll(() => filed(page)).toEqual(MOVED)
+})
+
+test('everything can be deleted while files are being moved, and none comes back', async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  await onRead(page, OLD.signed.length, 'waits')
+  await begin(page)
+  await expect.poll(() => held(page)).toBe(1)
+  await page.evaluate(() => window.store.deleteEverything())
+  await letGo(page, 0)
+  await open(page)
+  expect(await page.evaluate(() => window.store.listDocuments())).toEqual([])
+  expect(await filed(page)).toEqual({ blobs: [], waiting: [], files: [] })
+})
+
+test('two tabs can move the same files at once', async ({ page, context }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  const other = await context.newPage()
+  await open(other)
+  const tabs = [page, other]
+  for (const tab of tabs) await onRead(tab, OLD.thumbnail.length, 'waits')
+  await Promise.all(tabs.map(begin))
+  for (const tab of tabs) await expect.poll(() => held(tab)).toBe(1) // each has read what it is about to write
+  await Promise.all(tabs.map((tab) => letGo(tab, 0)))
+  await expect.poll(() => filed(page)).toEqual(MOVED)
+  for (const tab of tabs) expect(await readOld(tab)).toMatchObject({ each: OLD, all: OLD })
+})
+
+// What else is written while the document's signed copy has been read and isn't moved yet. Sometimes that can't read the file itself.
+const edited = () => window.store.getEdit('old').then((edit) => window.store.saveEdit('old', 0, { ...edit!, formValues: { Name: 'Ann' }, pictures: [], sources: [] }))
+const signedAgain = () =>
+  window.store.keepSigned('old', { revision: 0, sessionId: new Uint8Array(16), pdf: new Blob(['9']), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 })
+const pictured = () => window.store.setThumbnail('old', new Blob(['9']))
+const asked = () => window.store.takeRequest({ id: 'asked', documentId: 'old', people: [], turns: 0, pdf: new Blob(['9']), digest: '', here: true }, undefined)
+const AS_IT_WAS = { revision: 0, formValues: {}, thumbnail: OLD.thumbnail, signed: OLD.signed, signature: OLD.signature }
+for (const [what, change, files, after, ...reads] of [
+  ['an edit', edited, ['signed,old'], { ...AS_IT_WAS, revision: 1, formValues: { Name: 'Ann' } }, 'waits'],
+  ["an edit where they can't be read", edited, ['signed,old'], { ...AS_IT_WAS, revision: 1, formValues: { Name: 'Ann' } }, 'waits', 'fails'],
+  ['another signed copy', signedAgain, ['signed,old'], { ...AS_IT_WAS, signed: [57] }, 'waits'],
+  ["another signed copy where they can't be read", signedAgain, ['signed,old'], { ...AS_IT_WAS, signed: [57] }, 'waits', 'fails'],
+  ['another picture', pictured, ['signed,old'], { ...AS_IT_WAS, thumbnail: [57] }, 'waits'],
+  ["another picture where they can't be read", pictured, ['signed,old'], { ...AS_IT_WAS, thumbnail: [57] }, 'waits', 'fails'],
+  ['a request', asked, ['request,asked', 'signed,old'], AS_IT_WAS, 'waits'],
+  ['a chosen signature', () => window.store.setDefaultSignature('ink'), ['signed,old'], AS_IT_WAS, 'waits'],
+  ['a restored backup', () => window.store.readEverything().then(window.store.replaceEverything), ['signed,old'], { ...AS_IT_WAS, revision: 1 }, 'waits'],
+  ['a deletion', () => window.store.deleteDocument('old'), [], undefined, 'waits'],
+] as const) test(`${what} while files are being moved is kept, and loses none`, async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  await onRead(page, OLD.signed.length, ...reads)
+  await page.evaluate(() => {
+    const again: string[] = []
+    Object.assign(window, { again })
+    const { put } = IDBObjectStore.prototype
+    IDBObjectStore.prototype.put = function (...record) {
+      again.push(...window.blobsIn(record[0], this.name))
+      return put.apply(this, record)
+    }
+  })
+  await begin(page)
+  await expect.poll(() => held(page)).toBe(1)
+  await page.evaluate<unknown>(change)
+  await letGo(page, 0)
+  await expect.poll(() => filed(page)).toEqual({ ...MOVED, files })
+  const now = await page.evaluate(async () => {
+    const { getDocument, listSignatures } = window.store
+    const [document, [signature]] = [await getDocument('old'), await listSignatures('signature')]
+    if (!document) return undefined
+    const { revision, formValues, thumbnail, signed } = document
+    return { revision, formValues, thumbnail: await window.bytesOf(thumbnail!), signed: await window.bytesOf(signed!.pdf!), signature: await window.bytesOf(signature.png) }
+  })
+  expect(now).toEqual(after)
+  // Safari can lose a Blob that is written again, so that is only for one that couldn't be read.
+  expect(await page.evaluate(() => (window as unknown as { again: string[] }).again.length > 0)).toBe(reads.length > 1)
+})
+
+for (const [by, file, read] of [
+  ['getSources', 'source', () => window.store.getSources('old').then(([source]) => window.bytesOf(source.bytes))],
+  ['listDocuments', 'thumbnail', () => window.store.listDocuments().then(([document]) => window.bytesOf(document.thumbnail!))],
+  ['getDocument', 'signed', () => window.store.getDocument('old').then((document) => window.bytesOf(document!.signed!.pdf!))],
+  ['getEdit', 'picture', () => window.store.getEdit('old').then((edit) => window.bytesOf(edit!.pictures[0].png))],
+  ['listSignatures', 'signature', () => window.store.listSignatures('signature').then(([signature]) => window.bytesOf(signature.png))],
+  ['readEverything', 'signed', () => window.store.readEverything().then(({ documents }) => window.bytesOf(documents[0].signed!.pdf!))],
+] as const) test(`a file that is moved while ${by} reads it is read from where it is now`, async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  await onRead(page, OLD[file].length, 'waits', 'waits')
+  await begin(page)
+  await expect.poll(() => held(page)).toBe(1) // to be moved
+  const reading = page.evaluate(read)
+  await expect.poll(() => held(page)).toBe(2)
+  await letGo(page, 0)
+  await expect.poll(() => filed(page)).toEqual(MOVED)
+  await letGo(page, 1, true) // as in Safari, once the record it came from is written
+  expect(await reading).toEqual(OLD[file])
+})
+
+test('a document from version 7 is copied with its files, or not at all', async ({ page }) => {
+  await open(page)
+  await older(page, 7, OLD)
+  /** The files of a copy that is made while the document's own are being moved, or why there is none. */
+  const copy = async (...reads: 'fails'[]) => {
+    await onRead(page, OLD.signed.length, 'waits', ...reads)
+    await begin(page)
+    await expect.poll(() => held(page)).toBe(1)
+    return page.evaluate(async () => {
+      const { copyDocument, getDocument, getEdit, getSources } = window.store
+      const id = await copyDocument('old', { title: 'Copy', people: [] }).catch(String)
+      const document = await getDocument(id)
+      if (!document) return id
+      const [[source], edit] = [await getSources(id), await getEdit(id)]
+      return { source: await window.bytesOf(source.bytes), thumbnail: document.thumbnail && (await window.bytesOf(document.thumbnail)), picture: await window.bytesOf(edit!.pictures[0].png) }
+    })
+  }
+  await onRead(page, OLD.source.length, 'fails')
+  expect(await copy('fails')).toBe("Error: A file of this document can't be read")
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ documents: 1, sources: 1, pictures: 1 })
+  await open(page)
+  expect(await copy('fails')).toEqual({ source: OLD.source, thumbnail: undefined, picture: OLD.picture }) // its thumbnail is made anew once it is opened
+  expect((await filed(page)).blobs).toEqual(['documents old.thumbnail', 'documents old.signed.pdf', 'signatures ink.png']) // none in the copy
+  await open(page)
+  expect(await copy()).toEqual({ source: OLD.source, thumbnail: OLD.thumbnail, picture: OLD.picture })
+  await letGo(page, 0)
+  await expect.poll(() => filed(page)).toEqual(MOVED) // the copy has no signed copy
 })
 
 test('a finished copy is kept only for the revision it was made from, and never brings a document back', async ({ page }) => {
@@ -225,12 +477,58 @@ test('a finished copy called off while it is being written is not kept', async (
       calling.abort()
       return request
     }
-    const signed = { revision: 0, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 }
+    const signed = { revision: 0, sessionId: new Uint8Array(16), pdf: new Blob(['signed']), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 }
     const failed = await window.store.keepSigned(id, signed, calling.signal).then(() => false, () => true)
     IDBObjectStore.prototype.put = put
-    return { failed, signed: window.store.isSigned((await window.store.getDocument(id))!) }
+    return { failed, signed: window.store.isSigned((await window.store.getDocument(id))!), files: (await window.filed()).files }
   }, id)
-  expect(kept).toEqual({ failed: true, signed: false })
+  expect(kept).toEqual({ failed: true, signed: false, files: [] })
+})
+
+test('the PDF of a signed copy is of the last one, and goes with it', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'lease.pdf')
+  /** Signs it, with this for a PDF or with none, as when there is no room for it. */
+  const sign = (pdf?: string) =>
+    page.evaluate(
+      ([id, pdf]) => {
+        const signed = { revision: 0, sessionId: new Uint8Array(16), removed: [], signer: '', location: '', flatten: true, keepFiles: false, createdAt: 1 }
+        return window.reasonOf(() => window.store.keepSigned(id, { ...signed, ...(pdf && { pdf: new Blob([pdf]) }) }))
+      },
+      [id, pdf] as const,
+    )
+  /** What the list says of its PDF, what the PDF is, and every PDF that is kept. */
+  const now = () =>
+    page.evaluate(async (id) => {
+      const listed = (await window.store.listDocuments()).find((document) => document.id === id)
+      return [listed?.signed?.pdf, await (await window.store.getDocument(id))?.signed?.pdf?.text(), (await window.filed()).files]
+    }, id)
+  const restore = (signed: boolean) =>
+    page.evaluate((signed) => {
+      const { backup } = window as unknown as { backup: Awaited<ReturnType<typeof window.store.readEverything>> }
+      return window.store.replaceEverything(signed ? backup : { ...backup, documents: backup.documents.map((document) => ({ ...document, signed: undefined })) })
+    }, signed)
+  const [none, one] = [[undefined, undefined, []], [`signed,${id}`]]
+
+  expect(await now()).toEqual(none)
+  expect(await sign('first')).toBe('none')
+  expect(await now()).toEqual([true, 'first', one])
+  await refuse(page, 'put', 'files')
+  expect(await sign('second')).toBe('no-space')
+  expect(await now()).toEqual([true, 'first', one])
+  expect(await sign('second')).toBe('none')
+  await page.evaluate((id) => window.store.copyDocument(id, { title: 'Copy', people: [] }), id)
+  expect(await now()).toEqual([true, 'second', one])
+  await page.evaluate(async () => Object.assign(window, { backup: await window.store.readEverything() }) && undefined)
+  expect(await sign()).toBe('none')
+  expect(await now()).toEqual(none)
+  await restore(true)
+  expect(await now()).toEqual([true, 'second', one])
+  await restore(false)
+  expect(await now()).toEqual(none)
+  await restore(true)
+  await page.evaluate((id) => window.store.deleteDocument(id), id)
+  expect(await now()).toEqual(none)
 })
 
 // Saved signatures and initials.
@@ -623,20 +921,8 @@ test('an update waits for the last change and lets no other begin', async ({ pag
 test('a write that is refused halfway leaves nothing of the change behind', async ({ page }) => {
   await open(page)
   const id = await add(page, 'whole.pdf')
-  const refuse = (method: 'put' | 'add', name: string) =>
-    page.evaluate(
-      ([method, name]) => {
-        const write = IDBObjectStore.prototype[method]
-        IDBObjectStore.prototype[method] = function (...record) {
-          if (this.name !== name) return write.apply(this, record)
-          IDBObjectStore.prototype[method] = write // once
-          throw new DOMException('No room', 'QuotaExceededError')
-        }
-      },
-      [method, name] as const,
-    )
   for (const name of ['history', 'pictures']) {
-    await refuse('put', name)
+    await refuse(page, 'put', name)
     const reason = await page.evaluate(([id, place]) => {
       const items = [{ ...place, id: 'one', type: 'signature' as const, props: { pictureId: 'ink', ink: '#000' } }]
       const pictures = [{ id: 'ink', documentId: id, png: new Blob(['png']) }]
@@ -645,7 +931,7 @@ test('a write that is refused halfway leaves nothing of the change behind', asyn
     expect(reason).toBe('no-space')
     expect(await page.evaluate((id) => window.store.getEdit(id), id)).toEqual({ pages: expect.any(Array), revision: 0, items: [], formValues: {}, undo: [], redo: [], pictures: [] })
   }
-  await refuse('add', 'documents')
+  await refuse(page, 'add', 'documents')
   expect(await page.evaluate((bytes) => window.reasonOf(() => window.store.addDocument('b.pdf', new Uint8Array(bytes), 1)), PDF)).toBe('no-space')
   expect(await page.evaluate(() => window.counts())).toEqual({ sources: 1, documents: 1, history: 0, pictures: 0 })
 })
@@ -861,23 +1147,35 @@ test('of two tabs that take a request on at once, one does, and it goes with its
     const id = '0123456789abcdef0123456789abcdef'
     const file = (turns: number, digest: string) => ({ id, people: [{ name: 'Ann', email: '' }, { name: 'Bob', email: '' }], turns, pdf: new Blob([digest]), digest, here: false })
     const add = () => addDocument('Lease.pdf', new Uint8Array(bytes), 1, file(0, 'a'))
+    const read = async () => {
+      const request = await getRequest(id)
+      return request && { ...request, pdf: await request.pdf.text() }
+    }
+    const files = async () => (await window.filed()).files
     const documentId = await add()
     const again = await window.reasonOf(add)
     const old = await readEverything()
+    await replaceEverything({ ...old, requests: [] }) // from before it was kept, and nobody has signed it here
+    const dropped = [await read(), await files()]
+    await replaceEverything(old)
+    const back = [await read(), await files()]
     const both = await Promise.all(['b', 'c'].map((digest) => window.reasonOf(() => takeRequest({ ...file(1, digest), documentId }, 'a'))))
     await setSent(id, 'a') // of the file from before, so it says nothing of this one
-    const kept = await getRequest(id)
+    const kept = await read()
     await replaceEverything(old) // from before that turn
-    const restored = await getRequest(id)
+    const restored = await read()
     await replaceEverything({ ...old, requests: [{ ...file(1, 'c'), documentId }] }) // as far along, another way
-    const forked = await getRequest(id)
+    const forked = await read()
     await replaceEverything({ ...old, requests: [] }) // from before it was kept
-    const without = await getRequest(id)
+    const without = await read()
     await deleteDocument(documentId)
     const gone = await window.reasonOf(() => takeRequest({ ...file(1, 'd'), documentId }, undefined))
-    return { again, both, kept, restored, forked, without, gone, left: await listRequests(), documents: (await window.store.listDocuments()).length }
+    return { again, dropped, back, both, kept, restored, forked, without, gone, left: await listRequests(), files: await files(), documents: (await window.store.listDocuments()).length }
   }, PDF)
-  expect(said).toMatchObject({ again: 'changed', both: ['none', 'changed'], kept: { turns: 1, digest: 'b' }, restored: { turns: 1, digest: 'b' }, forked: { digest: 'b' }, without: { digest: 'b' }, gone: 'gone', left: [], documents: 0 })
+  const second = { turns: 1, digest: 'b', pdf: 'b' }
+  expect(said).toMatchObject({ again: 'changed', both: ['none', 'changed'], kept: second, restored: second, forked: second, without: second, gone: 'gone', left: [], files: [], documents: 0 })
+  expect(said.dropped).toEqual([undefined, []])
+  expect(said.back).toMatchObject([{ turns: 0, digest: 'a', pdf: 'a' }, ['request,0123456789abcdef0123456789abcdef']])
   expect(said.kept!.sentAt).toBeUndefined()
 })
 

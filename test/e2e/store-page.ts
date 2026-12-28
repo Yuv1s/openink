@@ -1,3 +1,4 @@
+import { openDB } from 'idb'
 import { openEditor, type Editor } from '../../src/lib/edit/editor'
 import * as store from '../../src/lib/store'
 
@@ -10,6 +11,8 @@ declare global {
     reasonOf(run: () => Promise<unknown>): Promise<string>
     bytesOf(blob: Blob): Promise<number[]>
     counts(): Promise<{ sources: number; documents: number; history: number; pictures: number }>
+    filed(): Promise<{ blobs: string[]; waiting: string[]; files: string[] }>
+    blobsIn(value: unknown, at: string): string[]
   }
 }
 
@@ -38,3 +41,16 @@ window.counts = () =>
       }
     }
   })
+
+window.blobsIn = (value, at) =>
+  value instanceof Blob ? [at] : value instanceof Object && !ArrayBuffer.isView(value) ? Object.entries(value).flatMap(([name, value]) => window.blobsIn(value, `${at}.${name}`)) : []
+
+// The same for files: where a Blob is, in any store, which records are still to be moved, and the PDFs that are apart.
+window.filed = async () => {
+  const db = await openDB('openink')
+  const blobs: string[] = []
+  for (const name of db.objectStoreNames) for (const key of await db.getAllKeys(name)) blobs.push(...window.blobsIn(await db.get(name, key), `${name} ${key}`))
+  const [waiting, files] = [await db.getAllKeys('blobs'), await db.getAllKeys('files')]
+  db.close()
+  return { blobs, waiting: waiting.map(String), files: files.map(String) }
+}
