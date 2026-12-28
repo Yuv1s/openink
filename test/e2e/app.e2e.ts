@@ -3349,6 +3349,7 @@ test('an added PDF that cannot be read, or is too much, is refused in words', as
     await expect(refused).toBeHidden()
   }
   // Stands in for a document that is just under the most it can hold. Only what its pages need counts.
+  // The first file by id is the document's own, so the unused one has an id that no random one comes after.
   const fill = (unused: boolean) => page.evaluate(
     (unused) =>
       new Promise<void>((resolve) => {
@@ -3357,8 +3358,8 @@ test('an added PDF that cannot be read, or is too much, is refused in words', as
           const files = opening.result.transaction('sources', 'readwrite').objectStore('sources')
           const all = files.getAll()
           all.onsuccess = () => {
-            const big = { ...all.result.find(({ id }) => id !== 'big'), bytes: new Blob([new Uint8Array(100 * 1024 * 1024 - 500)]) }
-            files.put(unused ? { ...big, id: 'big' } : big).onsuccess = () => {
+            const big = { ...all.result.find(({ id }) => id !== 'unused'), bytes: new Blob([new Uint8Array(100 * 1024 * 1024 - 500)]) }
+            files.put(unused ? { ...big, id: 'unused' } : big).onsuccess = () => {
               opening.result.close()
               resolve()
             }
