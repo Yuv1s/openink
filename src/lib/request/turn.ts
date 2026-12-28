@@ -1,6 +1,6 @@
 import { createCms } from '../sign/cms'
 import { type Dict, isCount, isName, Name, need, Ref, StrictPdf, Text, type Value } from '../sign/strict'
-import { isClean, MOST_NAME } from './manifest'
+import { isClean, MOST_NAME, MOST_PIXELS, MOST_PIXELS_IN_ALL, MOST_TEXT } from './manifest'
 import { type Drawn, dict, fieldName, fieldOf, type Looks, type Manifest, name, pictureLook, plain, sealName, sealOf, textOf, tickedLook, waitingLook } from './layer'
 
 // One person's turn: one update after bytes that stay as they are, written here as text in one exact form (D76). Nothing
@@ -22,10 +22,7 @@ export interface Turn {
   filled: Filled[]
 }
 
-const MOST_TEXT = 2000 // characters, of a text field
 const MOST_CONSENT = 4 * 1024 // bytes
-export const MOST_PIXELS = 4_000_000 // of one picture
-export const MOST_PIXELS_IN_ALL = 16_000_000 // of a turn's pictures: a hundred big ones pack into almost nothing
 export const MOST_TURN = 16 * 1024 * 1024 // bytes
 export const ROOMS = [16 * 1024, 64 * 1024] // bytes for a signature, of which it gets the first that it fits in
 

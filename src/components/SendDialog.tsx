@@ -1,17 +1,16 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Mail } from 'lucide-react'
 import { useStore } from 'zustand'
 import { Field } from '@/components/Field'
 import { leavesOut } from '@/components/leavesOut'
+import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { download } from '@/lib/download'
 import type { Editor } from '@/lib/edit/editor'
 import { isSame, type AskProblem } from '@/lib/request/ask'
 import type { Person } from '@/lib/request/layer'
 import { MOST_NAME, MOST_PEOPLE } from '@/lib/request/manifest'
-import { draftOf, isOneAddress, messageFor } from '@/lib/request/message'
+import { isOneAddress } from '@/lib/request/message'
 import type { OpenPdf } from '@/lib/render'
 import { StoreError, type Profile } from '@/lib/store'
 import { explain, OpenError, type Request } from '@/opening'
@@ -39,8 +38,6 @@ function whyNotYet(problem: AskProblem) {
       return 'Nobody is on the list yet. Close this and choose People.'
   }
 }
-
-const list = (names: string[]) => new Intl.ListFormat('en').format(names)
 
 interface SendProps {
   editor: Editor
@@ -90,7 +87,13 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
   const submit = useRef<HTMLButtonElement>(null)
   useEffect(() => () => working.current?.abort(), [open]) // closing it calls it off, before it has faded out
 
-  if (typeof state === 'object') return <Ready request={state} onClose={onClose} />
+  if (typeof state === 'object') {
+    return (
+      <SendSteps pdf={state.pdf} manifest={state.manifest} done={0} code={state.code} onClose={onClose}>
+        {state.removed.length > 0 && <p className="text-pretty">{leavesOut(state.removed)}</p>}
+      </SendSteps>
+    )
+  }
 
   const start = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -214,115 +217,5 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
         </Button>
       </PickerFooter>
     </form>
-  )
-}
-
-/** It is made: how to get it to whoever signs first. */
-function Ready({ request: { pdf, removed, code, manifest }, onClose }: { request: Request; onClose: () => void }) {
-  const { title, sender, people } = manifest
-  const [first, ...rest] = people
-  const mine = isSame(first, sender) // by name alone where an email is missing, so sending stays possible
-  const heading = useRef<HTMLHeadingElement>(null)
-  const [said, setSaid] = useState('')
-  useEffect(() => heading.current?.focus(), [])
-
-  const file = new File([pdf], `${title} - to sign.pdf`, { type: 'application/pdf' })
-  const message = messageFor({ title, sender: sender.name, to: first.name, code, app: new URL('.', window.location.href).href })
-  const shares = !!navigator.canShare?.({ files: [file] })
-  const phone = !mine && shares && window.matchMedia('(pointer: coarse)').matches // where sharing is how files are sent
-  const share = () => {
-    setSaid('')
-    navigator.share({ files: [file], title: message.subject, text: message.body }).catch((error: unknown) => {
-      // Closing the share sheet, or asking for a second one, is no failure.
-      if (error instanceof DOMException && ['AbortError', 'InvalidStateError'].includes(error.name)) return
-      setSaid("Sharing didn't work. Save the PDF and attach it to an email instead.")
-    })
-  }
-  const copy = () =>
-    void navigator.clipboard.writeText(message.body).then(
-      () => setSaid('Message copied.'),
-      () => setSaid("The browser didn't let OpenInk copy the message."),
-    )
-  const save = () => {
-    download(file, file.name)
-    setSaid(`“${file.name}” is in your downloads.`)
-  }
-
-  return (
-    <>
-      <DialogHeader>
-        <DialogTitle ref={heading} tabIndex={-1} className="outline-none [overflow-wrap:anywhere]">
-          {mine ? 'You sign first' : `Now send it to ${first.name}`}
-        </DialogTitle>
-        <DialogDescription className="text-pretty [overflow-wrap:anywhere]">
-          {mine ? 'Save the PDF, open it in OpenInk and sign it. ' : 'OpenInk has no server, so it goes from you. '}
-          {rest.length > 0 && `After ${mine ? 'you' : first.name}, it goes on to ${list(rest.map(({ name }) => name))}.`}
-        </DialogDescription>
-      </DialogHeader>
-      {removed.length > 0 && <p className="text-pretty">{leavesOut(removed)}</p>}
-      {phone && (
-        <Button size="lg" onClick={share}>
-          Share the PDF…
-        </Button>
-      )}
-      {mine ? (
-        <Button className="justify-self-start" onClick={save}>
-          Save the PDF
-        </Button>
-      ) : (
-        <div className="grid gap-2">
-          {phone && <p className="text-muted-foreground">Or send it by email yourself:</p>}
-          <ol className="grid gap-3">
-            <Step at={1} says="Save the PDF to this device.">
-              <Button variant={phone ? 'outline' : 'default'} onClick={save}>
-                Save the PDF
-              </Button>
-            </Step>
-            <Step at={2} says="Open an email, already written. Then attach the PDF you saved: a web page can't do that for you.">
-              <Button asChild variant="outline">
-                <a href={draftOf(message, first)}>
-                  <Mail className="size-5" strokeWidth={1.5} aria-hidden />
-                  Write the email
-                </a>
-              </Button>
-            </Step>
-          </ol>
-        </div>
-      )}
-      <div className="grid gap-1 rounded-lg bg-foreground/3 p-3 ring-1 ring-foreground/8">
-        <p>
-          Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
-        </p>
-        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.</p>
-      </div>
-      <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
-        {said}
-      </p>
-      <PickerFooter>
-        {shares && !phone && (
-          <Button variant="outline" onClick={share}>
-            Share…
-          </Button>
-        )}
-        <Button variant="outline" onClick={copy}>
-          Copy message
-        </Button>
-        <Button variant="outline" onClick={onClose}>
-          Done
-        </Button>
-      </PickerFooter>
-    </>
-  )
-}
-
-function Step({ at, says, children }: { at: number; says: string; children: React.ReactNode }) {
-  return (
-    <li className="grid grid-cols-[auto_1fr] items-start gap-x-3 gap-y-2">
-      <span aria-hidden className="grid size-6 place-content-center rounded-full bg-foreground/8 text-xs font-medium tabular-nums">
-        {at}
-      </span>
-      <p className="text-pretty">{says}</p>
-      <div className="col-start-2">{children}</div>
-    </li>
   )
 }

@@ -10,6 +10,7 @@ const LEFT_OUT: Record<Removed, string> = {
   portfolio: 'the portfolio view that lists its files',
   notes: "notes or filled-in fields that would cover what you added, or that OpenInk can't draw",
   'covered-files': 'attached files whose icons were where you added something',
+  request: 'its request for others to sign',
 }
 
 export const leavesOut = (what: readonly Removed[]) => `The copy leaves out ${new Intl.ListFormat('en').format(what.map((one) => LEFT_OUT[one]))}.`

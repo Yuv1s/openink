@@ -2,11 +2,12 @@ import { deflateSync } from 'node:zlib'
 import { decodePDFRawStream, degrees, PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNull, PDFNumber, PDFRawStream, PDFRef } from '@cantoo/pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { expect, it } from 'vitest'
-import { type Paper, placeOf, type Rect, turn as turned, upright } from '../src/lib/edit/geometry'
+import { type Paper, placeOf, type Rect, rectOf, turn as turned, upright } from '../src/lib/edit/geometry'
 import { type PageBox, writePdf } from '../src/lib/export/write'
 import { makeRequest } from '../src/lib/request/base'
 import type { FieldKind, Manifest, RequestField } from '../src/lib/request/layer'
 import { manifestIn, writeManifest } from '../src/lib/request/manifest'
+import { holdsRequest } from '../src/lib/request/mark'
 import { signTurn, type Signing } from '../src/lib/request/sign'
 import { before, type Filled, type Picture, type Turn, writeTurn } from '../src/lib/request/turn'
 import { createSelfSignedCertificate } from '../src/lib/sign'
@@ -405,4 +406,18 @@ it('keeps what a page shows, also when the document\'s own form leads to it', as
   const sent = await load(await makeRequest(await doc.save(), manifest))
   for (const ref of Object.values(kept)) expect([undefined, PDFNull]).not.toContain(sent.context.lookup(ref))
   expect(sent.context.lookup(field)).toBeUndefined()
+})
+
+it('finds the place that a rectangle in a file came from', () => {
+  const box = { view: [10, 20, 310, 420], userUnit: 2 }
+  const rect = { x: 30, y: 40, w: 100, h: 60 }
+  expect(rectOf(placeOf(rect, box), box)).toEqual(rect)
+})
+
+it('tells a file with a request from one that only names it', () => {
+  const says = (text: string) => holdsRequest(new TextEncoder().encode(text))
+  expect(says('<< /Type /Catalog /OpenInkRequest 12 0 R >>')).toBe(true)
+  expect(says('(/OpenInkRequest is a key) /OpenInkRequest 3 0 R')).toBe(true)
+  expect(says('(/OpenInkRequest is a key)')).toBe(false)
+  expect(says('/OpenInkReques')).toBe(false)
 })

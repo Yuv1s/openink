@@ -13,7 +13,6 @@ import {
   GalleryHorizontalEnd,
   Highlighter,
   Image,
-  Info,
   Mail,
   Maximize,
   Minus,
@@ -52,7 +51,6 @@ import {
   getProfile,
   isPersisted,
   listSignatures,
-  setThumbnail,
   updateProfile,
   type DocumentRecord,
   type NewSignature,
@@ -60,7 +58,7 @@ import {
   type Profile,
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, explainPhoto, finishDocument, hasFiles, makeRequest, openDocument, openPages } from '@/opening'
+import { explain, explainPhoto, finishDocument, makeRequest, openDocument, openPages } from '@/opening'
 import { AskBar } from '@/screens/AskBar'
 import { DrawOnPage } from '@/screens/DrawOnPage'
 import { FormFields } from '@/screens/FormFields'
@@ -68,23 +66,18 @@ import { Ghost } from '@/screens/ItemFace'
 import { PlacedItems } from '@/screens/PlacedItems'
 import { Properties } from '@/screens/Properties'
 import { PageTools } from '@/screens/PageTools'
+import { Notice } from '@/screens/Notice'
 import { Spots, SpotsBar, type Suggested } from '@/screens/Spots'
 import { Thumbnails } from '@/screens/Thumbnails'
+import { BAR, keepThumbnail, percentOf, REAL_SIZE, useNoDrops, usePageTitle, useZoom } from '@/screens/viewing'
 import type { Writing } from '@/screens/WriteText'
-
-const REAL_SIZE = 96 / 72 // CSS pixels per PDF point at 100%
-const STOPS = [25, 33, 50, 67, 75, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400]
+import { ZoomButtons } from '@/screens/ZoomButtons'
 
 const TEXT_SIZE = 12 // points, what most forms are set in
 const MARK_SIZE = 12 // about a checkbox
 const COVER_SIZE = { width: 120, height: 16 } // a few words on a line
 const IMAGE_SIZE = 200 // the most, either way, as it is placed
 const TOUCH_SIZE = 17 // CSS pixels: text a phone writes in smaller than 16 makes iOS zoom the whole app
-
-const BAR =
-  'pointer-events-auto flex animate-in items-center gap-2 rounded-lg bg-popover py-1.5 pr-1.5 pl-4 text-sm text-popover-foreground shadow-[0_16px_48px_-16px_rgb(0_0_0/0.25)] ring-1 ring-foreground/8 duration-200 ease-out fade-in-0 slide-in-from-top-2'
-
-const percentOf = (view: PdfView) => (view.scale / REAL_SIZE) * 100
 
 interface Shown {
   record: DocumentRecord
@@ -182,15 +175,8 @@ function goBackTo({ index, pageId, down }: ReturnType<typeof placeIn>, before: r
 }
 
 // The picture Recent shows, made the first time a document opens, and again for another page 1.
-async function keepThumbnail(view: PdfView, id: string) {
-  const canvas = document.createElement('canvas')
-  await view.thumbnail(1, canvas, { width: 240, height: 480 }) // the width of a card, and no page is much longer
-  const picture = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve))
-  if (picture) await setThumbnail(id, picture)
-}
-
 /** S2: the document, its pages and the zoom, and the signatures placed on it. */
-export function Viewer({ id }: { id: string }) {
+export function Viewer({ id, wasRequest }: { id: string; /** It asks people to sign, but can't be signed that way: it has changed since, or couldn't be checked. */ wasRequest?: 'changed' | 'unchecked' }) {
   const scroller = useRef<HTMLDivElement>(null)
   const tool = useRef<HTMLElement>(null) // the one last used
   const panel = useRef<HTMLElement>(null)
@@ -239,10 +225,11 @@ export function Viewer({ id }: { id: string }) {
   const [incomplete, setIncomplete] = useState<{ page?: number }>() // something couldn't be shown, on this page if it is known
   const dismissed = useRef(false) // that notice, which isn't given again when the pages change
   const [page, setPage] = useState(1)
-  const [percent, setPercent] = useState(100)
   const [stripOpen, setStripOpen] = useState<boolean>()
   const { ask, close, dialog } = usePasswordPrompt()
   const view = shown?.view
+  const zoom = useZoom(view)
+  const { zoomTo, zoomIn, zoomOut, fit } = zoom
 
   /** Finds the spots of every page. Undefined when it is no longer wanted. */
   const look = async ({ view, record, pdf }: Shown) => {
@@ -317,7 +304,6 @@ export function Viewer({ id }: { id: string }) {
             now = { ...before, record: { ...before.record, pages }, pdf, locked, view }
             goBackTo(at, before.record.pages, now)
             setShown(now)
-            setPercent(percentOf(view))
             onSwap(now)
           })
           if (!locked && !samePages(pages.slice(0, 1), before.record.pages.slice(0, 1))) keepThumbnail(now.view, id).catch(() => {})
@@ -374,41 +360,9 @@ export function Viewer({ id }: { id: string }) {
     [state],
   )
 
-  // Only Home opens a dropped file. Here the browser would open it itself, in place of OpenInk.
-  useEffect(() => {
-    const refuse = (event: DragEvent) => {
-      if (!hasFiles(event)) return
-      event.preventDefault()
-      event.dataTransfer!.dropEffect = 'none'
-    }
-    const events = new AbortController()
-    window.addEventListener('dragover', refuse, { signal: events.signal })
-    window.addEventListener('drop', refuse, { signal: events.signal })
-    return () => events.abort()
-  }, [])
-
+  useNoDrops()
   const title = shown?.record.title
-  useEffect(() => {
-    if (title) document.title = `${title} · OpenInk`
-    return () => void (document.title = 'OpenInk')
-  }, [title])
-
-  const zoomTo = (target: number, at?: { top: number; left: number }) => {
-    if (!view) return
-    const now = percentOf(view)
-    // A page bigger than any screen can fit below the first stop, and may stay there.
-    const wanted = Math.min(Math.max(target, Math.min(STOPS[0], now)), STOPS.at(-1)!)
-    view.setZoom((view.zoom * wanted) / now, at)
-    setPercent(percentOf(view))
-  }
-  const zoomIn = () => view && zoomTo(STOPS.find((stop) => stop > percentOf(view) + 0.5) ?? Infinity)
-  const zoomOut = () => view && zoomTo(STOPS.findLast((stop) => stop < percentOf(view) - 0.5) ?? 0)
-  const fit = () => {
-    if (!view) return
-    view.setZoom(1)
-    setPercent(percentOf(view))
-  }
-
+  usePageTitle(title)
   const ink = profile?.ink ?? INKS[0].color
   const keepProfile = (change: Profile) => {
     setProfile((now) => ({ ...now, ...change }))
@@ -885,17 +839,12 @@ export function Viewer({ id }: { id: string }) {
   })
   // Ctrl and the wheel, which is also what a trackpad pinch sends.
   const onWheel = useEffectEvent((event: WheelEvent) => {
-    if (error || !event.ctrlKey || !view) return
-    event.preventDefault()
-    const { top, left } = scroller.current!.getBoundingClientRect()
-    const delta = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? event.deltaY : event.deltaY * 16
-    const factor = Math.exp(-Math.min(Math.max(delta, -20), 20) / 100)
-    zoomTo(percentOf(view) * factor, { top: event.clientY - top, left: event.clientX - left })
+    if (!error) zoom.onWheel(event)
   })
 
   const onResize = useEffectEvent(() => {
     if (!view) return
-    setPercent(percentOf(view))
+    zoom.sync()
     // Opening the properties takes some of the view, and what they are about stays in it.
     if (!propertiesOpen) return
     view.overlay.querySelector('[data-selected]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -956,6 +905,12 @@ export function Viewer({ id }: { id: string }) {
 
       {/* Always here, like the status below, so a notice is read out as it arrives. */}
       <div role="status" className="shrink-0">
+        {(wasRequest === 'changed' || (!wasRequest && shown?.pdf.removes.includes('request'))) && shown && !error && (
+          <Notice>This PDF asked people to sign, but it has changed since, so nobody can sign it that way any more. Ask whoever sent it for a new one.</Notice>
+        )}
+        {wasRequest === 'unchecked' && shown && !error && (
+          <Notice>This PDF asks people to sign, but OpenInk couldn't check it, so nobody can sign it that way here. Ask whoever sent it for a new one.</Notice>
+        )}
         {shown?.pdf.removes.includes('signatures') && !error && (
           <Notice>This PDF is already signed. Changing it here will break those signatures.</Notice>
         )}
@@ -1187,23 +1142,7 @@ export function Viewer({ id }: { id: string }) {
               {page} of {shown.record.pages.length}
             </p>
             {stripOpen && <PageTools {...pageTools!} className="max-md:hidden" />}
-            <div role="group" aria-label="Zoom" className="ml-auto flex items-center">
-              <Button variant="ghost" size="icon" aria-label="Zoom out" title="Zoom out" onClick={zoomOut}>
-                <Minus className="size-5" strokeWidth={1.5} />
-              </Button>
-              <Button
-                variant="ghost"
-                className="w-16 px-0 tabular-nums"
-                aria-label={`${Math.round(percent)}%, fit the width`}
-                title="Fit the width"
-                onClick={fit}
-              >
-                {Math.round(percent)}%
-              </Button>
-              <Button variant="ghost" size="icon" aria-label="Zoom in" title="Zoom in" onClick={zoomIn}>
-                <Plus className="size-5" strokeWidth={1.5} />
-              </Button>
-            </div>
+            <ZoomButtons zoom={zoom} />
           </div>
           {stripOpen && (
             <div className="border-b">
@@ -1497,24 +1436,4 @@ function Following({ what: { content, png, width, height, who }, onlyOver, hover
   const picture = png && pictureOf(png)
   if (!at || (onlyOver && !over)) return null
   return <Ghost size={{ width, height }} faint={!over} {...{ content, picture, signer, who, pages, column, at }} />
-}
-
-interface NoticeProps {
-  children: ReactNode
-  action?: string
-  onAction?: () => void
-}
-
-function Notice({ children, action, onAction }: NoticeProps) {
-  return (
-    <div className="flex items-start gap-2 border-b bg-primary/5 px-4 py-2.5 text-sm dark:bg-primary/10">
-      <Info className="size-5 shrink-0 text-primary" strokeWidth={1.5} aria-hidden />
-      <p className="text-pretty">{children}</p>
-      {action && (
-        <Button variant="ghost" className="-my-2 ml-auto" onClick={onAction}>
-          {action}
-        </Button>
-      )}
-    </div>
-  )
 }

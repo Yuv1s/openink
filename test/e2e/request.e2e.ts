@@ -2,7 +2,9 @@ import { readFileSync } from 'node:fs'
 import { PDFDocument, PDFHexString, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Page } from '@playwright/test'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { makeRequest } from '../../src/lib/request/base'
 import { judgeRequest } from '../../src/lib/request/judge'
+import type { Manifest, RequestField } from '../../src/lib/request/layer'
 import { codeOf } from '../../src/lib/request/message'
 
 // Asking others to sign (BUILDPLAN §11), in the app as built: a request is made and sent by mouse, keyboard and touch,
@@ -301,6 +303,281 @@ test.describe('on a phone', () => {
     expect((await shared())!.text).toContain(code)
     expect(manifest.fields).toHaveLength(1)
     // Nothing is wider than the screen.
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
+  })
+})
+
+// Signing what somebody else asked for.
+
+const BOX: RequestField['rect'] = [72, 500, 252, 540]
+const lower = (by: number, [x0, y0, x1, y1] = BOX): RequestField['rect'] => [x0, y0 - by, x1, y1 - by]
+const asked = (fields: Partial<RequestField>[], people = ['Bob', 'Cid Ray']): Manifest => ({
+  version: 1,
+  id: '0123456789abcdef0123456789abcdef',
+  title: 'Lease',
+  createdAt: '2026-12-28T01:02:03.000Z',
+  sender: { name: 'Zoe Ink', email: 'zoe@example.com' },
+  people: people.map((name, at) => ({ id: `p${at + 1}`, name, email: `${name.split(' ')[0].toLowerCase()}@example.com` })),
+  fields: fields.map((field, at) => ({ id: `f${at + 1}`, personId: 'p1', type: 'signature', page: 0, rect: lower(at * 60), rotation: 0, required: true, ...field })),
+})
+const FOR_BOB: Partial<RequestField>[] = [{}, { type: 'initials' }, { type: 'date' }]
+const FOR_CID: Partial<RequestField> = { personId: 'p2', type: 'signature', rect: [320, 500, 500, 540] }
+const intro = (page: Page, name: string) => page.getByRole('dialog', { name: `This is ${name}'s turn. Continue as ${name}?` })
+const mine = (page: Page, name: string | RegExp) => page.getByRole('group', { name: 'Form' }).getByRole('button', { name })
+const pad = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('img', { name: 'Signature pad' }) })
+
+async function receive(page: Page, bytes: Uint8Array) {
+  await page.goto('/')
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: 'Lease - to sign.pdf', mimeType: 'application/pdf', buffer: Buffer.from(bytes) })
+  await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+}
+async function scribble(page: Page) {
+  const canvas = pad(page).getByRole('img', { name: 'Signature pad' })
+  await canvas.hover() // waits until the dialog has stopped moving
+  const box = (await canvas.boundingBox())!
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.6)
+  await page.mouse.down()
+  for (const [x, y] of [[0.35, 0.2], [0.5, 0.8], [0.8, 0.4]]) await page.mouse.move(box.x + x * box.width, box.y + y * box.height, { steps: 8 })
+  await page.mouse.up()
+}
+const use = (page: Page) => pad(page).getByRole('button', { name: /^Use / })
+
+test('a request is signed by one person, sent on, signed by the next and sent back', async ({ page }) => {
+  const made = new Uint8Array(await makeRequest(await lease(), asked([...FOR_BOB, FOR_CID])))
+  const code = await codeOf(made)
+  await receive(page, made)
+
+  // Whose turn it is, who the file says sent it, and the code.
+  await expect(intro(page, 'Bob')).toContainText('Zoe Ink (zoe@example.com)')
+  await expect(intro(page, 'Bob')).toContainText(code)
+  await button(page, 'Just look').click()
+  await expect(page.getByText('Cid Ray · Signature')).toBeVisible()
+  await expect(page.getByText('Bob · Signature')).toBeVisible()
+  await button(page, 'Continue as Bob').click()
+  await expect(page.getByText('Bob · Signature')).toBeHidden()
+  await expect(page.getByText('Cid Ray · Signature')).toBeVisible() // a box, not something to press
+  await expect(mine(page, /./)).toHaveCount(3)
+  await expect(page.getByText('2 fields left')).toBeVisible() // the date is there
+
+  await button(page, 'Next field').click()
+  await scribble(page)
+  await use(page).click()
+  await expect(mine(page, 'Signature, page 1: Bob')).toBeVisible()
+  await button(page, 'Next field').click()
+  await scribble(page)
+  await use(page).click()
+  await expect(page.getByText('Every field you need is filled in.')).toBeVisible()
+  await button(page, 'Finish').click()
+  const finish = page.getByRole('dialog', { name: 'Finish signing' })
+  await expect(finish).toContainText('By finishing, you agree this is your legal electronic signature.')
+  await expect(finish.getByLabel('Full name')).toHaveValue('Bob')
+  await finish.getByRole('button', { name: 'Finish' }).click()
+  await expect(page.getByRole('dialog', { name: 'Now send it to Cid Ray' })).toBeVisible()
+  await expect(page.getByRole('link', { name: 'Write the email' })).toHaveAttribute('href', /^mailto:cid@example\.com\?subject=Please%20sign/)
+  const bobs = await signed(page, () => button(page, 'Save the PDF').click())
+  expect(bobs.name).toBe('Lease - to sign.pdf')
+  expect(bobs.turns).toMatchObject([{ personId: 'p1', consent: 'By finishing, you agree this is your legal electronic signature.', filled: { f1: 'Bob', f2: 'B' } }])
+  expect(await codeOf(bobs.bytes.slice(0, bobs.sent))).toBe(code)
+
+  // It is kept, and says that it goes on from here.
+  await button(page, 'Done').click()
+  await expect(page.getByText('Bob has signed.')).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('Bob has signed.')).toBeVisible()
+  await button(page, 'Send it on').click()
+  await expect(page.getByRole('dialog', { name: 'Now send it to Cid Ray' })).toContainText(code)
+  await button(page, 'Done').click()
+
+  // The next one, here on a device that has a certificate with another name.
+  await receive(page, bobs.bytes)
+  await expect(intro(page, 'Cid Ray')).toContainText('Signed so far: Bob.')
+  await button(page, 'Continue').click()
+  await expect(mine(page, /./)).toHaveCount(1)
+  await mine(page, 'Signature, page 1').click()
+  await page.getByRole('dialog').getByRole('button', { name: /New|another/i }).first().click()
+  await scribble(page)
+  await use(page).click()
+  await button(page, 'Finish').click()
+  await expect(finish).toContainText('Your digital signature will say “Bob”, not “Cid Ray”.')
+  await finish.getByRole('button', { name: 'Finish' }).click()
+  await expect(page.getByRole('dialog', { name: 'Now send it back to Zoe Ink' })).toBeVisible()
+  const all = await signed(page, () => button(page, 'Save the PDF').click())
+  expect(all.name).toBe('Lease - signed.pdf')
+  expect(all.turns.map(({ personId }) => personId)).toEqual(['p1', 'p2'])
+  expect(Buffer.from(all.bytes.subarray(0, bobs.bytes.length)).equals(Buffer.from(bobs.bytes))).toBe(true)
+
+  // Whoever asked opens it.
+  await button(page, 'Done').click()
+  await receive(page, all.bytes)
+  await expect(page.getByText('Everyone has signed.')).toBeVisible()
+  expect((await signed(page, () => button(page, 'Save the PDF').click())).bytes).toEqual(all.bytes)
+})
+
+/** Presses `save`, and judges the file. */
+async function signed(page: Page, save: () => Promise<void>) {
+  const downloading = page.waitForEvent('download')
+  await save()
+  const download = await downloading
+  const bytes = new Uint8Array(readFileSync(await download.path()))
+  return { name: download.suggestedFilename(), bytes, ...(await judgeRequest(bytes))! }
+}
+
+test('what is typed has to fit, a box is ticked by the person, and only with the keyboard', async ({ page }) => {
+  await receive(page, await makeRequest(await lease(), asked([{ type: 'text' }, { type: 'checkbox', rect: [72, 440, 90, 458] }, { type: 'name' }, { type: 'text', required: false }], ['Bob'])))
+  await expect(intro(page, 'Bob')).toBeVisible()
+  await button(page, 'Continue').press('Enter')
+  await expect(page.getByText('2 fields left')).toBeVisible()
+  await button(page, 'Next field').press('Enter')
+  const write = page.getByRole('dialog', { name: 'Your text' })
+  await write.getByLabel('Text').fill('far too long for it '.repeat(60))
+  await write.getByRole('button', { name: 'Done' }).press('Enter')
+  await expect(write.getByRole('alert')).toHaveText("That's too long for the box on the page. Make it shorter.")
+  await write.getByLabel('Text').fill('Unit 4 – 署名')
+  await write.getByRole('button', { name: 'Done' }).press('Enter')
+  await expect(mine(page, 'Text, page 1: Unit 4 – 署名')).toBeVisible()
+
+  // "Next field" goes to the box and leaves the ticking to the person.
+  await button(page, 'Next field').press('Enter')
+  const box = page.getByRole('checkbox', { name: 'Checkbox, page 1' })
+  await expect(box).toBeFocused()
+  await expect(box).not.toBeChecked()
+  await page.keyboard.press('Space')
+  await expect(box).toBeChecked()
+  await button(page, 'Finish').press('Enter')
+  const finish = page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' })
+  await expect(finish).toBeEnabled() // once it knows whether there is a certificate
+  await finish.press('Enter')
+  const { turns } = await signed(page, () => button(page, 'Save the PDF').press('Enter'))
+  expect(turns[0].filled).toEqual({ f1: 'Unit 4 – 署名', f2: true, f3: 'Bob' })
+})
+
+test('a person declines by email, and the file stays as it is', async ({ page }) => {
+  await receive(page, await makeRequest(await lease(), asked([{}], ['Bob'])))
+  await button(page, 'Just look').click()
+  await button(page, 'Decline').click()
+  await page.getByLabel('Reason (optional)').fill('The rent is wrong.')
+  const href = (await page.getByRole('link', { name: 'Write the email' }).getAttribute('href'))!
+  const draft = new URL(href)
+  expect(draft.pathname).toBe('zoe@example.com')
+  expect(draft.searchParams.get('body')).toContain("I won't sign “Lease”.\r\n\r\nWhy: The rent is wrong.")
+  await button(page, 'Close').click()
+  await expect(page.getByText("It's Bob's turn.")).toBeVisible()
+})
+
+test('a request that was changed opens as any PDF does, and says so', async ({ page }) => {
+  const made = await makeRequest(await lease(), asked([{}], ['Bob']))
+  const changed = await PDFDocument.load(made, { updateMetadata: false })
+  changed.getPage(0).drawText('and a pony', { x: 72, y: 100 })
+  await receive(page, await changed.save({ useObjectStreams: false, updateFieldAppearances: false }))
+  await expect(button(page, 'Signature')).toBeEnabled()
+  await expect(page.getByText('This PDF asked people to sign, but it has changed since')).toBeVisible()
+})
+
+test('a request that a later save took out is said to have been there', async ({ page }) => {
+  const made = Buffer.from(await makeRequest(await lease(), asked([{}], ['Bob'])))
+  const all = made.toString('latin1')
+  const [, num, catalog] = /(\d+) 0 obj\s*(<<(?:(?!endobj)[^])*?\/OpenInkRequest (?:(?!endobj)[^])*?>>)\s*endobj/.exec(all)!
+  const from = made.length + 1
+  const object = `${num} 0 obj\n${catalog.replace(/\/OpenInkRequest \d+ 0 R/, '')}\nendobj\n`
+  const [size, before] = [Math.max(...[...all.matchAll(/^(\d+) 0 obj/gm)].map((one) => Number(one[1]))) + 1, /startxref\s+(\d+)/.exec(all)![1]]
+  const index = `xref\n${num} 1\n${String(from).padStart(10, '0')} 00000 n \ntrailer\n<< /Size ${size} /Root ${num} 0 R /Prev ${before} >>\nstartxref\n${from + object.length}\n%%EOF\n`
+  await receive(page, Buffer.concat([made, Buffer.from(`\n${object}${index}`, 'latin1')]))
+  await expect(page.getByText('This PDF asked people to sign, but it has changed since')).toBeVisible()
+})
+
+test('a check that could not be finished says nothing of the file', async ({ page }) => {
+  await page.addInitScript(() => {
+    const post = Worker.prototype.postMessage
+    Worker.prototype.postMessage = function (this: Worker, job: object, ...rest: []) {
+      if (!('judge' in job) || !sessionStorage.getItem('fail')) return post.call(this, job, ...rest)
+      this.dispatchEvent(new MessageEvent('message', { data: { failed: 'unfinished' } }))
+    }
+  })
+  const buffer = Buffer.from(await makeRequest(await lease(), asked([{ type: 'checkbox', rect: [72, 440, 90, 458] }], ['Bob'])))
+  await page.goto('/')
+  const failing = (on: boolean) => page.evaluate((on) => sessionStorage.setItem('fail', on ? 'yes' : ''), on)
+  await failing(true)
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: 'Lease.pdf', mimeType: 'application/pdf', buffer })
+  await expect(page.getByRole('alert')).toHaveText("This PDF asks people to sign, and OpenInk couldn't check it just now. Go back to Home and open it again.")
+  await button(page, 'Open it as a PDF').click()
+  await expect(page.getByText("OpenInk couldn't check it, so nobody can sign it that way here")).toBeVisible()
+  await expect(button(page, 'Signature')).toBeEnabled()
+  await expect(page.getByText('it has changed since')).toHaveCount(0)
+
+  // Once it is signed here, the PDF from before that isn't offered: finishing it would replace the signed one.
+  await failing(false)
+  await page.reload()
+  await button(page, 'Continue').click()
+  await page.getByRole('checkbox', { name: 'Checkbox, page 1' }).click()
+  await button(page, 'Finish').click()
+  await page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' }).click()
+  await button(page, 'Done').click()
+  await expect(page.getByText('Everyone has signed.')).toBeVisible()
+  await failing(true)
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText("OpenInk couldn't check it just now")
+  await expect(button(page, 'Open it as a PDF')).toHaveCount(0)
+  await failing(false)
+  await page.reload()
+  await expect(page.getByText('Everyone has signed.')).toBeVisible()
+})
+
+test('a signed PDF there is no room for is asked to be saved before leaving', async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...record) {
+      if ('full' in window && this.name === 'documents') throw new DOMException('No room', 'QuotaExceededError')
+      return put.apply(this, record)
+    }
+  })
+  await receive(page, await makeRequest(await lease(), asked([{ type: 'checkbox', rect: [72, 440, 90, 458] }], ['Bob'])))
+  await button(page, 'Continue').click()
+  await page.getByRole('group', { name: 'Form' }).getByRole('checkbox').click()
+  await button(page, 'Finish').click()
+  const finish = page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' })
+  await expect(finish).toBeEnabled()
+  const asksToStay = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
+  expect(await asksToStay()).toBe(false)
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await finish.click()
+  await expect(page.getByText("There wasn't room to save your signed PDF")).toBeVisible()
+  expect(await asksToStay()).toBe(true)
+  await button(page, 'Done').click()
+
+  // It says so for as long as the page is open, and lets go once there is a file.
+  await expect(page.getByText('Everyone has signed. There was no room to keep it here, so save the PDF.')).toBeVisible()
+  await button(page, 'Send it back').click()
+  await expect(page.getByText("There wasn't room to save your signed PDF")).toBeVisible()
+  expect(await asksToStay()).toBe(true)
+  expect((await signed(page, () => button(page, 'Save the PDF').click())).turns).toHaveLength(1)
+  expect(await asksToStay()).toBe(false)
+})
+
+test.describe('on a phone, signing', () => {
+  test.use({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 })
+
+  test('three fields take at most 12 taps besides drawing', async ({ page }) => {
+    await receive(page, await makeRequest(await lease(), asked([{}, { type: 'initials' }, { type: 'signature' }], ['Bob'])))
+    let taps = 0
+    const tap = async (target: ReturnType<typeof button>) => {
+      taps += 1
+      await target.tap()
+    }
+    await tap(button(page, 'Continue'))
+    for (const left of ['3 fields left', '2 fields left']) {
+      await expect(page.getByText(left)).toBeVisible()
+      await tap(button(page, 'Next field'))
+      await scribble(page)
+      await tap(use(page))
+    }
+    await expect(page.getByText('1 field left')).toBeVisible()
+    await tap(button(page, 'Next field')) // the signature made for the first one goes in here too
+    await expect(mine(page, 'Signature, page 1: Bob')).toHaveCount(2)
+    await tap(button(page, 'Finish'))
+    await tap(page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' }))
+    await expect(page.getByRole('dialog', { name: 'Now send it back to Zoe Ink' })).toBeVisible()
+    expect(taps).toBeLessThanOrEqual(12)
+    expect((await signed(page, () => button(page, 'Save the PDF').tap())).turns).toHaveLength(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   })
 })

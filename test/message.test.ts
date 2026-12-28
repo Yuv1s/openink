@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codeOf, draftOf, isOneAddress, messageFor } from '../src/lib/request/message'
+import { codeOf, declineFor, draftOf, isOneAddress, messageFor, returnFor } from '../src/lib/request/message'
 
 const asks = { title: 'Lease', sender: 'Ann Lee', to: 'Bob', code: 'ABCD-EFGH-JKMN', app: 'https://example.com/app/' }
 
@@ -40,5 +40,21 @@ describe('the draft', () => {
   it('stays short enough for Windows with the longest title in any script', () => {
     const link = draftOf(messageFor({ ...asks, title: '契'.repeat(200) }), { email: 'bob@example.com' })
     expect(link.length).toBeLessThan(2000)
+  })
+})
+
+describe('what goes back to the sender', () => {
+  it('says that everyone has signed, with the code', () => {
+    const { subject, body } = returnFor(asks)
+    expect(subject).toBe('Signed: Lease')
+    for (const part of ['Hi Ann Lee,', 'Everyone has signed', asks.app, asks.code]) expect(body).toContain(part)
+  })
+  it('says who will not sign, and why only if they said so', () => {
+    const declined = { title: 'Lease', sender: 'Ann Lee', from: 'Bob' }
+    expect(declineFor({ ...declined, reason: ' The rent is wrong. ' })).toEqual({ subject: 'Not signed: Lease', body: "Hi Ann Lee,\n\nI won't sign “Lease”.\n\nWhy: The rent is wrong.\n\nBob" })
+    expect(declineFor({ ...declined, reason: ' ' }).body).toBe("Hi Ann Lee,\n\nI won't sign “Lease”.\n\nBob")
+  })
+  it('stays short enough for Windows with the longest reason', () => {
+    expect(draftOf(declineFor({ title: 'x'.repeat(200), sender: 'Ann', from: 'Bob', reason: '&'.repeat(200) }), { email: 'ann@example.com' }).length).toBeLessThan(2000)
   })
 })

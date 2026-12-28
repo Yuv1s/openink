@@ -3,6 +3,8 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test, type ElementHandle, type Page } from '@playwright/test'
+import { makeRequest } from '../../src/lib/request/base'
+import type { Manifest } from '../../src/lib/request/layer'
 
 // Every screen, and every dialog but those made just like another, looked at by axe, as WCAG 2.1 AA asks for (§3), with
 // targets of 44px on a phone. What only a person can judge isn't in here.
@@ -51,6 +53,24 @@ function tooSmall() {
     const tall = height >= 43.5 || (takes(0, -21) && takes(0, 21))
     return wide && tall ? [] : [`${one.ariaLabel ?? target.textContent} (${Math.round(width)} by ${Math.round(height)})`]
   })
+}
+
+const asked: Manifest = {
+  version: 1,
+  id: '0123456789abcdef0123456789abcdef',
+  title: 'Offer letter',
+  createdAt: '2026-12-28T01:02:03.000Z',
+  sender: { name: 'Zoe Ink', email: 'zoe@example.com' },
+  people: [
+    { id: 'p1', name: 'Bartholomew Montgomery-Featherstonehaugh', email: 'bart@example.com' },
+    { id: 'p2', name: 'Cid Ray', email: 'cid@example.com' },
+  ],
+  fields: [
+    { id: 'f1', personId: 'p1', type: 'signature', page: 0, rect: [72, 120, 252, 160], rotation: 0, required: true },
+    { id: 'f2', personId: 'p1', type: 'date', page: 0, rect: [72, 90, 172, 108], rotation: 0, required: true },
+    { id: 'f3', personId: 'p1', type: 'text', page: 0, rect: [72, 60, 252, 80], rotation: 0, required: false },
+    { id: 'f4', personId: 'p2', type: 'signature', page: 0, rect: [320, 120, 500, 160], rotation: 0, required: true },
+  ],
 }
 
 async function form() {
@@ -241,6 +261,45 @@ for (const [device, use] of Object.entries({
         await expect(page.getByRole('heading', { name: 'Now send it to Ann Lee' })).toBeVisible()
         await check(page, 'ready to send')
         await shot(page, 'ready')
+      })
+
+      test('signing what others asked for', async ({ page }) => {
+        await page.goto('/')
+        const buffer = Buffer.from(await makeRequest(letter, asked))
+        await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: 'Offer letter - to sign.pdf', mimeType: 'application/pdf', buffer })
+        const intro = page.getByRole('dialog', { name: "This is Bartholomew Montgomery-Featherstonehaugh's turn." })
+        await expect(intro).toBeVisible()
+        await check(page, 'whose turn it is')
+        await shot(page, 'turn')
+        await button(page, 'Just look').click()
+        await check(page, 'just looking')
+        await button(page, 'Decline').click()
+        await check(page, 'declining')
+        await shot(page, 'decline')
+        await button(page, 'Close').click()
+        await button(page, /^Continue as/).click()
+        await check(page, 'fields to fill in')
+        await button(page, 'Next field').click()
+        await page.getByRole('tab', { name: 'Type' }).click()
+        await button(page, /^Use /).click()
+        await expect(page.getByText('Every field you need is filled in.')).toBeVisible()
+        await check(page, 'fields filled in')
+        await shot(page, 'filled')
+        await page.getByRole('button', { name: 'Text (optional), page 1' }).click()
+        await check(page, 'typing in a field')
+        await shot(page, 'text')
+        await button(page, 'Cancel').click()
+        await button(page, 'Finish').click()
+        await check(page, 'finishing')
+        await shot(page, 'finish')
+        await page.getByRole('dialog').getByRole('button', { name: 'Finish' }).click()
+        await expect(page.getByRole('dialog', { name: 'Now send it to Cid Ray' })).toBeVisible()
+        await check(page, 'sending it on')
+        await shot(page, 'on')
+        await button(page, 'Done').click()
+        await expect(page.getByText('has signed.')).toBeVisible()
+        await check(page, 'signed here')
+        await shot(page, 'signed')
       })
 
       test('a document being signed', async ({ page }) => {

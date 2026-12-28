@@ -119,7 +119,7 @@ export const FIELD_NAMES: Record<FieldKind, string> = {
 }
 
 /** What is written in a field for somebody else. */
-export const askSays = ({ field, required }: Asked, who?: string) => `${who ? `${who} · ` : ''}${FIELD_NAMES[field]}${required ? '' : ' (optional)'}`
+export const askSays = ({ field, required }: Pick<Asked, 'field' | 'required'>, who?: string) => `${who ? `${who} · ` : ''}${FIELD_NAMES[field]}${required ? '' : ' (optional)'}`
 
 /** What an item is called: a field for somebody else by what it asks for. */
 export const nameOf = (content: Content) => (content.type === 'ask' ? `${FIELD_NAMES[content.props.field]} field` : NAMES[content.type])

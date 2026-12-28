@@ -2,11 +2,17 @@ import { PictureTooLarge, readPdf, SourceLocked, writePdf } from '../export/writ
 import { judgeRequest } from '../request/judge'
 import { signTurn } from '../request/sign'
 import { signPdf } from '../sign/pdf'
+import { Unclear } from '../sign/strict'
 import { verifyPdf } from '../sign/verify'
 import type { Answer, Job } from '.'
 
-const answerTo = (job: Job) =>
-  'write' in job ? finish(job) : 'turn' in job ? signTurn(job.turn) : 'verify' in job ? verifyPdf(job.verify) : readPdf(job.read, job.parts)
+const answerTo = async (job: Job) => {
+  if ('write' in job) return finish(job)
+  if ('turn' in job) return signTurn(job.turn)
+  if ('judge' in job) return { judged: await judgeRequest(job.judge) }
+  if ('verify' in job) return verifyPdf(job.verify)
+  return readPdf(job.read, job.parts)
+}
 
 const finish = async ({ write, seal }: Extract<Job, { write: unknown }>) => {
   const written = await writePdf(write)
@@ -25,7 +31,8 @@ self.addEventListener('message', async ({ data }: MessageEvent<Job>) => {
     const answer: Answer =
       error instanceof SourceLocked
         ? { failed: 'password', source: error.source }
-        : { failed: error instanceof PictureTooLarge ? 'picture-too-large' : 'unreadable' }
+        : // Only what the judge refused says something of a request. Running out of memory, say, doesn't.
+          { failed: error instanceof PictureTooLarge ? 'picture-too-large' : 'judge' in data && !(error instanceof Unclear) ? 'unfinished' : 'unreadable' }
     self.postMessage(answer)
   }
 })

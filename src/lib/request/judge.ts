@@ -5,8 +5,9 @@ import { sameBytes, verifyPdf } from '../sign/verify'
 import { type Dict, isCount, isName, need, Ref, StrictPdf, Text, unpackTo, type Value } from '../sign/strict'
 import { withLayer } from './base'
 import { fieldName, type Manifest, type Person, sealName } from './layer'
-import { manifestIn } from './manifest'
-import { type Before, before, type Filled, MOST_PIXELS, MOST_PIXELS_IN_ALL, type Picture, ROOMS, seal, type Turn, writeTurn } from './turn'
+import { manifestIn, MOST_PIXELS, MOST_PIXELS_IN_ALL } from './manifest'
+import { holdsRequest, indexOf } from './mark'
+import { type Before, before, type Filled, type Picture, ROOMS, seal, type Turn, writeTurn } from './turn'
 
 // How a request is judged: OpenInk makes it again, the base from its manifest and each turn from the few plain things that
 // it says, and it must come out as the same bytes. So there is no list of allowed changes to get around (D76).
@@ -19,18 +20,9 @@ export interface Judged {
   turns: { personId: string; at: Date; consent: string; filled: Record<string, string | boolean>; end: number }[]
 }
 
-const MARK = new TextEncoder().encode('/OpenInkRequest ')
-/** Whether a base with a request is in the file: its catalog names the manifest in plain bytes, which no later save takes away. */
-function heldOne(bytes: Uint8Array) {
-  for (let at = indexOf(bytes, MARK); at >= 0; at = indexOf(bytes, MARK, at + 1)) {
-    if (/^\d+ 0 R/.test(String.fromCharCode(...bytes.subarray(at + MARK.length, at + MARK.length + 20)))) return true
-  }
-  return false
-}
-
 /** What a request in a file comes to, or nothing when the file holds none. Throws at anything that OpenInk wouldn't write. */
 export async function judgeRequest(bytes: Uint8Array): Promise<Judged | undefined> {
-  const wasOne = heldOne(bytes)
+  const wasOne = holdsRequest(bytes)
   const newest = await StrictPdf.open(bytes).catch((error: unknown) => {
     if (wasOne) throw error
     return undefined // some other PDF, which isn't read as strictly
@@ -98,11 +90,6 @@ async function remadeBase(base: Uint8Array, manifest: Manifest) {
   context.largestObjectNumber = under
   clean(doc, true) // files that the sender chose to keep are listed when it opens, as in any PDF
   return withLayer(doc, manifest)
-}
-
-function indexOf(bytes: Uint8Array, mark: Uint8Array, from = 0) {
-  for (let at = bytes.indexOf(mark[0], from); at >= 0; at = bytes.indexOf(mark[0], at + 1)) if (mark.every((byte, i) => bytes[at + i] === byte)) return at
-  return -1
 }
 
 const END = new TextEncoder().encode('%%EOF')

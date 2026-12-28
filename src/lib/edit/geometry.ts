@@ -48,6 +48,11 @@ export function placeOf({ x, y, w, h }: Rect, { view: [left, , , top], userUnit 
   return [x0, y1 - h / userUnit, x0 + w / userUnit, y1]
 }
 
+/** The way back from placeOf. */
+export function rectOf([x0, y0, x1, y1]: readonly number[], { view: [left, , , top], userUnit }: { view: readonly number[]; userUnit: number }): Rect {
+  return { x: (x0 - left) * userUnit, y: (top - y1) * userUnit, w: (x1 - x0) * userUnit, h: (y1 - y0) * userUnit }
+}
+
 /** Where something goes that reads upright in this rectangle of the page as shown. */
 // shortcut: everything placed reads upright, as OpenInk can't turn a page yet; keep an item's own turn once it can.
 export const upright = (rect: Rect, paper: Paper) => ({ ...fromShown(rect, paper), rotation: turn(-paper.rotation) })

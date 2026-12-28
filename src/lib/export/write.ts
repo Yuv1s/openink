@@ -208,7 +208,7 @@ function drawFields(doc: PDFDocument, id: string, covers: Covers) {
 }
 
 /** What the finished copy leaves out (D16, D21, D34, D58). `covered-files` are kept ones whose pin was where something was placed. */
-export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures' | 'portfolio' | 'notes' | 'covered-files'
+export type Removed = 'scripts' | 'actions' | 'xfa' | 'media' | 'files' | 'signatures' | 'portfolio' | 'notes' | 'covered-files' | 'request'
 
 export interface Written {
   pdf: Uint8Array
@@ -951,6 +951,7 @@ export function clean(doc: PDFDocument, keepFiles = false): Set<Removed> {
   drop(context.lookup(catalog.get(name('AcroForm'))), 'XFA', 'xfa')
   drop(catalog, 'Collection', 'portfolio') // it opens the files in place of the pages that were signed
   drop(catalog, 'Perms', 'signatures')
+  drop(catalog, 'OpenInkRequest', 'request') // it speaks of the file as it was
   catalog.delete(name('NeedsRendering')) // only XFA's
   sweep(doc)
   return removed

@@ -82,7 +82,7 @@ export async function openPdf(
   } catch (error) {
     if (!(error instanceof WriterError)) throw error
     if (error.reason === 'password') throw new PdfError(sources[error.source].password === undefined ? 'needs-password' : 'wrong-password', error.source)
-    throw new PdfError(error.reason === 'unreadable' ? 'broken' : error.reason)
+    throw new PdfError(error.reason === 'picture-too-large' ? error.reason : 'broken')
   } finally {
     clearTimeout(timer)
   }

@@ -1,6 +1,6 @@
 import { type PDFContext, PDFArray, PDFDict, PDFHexString, type PDFDocument, PDFName, PDFNull, type PDFObject, type PDFPage, PDFPageLeaf, PDFRef, PDFStream, PDFString } from '@cantoo/pdf-lib'
 import { loadPdf, normalizePdf, SAVE } from '../sign/pdf'
-import { type Dict, Name, Ref, Text, type Value } from '../sign/strict'
+import { type Dict, Name, need, Ref, Text, type Value } from '../sign/strict'
 import { type Drawn, fieldOf, fontOf, formOf, type Manifest, type RequestField, sealOf, tickedLook, waitingLook } from './layer'
 import { writeManifest } from './manifest'
 
@@ -125,7 +125,7 @@ export async function withLayer(doc: PDFDocument, manifest: Manifest): Promise<U
   for (const [ref, object] of context.enumerateIndirectObjects()) if (own.has(object)) context.assign(ref, PDFNull)
   const refOf = (index: number) => {
     const page = pages[index]
-    if (!page) throw new Error('A field is on a page that is not there')
+    need(page)
     return new Ref(page.ref.objectNumber, page.ref.generationNumber)
   }
   const fields: Ref[] = []
@@ -135,7 +135,8 @@ export async function withLayer(doc: PDFDocument, manifest: Manifest): Promise<U
     lists[index].push(PDFRef.of(ref.num, ref.gen))
   }
   for (const field of manifest.fields) {
-    if (!isWhollyOn(pages[field.page], field.rect)) throw new Error('A field is not wholly on a page')
+    const page = pages.at(field.page)
+    need(page && isWhollyOn(page, field.rect))
     const waiting = add(waitingLook(field))
     const looks = field.type === 'checkbox' ? { on: add(tickedLook(field)), off: waiting } : { look: waiting }
     place(field.page, fieldOf(field, refOf(field.page), looks))

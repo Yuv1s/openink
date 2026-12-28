@@ -45,6 +45,28 @@ Check code: ${code}
 OpenInk shows the same code when you open the PDF. To be sure it's the right file, compare it with ${sender} by phone.`,
 })
 
+/** What goes with a request that everyone has signed, back to who sent it. */
+export const returnFor = ({ title, sender, code, app }: Omit<Asks, 'to'>): Message => ({
+  subject: `Signed: ${short(title)}`,
+  body: `Hi ${sender},
+
+Everyone has signed “${short(title)}”. The signed PDF is attached.
+
+Open it at ${app} to see who signed it and when.
+
+Check code: ${code}`,
+})
+
+/** What tells the sender that somebody won't sign. */
+export const declineFor = ({ title, sender, from, reason }: { title: string; sender: string; from: string; reason: string }): Message => ({
+  subject: `Not signed: ${short(title)}`,
+  body: `Hi ${sender},
+
+I won't sign “${short(title)}”.${reason.trim() && `\n\nWhy: ${reason.trim()}`}
+
+${from}`,
+})
+
 /** A link that opens a draft. The address is left out unless it is one plain address, and all of it is encoded. */
 export function draftOf({ subject, body }: Message, { email }: Pick<Person, 'email'>) {
   const to = isOneAddress(email) ? encodeURIComponent(email).replace('%40', '@') : ''

@@ -5,6 +5,7 @@ import { day, hasEnded, problemWith, signingKeyOf, unlock } from '@/certificate'
 import { Field, Tick } from '@/components/Field'
 import { leavesOut } from '@/components/leavesOut'
 import { PickerFooter } from '@/components/SignatureDialog'
+import { whyNot } from '@/components/whyNot'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { download } from '@/lib/download'
@@ -14,9 +15,8 @@ import { emptyPages, namePages, type Item, type OwnType } from '@/lib/edit/items
 import { openSpots, type PageSpot } from '@/lib/edit/spots'
 import { textOf } from '@/lib/edit/text'
 import type { OpenPdf } from '@/lib/render'
-import { CertificateError } from '@/lib/sign/problem'
-import { getCertificate, StoreError, type CertificateRecord, type PageRecord, type Profile } from '@/lib/store'
-import { explain, OpenError, signedName, type FinishChoices, type Finished } from '@/opening'
+import { getCertificate, type CertificateRecord, type PageRecord, type Profile } from '@/lib/store'
+import { CONSENT, explain, OpenError, signedName, type FinishChoices, type Finished } from '@/opening'
 
 const COUNTED: Record<OwnType, [one: string, more: string]> = {
   signature: ['signature', 'signatures'],
@@ -47,16 +47,6 @@ function summary(items: readonly Item[], fields: number, pages: number) {
   })
   if (fields) counts.push(`${fields} form ${fields === 1 ? 'field' : 'fields'}`)
   return `${list(counts)} on ${pages} ${pages === 1 ? 'page' : 'pages'}.`
-}
-
-function whyNot(error: unknown, certificate?: CertificateRecord) {
-  if (error instanceof OpenError && error.reason === 'other-certificate' && certificate) {
-    const { name, email } = certificate
-    return `Another tab has just set up the seal for “${name}”${email && ` (${email})`}. If that's right, choose Finish and download again.`
-  }
-  if (error instanceof OpenError || error instanceof StoreError) return explain(error)
-  if (error instanceof CertificateError) return "This certificate and its key don't belong together. Import your certificate again in Settings."
-  return "OpenInk couldn't make the signed copy. Your document is still here and unchanged. Try again."
 }
 
 interface FinishDialogProps {
@@ -322,7 +312,7 @@ function Finish({ open, editor, pages, suggested, title, locked, pdf: { files, f
               </ul>
             </div>
           )}
-          <p className="text-muted-foreground">By finishing, you agree this is your legal electronic signature.</p>
+          <p className="text-muted-foreground">{CONSENT}</p>
         </fieldset>
       )}
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">

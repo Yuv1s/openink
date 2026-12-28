@@ -6,15 +6,21 @@ import { finish, type Removed } from '@/lib/export'
 import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
 import { askFor, type AskProblem } from '@/lib/request/ask'
+import type { Judged } from '@/lib/request/judge'
 import type { Manifest, Person } from '@/lib/request/layer'
+import { holdsRequest } from '@/lib/request/mark'
 import { codeOf } from '@/lib/request/message'
+import type { Signing } from '@/lib/request/sign'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, getCertificate, getDocument, getEdit, getSources, keepSigned, StoreError, type CertificateRecord, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
-import { askWriter, until } from '@/lib/writer'
+import { addDocument, getCertificate, getDocument, getEdit, getSources, isGone, keepSigned, StoreError, type CertificateRecord, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
+import { askWriter, until, WriterError } from '@/lib/writer'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
 const VERIFY_TIMEOUT_MS = 20_000
+
+/** What a person agrees to as they finish. It goes into their turn of a request too. */
+export const CONSENT = 'By finishing, you agree this is your legal electronic signature.'
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
@@ -46,6 +52,20 @@ export interface Opened {
 const passwords = new Map<string, Map<string, string>>()
 // Finished copies that aren't stored, as D32 or a full device won't have it: finishing again gives the same one.
 const unkept = new Map<string, SignedCopy>()
+// Of those, the turns in a request that the person has no file of yet, as this device had no room: leaving loses them.
+const unsaved = new Set<string>()
+const warn = (event: BeforeUnloadEvent) => {
+  if (!isGone()) event.preventDefault()
+}
+function holdOn(id: string, has: boolean) {
+  if (has) unsaved.add(id)
+  else unsaved.delete(id)
+  if (unsaved.size) window.addEventListener('beforeunload', warn)
+  else window.removeEventListener('beforeunload', warn)
+}
+/** The person has the signed file now. */
+export const handedOver = (id: string) => holdOn(id, false)
+
 // A PDF opened from a dropped file, handed to the viewer so it isn't opened twice.
 const handed = new Map<string, { pdf: OpenPdf; password?: string }>()
 
@@ -99,12 +119,19 @@ async function bytesOf(file: File) {
 /** Checks the digital signatures in a file, which isn't kept. */
 export async function verifyFile(file: File): Promise<Omit<Checked, 'problem'> & { problem?: Checked['problem'] | 'unfinished' }> {
   const verify = await bytesOf(file)
+  try {
+    return await inTime((signal) => askWriter({ verify }, signal))
+  } catch {
+    return { signatures: [], problem: 'unfinished' } // out of time or memory: that says nothing of the signatures
+  }
+}
+
+/** Does a job for as long as a person would wait. */
+async function inTime<Result>(work: (signal: AbortSignal) => Promise<Result>) {
   const control = new AbortController()
   const timer = setTimeout(() => control.abort(new PdfError('timeout')), VERIFY_TIMEOUT_MS)
   try {
-    return await askWriter({ verify }, control.signal)
-  } catch {
-    return { signatures: [], problem: 'unfinished' } // out of time or memory: that says nothing of the signatures
+    return await work(control.signal)
   } finally {
     clearTimeout(timer)
   }
@@ -242,7 +269,7 @@ async function savedOf({ id, pages }: DocumentRecord, form: Form, revision: numb
 }
 
 const withPasswords = (id: string, files: readonly OpenFile[]) => files.map((file) => ({ ...file, password: passwords.get(id)?.get(file.id) }))
-const asPdf = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
+export const asPdf = (bytes: Uint8Array) => new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' })
 
 export interface Request {
   pdf: Blob
@@ -349,12 +376,102 @@ export async function finishDocument(
   }
 }
 
+/** A document that asks people to sign, as it was judged (D76). */
+export interface Asked extends Pick<Judged, 'manifest' | 'turns'> {
+  id: string
+  /** The very bytes that were judged, which are shown and signed. */
+  bytes: Uint8Array<ArrayBuffer>
+  /** For the people to compare what they have. */
+  code: string
+  revision: number
+  /** The last turn was signed on this device. */
+  signedHere: boolean
+  /** This device had room for it. */
+  kept: boolean
+}
+
+/** A request couldn't be checked, which says nothing of the file. */
+export class UncheckedError extends Error {
+  /** A turn was signed here. Opened as any PDF, the document would be the one before it, and finishing that would replace it. */
+  readonly signedHere: boolean
+
+  constructor(signedHere: boolean) {
+    super("The request couldn't be checked")
+    this.signedHere = signedHere
+  }
+}
+
+/**
+ * The request in a stored document, if there is one. A 'changed' one isn't as OpenInk makes them, so it opens as any PDF
+ * does, and is said to be so there. Throws when it couldn't be checked.
+ */
+export async function requestIn(id: string): Promise<Asked | 'changed' | undefined> {
+  const [record, sources] = await Promise.all([getDocument(id), getSources(id)])
+  const base = sources.find((source) => source.id === record?.baseId) ?? sources.at(0)
+  if (!record || !base) return undefined
+  const came = new Uint8Array(await base.bytes.arrayBuffer())
+  if (!holdsRequest(came)) return undefined
+  const loose = unkept.get(id)?.pdf
+  const signed = loose ?? record.signed?.pdf
+  const bytes = signed ? new Uint8Array(await signed.arrayBuffer()) : came
+  if (!holdsRequest(bytes)) return 'changed' // it was finished as any PDF is
+  try {
+    const { judged } = await inTime((signal) => askWriter({ judge: bytes }, signal))
+    if (!judged) return 'changed'
+    const { manifest, turns, sent } = judged
+    return { id, bytes, manifest, turns, code: await codeOf(bytes.subarray(0, sent)), revision: record.revision, signedHere: !!signed, kept: !loose }
+  } catch (error) {
+    if (!signed && error instanceof WriterError && error.reason === 'unreadable') return 'changed'
+    throw new UncheckedError(!!signed)
+  }
+}
+
+/** Opens what was judged, to be shown. */
+export async function openRequest({ id, bytes, signedHere }: Asked): Promise<OpenPdf> {
+  const ready = handed.get(id) // the import opened the same file
+  handed.delete(id)
+  if (ready && !signedHere) return ready.pdf
+  void ready?.pdf.close()
+  return openPdf([{ pdf: bytes }])
+}
+
+/** Adds a person's turn to a request, and keeps the file with the document. */
+export async function signRequest(
+  { id, bytes, manifest, turns, revision }: Asked,
+  filled: Signing['turn']['filled'],
+  seal: { fingerprint: string } | { name: string; email: string },
+  signal: AbortSignal,
+): Promise<{ pdf: Blob; kept: boolean }> {
+  const person = manifest.people[turns.length]
+  const certificate = await until(signal, 'fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))
+  const privateKey = certificate && signingKeyOf(certificate)
+  if (!privateKey || !isOf(certificate, { ...seal, location: '' })) throw new OpenError('other-certificate')
+  if (hasEnded(certificate)) throw new OpenError('ended-certificate')
+  const turn = { personId: person.id, at: new Date(), consent: CONSENT, filled }
+  const { pdf: written } = await askWriter({ turn: { pdf: bytes, turn, privateKey, certificateChain: chainOf(certificate) } }, signal)
+  const pdf = asPdf(written)
+  const record = { revision, signer: person.name, flatten: true, keepFiles: false, location: '', fingerprint: certificate.fingerprint, sessionId: createSessionId(), removed: [], createdAt: Date.now() }
+  // shortcut: two tabs that sign the same turn keep the last one; the requests store settles that (BUILDPLAN §11, 6f).
+  try {
+    await keepSigned(id, { ...record, pdf }, signal)
+    unkept.delete(id)
+    holdOn(id, false)
+    return { pdf, kept: true }
+  } catch (error) {
+    if (!noSpace(error)) throw notShown(error)
+    unkept.set(id, { ...record, pdf })
+    holdOn(id, true)
+    return { pdf, kept: false }
+  }
+}
+
 /** Drops what this page holds for a document: its passwords, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
 export function forget(id: string) {
   void handed.get(id)?.pdf.close()
   handed.delete(id)
   passwords.delete(id)
   unkept.delete(id)
+  holdOn(id, false)
 }
 
 /** Plain words for why something failed. Never the error's own message, which can quote the file. */

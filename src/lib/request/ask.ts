@@ -10,7 +10,7 @@ import { cleaned, LEAST_SIDE, MOST_FIELDS, MOST_NAME, MOST_PEOPLE, overlaps } fr
 export const mayBeOptional = (field: FieldKind) => field === 'text' || field === 'checkbox'
 
 // One for each person, dark enough for their name in it to be read on white.
-const PERSON_INKS = ['#1d4ed8', '#be185d', '#15803d', '#b45309', '#7e22ce', '#0e7490', '#b91c1c', '#4d7c0f', '#4338ca', '#57534e']
+export const PERSON_INKS = ['#1d4ed8', '#be185d', '#15803d', '#b45309', '#7e22ce', '#0e7490', '#b91c1c', '#4d7c0f', '#4338ca', '#57534e']
 /** The first colour that none of these people has. */
 export const inkFor = (people: readonly { ink: string }[]) => PERSON_INKS.find((ink) => !people.some((person) => person.ink === ink)) ?? PERSON_INKS[0]
 

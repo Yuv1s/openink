@@ -54,7 +54,7 @@ export const fieldName = ({ personId, id }: RequestField) => `openink_${personId
 export const sealName = ({ id }: Person) => `openink_${id}_seal`
 
 /** The box as its reader sees it: a look that is turned by a quarter has its sides the other way round. */
-function sizeOf({ rect: [x0, y0, x1, y1], rotation }: RequestField) {
+export function sizeOf({ rect: [x0, y0, x1, y1], rotation }: RequestField) {
   const [w, h] = [round(x1 - x0), round(y1 - y0)]
   return rotation % 180 ? [h, w] : [w, h]
 }
