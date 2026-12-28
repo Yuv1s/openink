@@ -34,7 +34,7 @@ function goesTo({ title, sender, people }: Manifest, done: number, code: string,
     to: next,
     mine,
     heading: mine ? 'You sign first' : again ? `Remind ${readable(next.name)}` : `Now send it to ${readable(next.name)}`,
-    says: `${mine ? 'Save the PDF, then open it from Home and sign it.' : 'OpenInk has no server, so it goes from you.'} ${after}`,
+    says: `${mine ? 'Save the PDF, then open it from Home and sign it.' : "OpenInk can't send it for you, so you send it yourself."} ${after}`,
     name: `${title} - to sign.pdf`,
     message: messageFor({ ...about, to: next.name, again }),
   }
@@ -106,7 +106,7 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
                 Save the PDF
               </Button>
             </Step>
-            <Step at={2} says="Open an email, already written. Then attach the PDF you saved: a web page can't do that for you.">
+            <Step at={2} says="Open an email that's already written. Then attach the PDF you saved, because OpenInk can't attach it for you.">
               <WriteEmail message={message} to={to} />
             </Step>
           </ol>
@@ -116,7 +116,7 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
         <p>
           Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
         </p>
-        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.{done > 0 && " It stands for the PDF as it was first sent, not for signatures added since."}</p>
+        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.{done > 0 && " It only covers the PDF as it was first sent, not signatures added later."}</p>
       </div>
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
         {said}

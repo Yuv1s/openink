@@ -23,7 +23,7 @@ import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listRequests, type DocumentRecord, type RequestRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { explain, forget, importFile, OpenError, signedName } from '@/opening'
+import { explain, forget, handedOver, importFile, newestOf, OpenError, openTemplate, signedName } from '@/opening'
 import { isNew, setNew } from '@/welcome'
 
 /** The signed copy, if it is of the document as it is now and was kept. */
@@ -35,7 +35,11 @@ async function save(shown: DocumentRecord, asked?: RequestRecord) {
   if (!document) throw new OpenError('gone')
   const { id, title, baseId } = document
   if (request?.digest !== asked?.digest) throw new OpenError('moved-on')
-  if (request) return download(request.pdf, request.turns ? signedName(title) : `${title} - to sign.pdf`)
+  if (request) {
+    const { pdf, isSigned } = await newestOf(request)
+    download(pdf, isSigned ? signedName(title) : `${title} - to sign.pdf`)
+    return pdf === request.pdf ? undefined : handedOver(id)
+  }
   const copy = signedCopy(document)
   if (!copy !== !signedCopy(shown)) throw new OpenError('moved-on')
   if (copy) return download(copy, signedName(title))
@@ -55,7 +59,8 @@ function progressOf({ people, turns, here, sentAt }: RequestRecord) {
 
 /** S1: open a PDF, or go back to a recent one. */
 export function Home() {
-  const [documents, setDocuments] = useState<DocumentRecord[]>([])
+  const [all, setDocuments] = useState<DocumentRecord[]>([])
+  const [templates, documents] = [all.filter(({ template }) => template), all.filter(({ template }) => !template)]
   const [requests, setRequests] = useState<ReadonlyMap<string, RequestRecord>>(new Map())
   const [atRisk, setAtRisk] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -64,6 +69,7 @@ export function Home() {
   const here = useRef(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const recentHeading = useRef<HTMLHeadingElement>(null)
+  const templatesHeading = useRef<HTMLHeadingElement>(null)
   const [welcoming, setWelcoming] = useState(false)
   const { ask, close, dialog } = usePasswordPrompt()
   const welcomed = () => {
@@ -102,6 +108,20 @@ export function Home() {
     }
   }
 
+  const start = async (template: DocumentRecord) => {
+    if (busy) return
+    setOpenError(undefined)
+    setBusy(true)
+    try {
+      const id = await openTemplate(template.id)
+      if (here.current) window.location.hash = `#/doc/${id}`
+    } catch (error) {
+      setOpenError(explain(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const tryRecent = async (action: () => Promise<void>) => {
     setRecentError(undefined)
     try {
@@ -116,9 +136,30 @@ export function Home() {
       void saveLeft()
       forget(id)
       setDocuments((documents) => documents.filter((document) => document.id !== id))
-      // The button that had the focus is gone, and with the last document so is Recent.
-      ;(documents.length > 1 ? recentHeading : fileInput).current?.focus()
+      // The button that had the focus is gone, and with the last one in its list so is that.
+      const [list, heading] = templates.some((template) => template.id === id) ? [templates, templatesHeading] : [documents, recentHeading]
+      ;(list.length > 1 ? heading : fileInput).current?.focus()
     })
+
+  // In the first list there is.
+  const notes = (
+    <>
+      {atRisk && (
+        <p className="text-sm text-pretty text-muted-foreground">
+          This browser may clear these if your device runs low on space.{' '}
+          <a href="#/settings/data" className="rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+            Back them up
+          </a>{' '}
+          to keep them.
+        </p>
+      )}
+      {recentError && (
+        <p role="alert" className="text-sm text-pretty text-destructive">
+          {recentError}
+        </p>
+      )}
+    </>
+  )
 
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 sm:px-8">
@@ -156,20 +197,7 @@ export function Home() {
             <h2 id="recent" ref={recentHeading} tabIndex={-1} className="text-sm font-medium outline-none">
               Recent
             </h2>
-            {atRisk && (
-              <p className="text-sm text-pretty text-muted-foreground">
-                This browser may clear these if your device runs low on space.{' '}
-                <a href="#/settings/data" className="rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
-                  Back them up
-                </a>{' '}
-                to keep them.
-              </p>
-            )}
-            {recentError && (
-              <p role="alert" className="text-sm text-pretty text-destructive">
-                {recentError}
-              </p>
-            )}
+            {notes}
             <ul className="grid gap-2 sm:grid-cols-2 sm:gap-5 md:grid-cols-3 lg:grid-cols-4">
               {documents.map((document) => (
                 <RecentCard
@@ -188,6 +216,20 @@ export function Home() {
                   }
                   onDelete={() => void remove(document.id)}
                 />
+              ))}
+            </ul>
+          </section>
+        )}
+
+        {templates.length > 0 && (
+          <section aria-labelledby="templates" className="grid gap-4">
+            <h2 id="templates" ref={templatesHeading} tabIndex={-1} className="text-sm font-medium outline-none">
+              Templates
+            </h2>
+            {!documents.length && notes}
+            <ul className="grid gap-2 sm:grid-cols-2 sm:gap-5 md:grid-cols-3 lg:grid-cols-4">
+              {templates.map((template) => (
+                <RecentCard key={template.id} document={template} onUse={() => void start(template)} onDelete={() => void remove(template.id)} />
               ))}
             </ul>
           </section>
@@ -214,16 +256,19 @@ const listAll = async () => {
 interface RecentCardProps {
   document: DocumentRecord
   request?: RequestRecord
-  onDownload: () => void
+  onDownload?: () => void
+  /** For a template, which is copied and not opened. */
+  onUse?: () => void
   onDelete: () => void
 }
 
 // A row on a phone, a card with a bigger picture from sm up. The link covers it all; the buttons sit above it.
-function RecentCard({ document, request, onDownload, onDelete }: RecentCardProps) {
-  const { id, title, thumbnail, updatedAt, signed } = document
+function RecentCard({ document, request, onDownload, onUse, onDelete }: RecentCardProps) {
+  const { id, title, thumbnail, updatedAt, signed, people = [] } = document
+  const covers = 'block truncate text-sm font-medium outline-none after:absolute after:inset-0'
   const what = request ? (request.turns ? 'Download signed copy' : 'Download the PDF to sign') : signedCopy(document) ? 'Download signed copy' : 'Download original'
   return (
-    <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
+    <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[[data-opens]:focus-visible]:ring-3 has-[[data-opens]:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
       <div className="h-16 w-14 shrink-0 overflow-hidden rounded-md bg-muted px-1.5 pt-1.5 sm:h-40 sm:w-full sm:rounded-none sm:px-8 sm:pt-6">
         {thumbnail ? (
           <BlobImage blob={thumbnail} alt="" className="w-full rounded-t-xs bg-white shadow-[0_2px_12px_rgb(0_0_0/0.12)]" />
@@ -232,17 +277,26 @@ function RecentCard({ document, request, onDownload, onDelete }: RecentCardProps
         )}
       </div>
       <div className="min-w-0 flex-1 sm:p-3">
-        <a href={`#/doc/${id}`} title={title} className="block truncate text-sm font-medium outline-none after:absolute after:inset-0">
-          {title}
-        </a>
+        {onUse ? (
+          <button type="button" data-opens title={title} className={cn(covers, 'max-w-full cursor-pointer text-left')} onClick={onUse}>
+            <span className="sr-only">Use template </span>
+            {title}
+          </button>
+        ) : (
+          <a href={`#/doc/${id}`} data-opens title={title} className={covers}>
+            {title}
+          </a>
+        )}
         <p className={cn('mt-0.5 text-xs text-muted-foreground tabular-nums', request ? '[overflow-wrap:anywhere]' : 'truncate')}>
-          {request ? progressOf(request) : signed && isSigned(document) ? `Signed · ${ago(signed.createdAt)}` : `Draft · ${ago(updatedAt)}`}
+          {onUse ? people.map(({ name }) => readable(name)).join(', ') : request ? progressOf(request) : signed && isSigned(document) ? `Signed · ${ago(signed.createdAt)}` : `Draft · ${ago(updatedAt)}`}
         </p>
       </div>
       <div className="relative flex shrink-0 sm:absolute sm:top-2 sm:right-2 sm:gap-1 sm:transition-opacity sm:duration-150 sm:ease-out sm:pointer-fine:opacity-0 sm:pointer-fine:group-focus-within:opacity-100 sm:pointer-fine:group-hover:opacity-100">
-        <Button variant="secondary" size="icon" className="max-sm:bg-transparent sm:shadow-sm" aria-label={`${what}: ${title}`} title={what} onClick={onDownload}>
-          <Download className="size-5" strokeWidth={1.5} />
-        </Button>
+        {onDownload && (
+          <Button variant="secondary" size="icon" className="max-sm:bg-transparent sm:shadow-sm" aria-label={`${what}: ${title}`} title={what} onClick={onDownload}>
+            <Download className="size-5" strokeWidth={1.5} />
+          </Button>
+        )}
         <AlertDialog>
           <AlertDialogTrigger asChild>
             <Button variant="secondary" size="icon" className="max-sm:bg-transparent sm:shadow-sm" aria-label={`Delete ${title}`} title="Delete">

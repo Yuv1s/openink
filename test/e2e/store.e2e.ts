@@ -881,6 +881,55 @@ test('of two tabs that take a request on at once, one does, and it goes with its
   expect(said.kept!.sentAt).toBeUndefined()
 })
 
+test('a tab with no room is told that another was first', async ({ page }) => {
+  await open(page)
+  const said = await page.evaluate(async (bytes) => {
+    const { addDocument, takeRequest } = window.store
+    const file = (digest: string) => ({ id: '0123456789abcdef0123456789abcdef', people: [{ name: 'Ann', email: '' }], turns: 0, pdf: new Blob([digest]), digest, here: false })
+    const documentId = await addDocument('Lease.pdf', new Uint8Array(bytes), 1, file('a'))
+    navigator.storage.estimate = async () => ({ quota: 1, usage: 1 })
+    return Promise.all(['a', 'older'].map((was) => window.reasonOf(() => takeRequest({ ...file('b'), documentId }, was))))
+  }, PDF)
+  expect(said).toEqual(['no-space', 'changed'])
+})
+
+test('a copy has what the document shows, under ids of its own, and nothing of what was undone', async ({ page }) => {
+  await open(page)
+  const id = await add(page, 'lease.pdf')
+  const said = await page.evaluate(async (id) => {
+    const { copyDocument, getDocument, getEdit, getSources, saveEdit } = window.store
+    const edit = (await getEdit(id))!
+    const [first] = await getSources(id)
+    const [added, undone] = [{ ...first, id: 'added', name: 'annex.pdf' }, { ...first, id: 'undone', name: 'other.pdf' }]
+    const item = (id: string, pictureId: string) => ({ id, pageId: edit.pages[0].pageId, x: 1, y: 1, w: 9, h: 9, rotation: 0, z: 0, type: 'image', props: { pictureId } }) as unknown as (typeof edit.items)[number]
+    const revision = await saveEdit(id, edit.revision, {
+      ...edit,
+      pages: [...edit.pages, { ...edit.pages[0], pageId: 'annex', sourceId: 'added' } as (typeof edit.pages)[number]],
+      items: [item('kept', 'logo')],
+      formValues: { Name: 'Ann' },
+      undo: [[{ before: item('gone', 'signature') }], { pages: [{ before: { ...edit.pages[0], pageId: 'left', sourceId: 'undone' } }] }] as unknown as typeof edit.undo,
+      pictures: ['logo', 'signature'].map((picture) => ({ id: picture, documentId: id, png: new Blob([picture]) })),
+      sources: [added, undone],
+    })
+    const stale = await window.reasonOf(() => copyDocument(id, { title: 'Old', people: [] }, revision - 1))
+    const copy = await copyDocument(id, { title: 'Copy', people: [], template: true }, revision)
+    const [document, sources, again] = [(await getDocument(copy))!, await getSources(copy), (await getEdit(copy))!]
+    return {
+      stale,
+      copy: copy === id,
+      title: document.title,
+      values: document.formValues,
+      base: sources.find((source) => source.id === document.baseId)?.name,
+      pages: document.pages.map((page) => 'sourceId' in page && sources.find((source) => source.id === page.sourceId)?.name),
+      files: sources.map(({ name }) => name).sort(),
+      shared: sources.some((source) => ['added', first.id].includes(source.id)),
+      pictures: again.pictures.map(({ id }) => id),
+      steps: again.undo.length + again.redo.length,
+    }
+  }, id)
+  expect(said).toEqual({ stale: 'changed', copy: false, title: 'Copy', values: { Name: 'Ann' }, base: 'lease.pdf', pages: [...Array(3).fill('lease.pdf'), 'annex.pdf'], files: ['annex.pdf', 'lease.pdf'], shared: false, pictures: ['logo'], steps: 0 })
+})
+
 test('a certificate that another tab has kept under a new passphrase is not replaced unseen', async ({ page }) => {
   await open(page)
   const reasons = await page.evaluate(async () => {

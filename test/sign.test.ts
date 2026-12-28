@@ -16,6 +16,7 @@ import {
 } from '@cantoo/pdf-lib'
 import { encode as encodePng } from '@cantoo/pdf-lib/upng'
 import * as asn1js from 'asn1js'
+import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { AltName, AttributeTypeAndValue, BasicConstraints, Certificate, ContentInfo, Extension, SignedData } from 'pkijs'
 import { describe, expect, it } from 'vitest'
 import { createSelfSignedCertificate, createSessionId, normalizePdf, signPdf, type KeyType } from '../src/lib/sign'
@@ -320,6 +321,80 @@ describe('signPdf', { timeout: 120_000 }, () => {
     await expect(signPdf(twoCopies, options)).rejects.toThrow('Only a normalizePdf result can be signed')
     const { signed } = await signAndCheck('two-copies-normalized', await normalizePdf(twoCopies), privateKey, [certificate])
     expect(await widths(signed)).toEqual([900, 900])
+  })
+
+  // pdf.js goes by the counts in the page tree and pdf-lib by the types, so what is shown wasn't always what is signed.
+  it.each<[string, (tree: { pages: PDFDict[]; branches: PDFDict[]; root: PDFDict }) => void]>([
+    ['counts that hide a page and still add up', ({ branches, root }) => [...branches, root].forEach((node, at) => node.set(PDFName.of('Count'), PDFNumber.of([1, 2, 1, 4][at])))],
+    ['a page without a type', ({ pages }) => pages[1].delete(PDFName.of('Type'))],
+    ['a branch without a type', ({ branches }) => branches[0].delete(PDFName.of('Type'))],
+    ['a branch that says it is a page', ({ root }) => root.set(PDFName.of('Type'), PDFName.of('Page'))],
+    ['a page that is not there', ({ branches }) => branches[1].lookup(PDFName.of('Kids'), PDFArray).push(PDFRef.of(9999))],
+  ])('shows the pages that it signs: %s', async (_, change) => {
+    const doc = await PDFDocument.create()
+    const pages = [1, 2, 3, 4].map((width) => doc.addPage([width * 100, 400]))
+    const [ref, root] = [doc.catalog.get(PDFName.of('Pages')), doc.catalog.Pages()]
+    const branches = [pages.slice(0, 2), pages.slice(2, 3), pages.slice(3)].map((held) => {
+      const node = doc.context.obj({ Type: 'Pages', Parent: ref, Kids: held.map((page) => page.ref), Count: held.length })
+      const branch = doc.context.register(node)
+      for (const page of held) page.node.set(PDFName.of('Parent'), branch)
+      return { node, branch }
+    })
+    root.set(PDFName.of('Kids'), doc.context.obj(branches.map(({ branch }) => branch)))
+    change({ pages: pages.map(({ node }) => node), branches: branches.map(({ node }) => node), root })
+    const pdf = await normalizePdf(await doc.save({ useObjectStreams: false, addDefaultPage: false }))
+    const shown = await getDocument({ data: pdf.slice(), verbosity: 0 }).promise
+    const seen = await Promise.all(Array.from({ length: shown.numPages }, async (_, at) => (await shown.getPage(at + 1)).view[2]))
+    expect(seen).toEqual([100, 200, 300, 400])
+    expect((await PDFDocument.load(pdf, { updateMetadata: false })).getPages().map((page) => page.getWidth())).toEqual(seen)
+  })
+
+  // pdf.js takes the first page and how many there are from the first object in the file, when that has these.
+  it.each(['a dictionary', 'a stream'])('shows the pages that it signs: other ones named at the start of the file, in %s', async (kind) => {
+    const doc = await PDFDocument.create()
+    const pages = [1, 2, 3].map((width) => doc.addPage([width * 100, 400]))
+    const first = PDFRef.of(1)
+    const was = doc.context.lookup(first)!
+    const dict = kind === 'a stream' ? doc.context.obj({}) : (was as PDFDict)
+    if (kind === 'a stream') {
+      const moved = doc.context.register(was)
+      expect(doc.catalog.get(PDFName.of('Pages'))).toBe(first)
+      doc.catalog.set(PDFName.of('Pages'), moved)
+      for (const { node } of pages) node.set(PDFName.of('Parent'), moved)
+      doc.context.assign(first, PDFRawStream.of(dict, new Uint8Array(1)))
+      doc.catalog.set(PDFName.of('Kept'), first)
+    }
+    const saved = async (length: number) => {
+      for (const [key, value] of doc.context.obj({ Linearized: 1, L: length, H: [1, 1], O: pages[2].ref.objectNumber, E: 1, N: 2, T: 1 }).entries()) dict.set(key, value)
+      return doc.save({ useObjectStreams: false, addDefaultPage: false })
+    }
+    const made = await saved((await saved(1000)).length)
+    const seenIn = async (pdf: Uint8Array) => {
+      const shown = await getDocument({ data: pdf.slice(), verbosity: 0 }).promise
+      return Promise.all(Array.from({ length: shown.numPages }, async (_, at) => (await shown.getPage(at + 1)).view[2]))
+    }
+    expect(await seenIn(made)).toEqual([300, 200])
+    expect(await seenIn(await normalizePdf(made))).toEqual([100, 200, 300])
+  })
+
+  // pdf.js looks an object up by its number alone, and reads the file again by its bytes when the generation doesn't fit.
+  it.each([
+    ['two objects with one number', '3 1', '3 0'],
+    ['a generation longer than a list of objects has room for', '3 10000000', '4 0'],
+    ['the number that no object has', '0 5', '4 0'],
+  ])('refuses a file that would show other pages than it signs: %s', async (_, one, other) => {
+    const page = (width: number) => `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} 400] >>`
+    const objects = { '1 0': '<< /Type /Catalog /Pages 2 0 R >>', '2 0': `<< /Type /Pages /Kids [${one} R ${other} R] /Count 2 >>`, [other]: page(100), [one]: page(200) }
+    const text = Object.entries(objects).map(([ref, object]) => `${ref} obj\n${object}\nendobj\n`)
+    const pdf = new TextEncoder().encode(`%PDF-1.7\n${text.join('')}trailer\n<< /Size 5 /Root 1 0 R >>\n%%EOF`)
+    await expect(normalizePdf(pdf)).rejects.toThrow('different things')
+  })
+
+  it('refuses a page tree that goes around', async () => {
+    const doc = await PDFDocument.create()
+    doc.addPage()
+    doc.catalog.Pages().lookup(PDFName.of('Kids'), PDFArray).push(doc.catalog.get(PDFName.of('Pages'))!)
+    await expect(normalizePdf(await doc.save({ useObjectStreams: false, addDefaultPage: false }))).rejects.toThrow('cannot be read')
   })
 
   it('signs a PDF whose form is broken in ways readers put up with', async () => {

@@ -137,7 +137,7 @@ function Request({ request }: { request: NonNullable<Verified['request']> }) {
     return (
       <Outcome status="unknown" title={request === 'changed' ? "Couldn't confirm who has signed" : undefined}>
         {request === 'changed'
-          ? "This PDF asked people to sign in turn, but it isn't as OpenInk makes them, so something was changed. Ask the sender for a new one."
+          ? "This PDF asked people to sign one after another, but something else in it was changed. Ask the sender for a new one."
           : "This PDF asks people to sign in turn, and OpenInk couldn't finish checking that. Try again."}
       </Outcome>
     )
@@ -208,7 +208,7 @@ function Signature({ signature, followed }: { signature: CheckedSignature; /** I
   return (
     <article aria-labelledby={id}>
       <Outcome status={goesOn ? 'valid' : status} title={goesOn ? 'Valid, then signed by others' : undefined} id={id}>
-        <p>{goesOn ? 'What was signed is unchanged. After it, the next people only filled in and signed their own fields.' : meaning(signature)}</p>
+        <p>{goesOn ? 'Nothing this person signed has changed. The people after them only filled in and signed their own fields.' : meaning(signature)}</p>
         <dl className="grid gap-4 tabular-nums">
           {signer && (
             <Fact

@@ -6,6 +6,7 @@ import {
   PDFHexString,
   PDFInvalidObject,
   PDFName,
+  PDFNull,
   PDFNumber,
   PDFRef,
   PDFStream,
@@ -60,14 +61,67 @@ export async function normalizePdf(pdf: Uint8Array, password?: string): Promise<
 
 async function saveAgain(pdf: Uint8Array, password?: string): Promise<Uint8Array> {
   const doc = await loadPdf(pdf, password)
+  countPages(doc)
   sweep(doc)
   return doc.save(SAVE)
 }
 
-/** Deletes what nothing leads to, so what was taken out isn't still in the file. Throws at anything left that can't be read. */
+/**
+ * Sets the type and the count of everything in the page tree to what is there. pdf.js goes by the counts and pdf-lib by
+ * the types, so with a wrong one a page would be signed that was never shown (D85).
+ */
+function countPages({ context, catalog }: PDFDocument) {
+  const [TYPE, KIDS, COUNT, PAGE, PAGES] = ['Type', 'Kids', 'Count', 'Page', 'Pages'].map((key) => PDFName.of(key))
+  interface Branch {
+    dict: PDFDict
+    above?: Branch
+    pages: number
+  }
+  const unreadable = () => new Error('Part of this PDF cannot be read')
+  const root = context.lookup(catalog.get(PAGES))
+  if (!(root instanceof PDFDict)) throw unreadable()
+  const branches: Branch[] = [{ dict: root, pages: 0 }]
+  const seen = new Set<PDFDict>([root])
+  for (const branch of branches) {
+    const kids = context.lookup(branch.dict.get(KIDS))
+    if (!(kids instanceof PDFArray)) throw unreadable()
+    branch.dict.set(TYPE, PAGES)
+    for (let at = kids.size() - 1; at >= 0; at--) {
+      const entry = kids.get(at)
+      const kid = context.lookup(entry)
+      if (!kid || kid === PDFNull) {
+        kids.remove(at) // it leads nowhere
+        continue
+      }
+      if (!(kid instanceof PDFDict)) throw unreadable()
+      if (!(entry instanceof PDFRef)) kids.set(at, context.register(kid))
+      if (context.lookup(kid.get(TYPE)) === PAGE || !kid.has(KIDS)) {
+        kid.set(TYPE, PAGE)
+        branch.pages++
+        continue
+      }
+      if (seen.has(kid)) throw unreadable()
+      seen.add(kid)
+      branches.push({ dict: kid, above: branch, pages: 0 })
+    }
+  }
+  for (const { dict, above, pages } of branches.reverse()) {
+    dict.set(COUNT, PDFNumber.of(pages))
+    if (above) above.pages += pages
+  }
+}
+
+const LINEARIZED = PDFName.of('Linearized')
+/**
+ * Deletes what nothing leads to, so what was taken out isn't still in the file. Throws at anything left that can't be
+ * read, or that another reader finds something else at: pdf.js goes by an object's number and pdf-lib by its generation
+ * too, and where one doesn't fit pdf.js reads the whole file again by rules of its own (D85). Nothing left says that the file is linearized, which it isn't once it is saved: in the first object, pdf.js would
+ * take the first page and the number of pages from that, and not from the page tree that is signed.
+ */
 export function sweep({ context }: PDFDocument) {
   const { Root, Info, ID } = context.trailerInfo
   const kept = new Set<PDFObject>()
+  const generations = new Map<number, number>()
   const toVisit: (PDFObject | undefined)[] = [Root, Info, ID]
   while (toVisit.length) {
     const object = toVisit.pop()
@@ -75,12 +129,24 @@ export function sweep({ context }: PDFDocument) {
     // pdf-lib would write it back as it came, unchecked, for another reader to make something of.
     if (object instanceof PDFInvalidObject) throw new Error('Part of this PDF cannot be read')
     kept.add(object)
-    if (object instanceof PDFRef) toVisit.push(context.lookup(object))
-    else if (object instanceof PDFStream) toVisit.push(object.dict)
+    if (object instanceof PDFRef) {
+      const { objectNumber: number, generationNumber: generation } = object
+      const found = context.lookup(object)
+      // The most that the standard allows. pdf-lib's list of objects has no room for a longer generation.
+      const isOdd = found && !(number >= 1 && number <= 8_388_607 && generation <= 65_535)
+      if (isOdd || (generations.get(number) ?? generation) !== generation) throw new Error('Two readers would find different things in this PDF')
+      generations.set(number, generation)
+      toVisit.push(found)
+    }
+    if (object instanceof PDFStream) toVisit.push(object.dict)
     else if (object instanceof PDFDict) for (const value of object.values()) toVisit.push(value)
     else if (object instanceof PDFArray) for (const entry of object.asArray()) toVisit.push(entry)
   }
-  for (const [ref] of context.enumerateIndirectObjects()) if (!kept.has(ref)) context.delete(ref)
+  for (const [ref, object] of context.enumerateIndirectObjects()) {
+    if (!kept.has(ref)) context.delete(ref)
+    else if (object instanceof PDFStream) object.dict.delete(LINEARIZED)
+    else if (object instanceof PDFDict) object.delete(LINEARIZED)
+  }
 }
 
 /**

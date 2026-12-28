@@ -42,6 +42,8 @@ export interface Checked {
   signatures: CheckedSignature[]
   /** Why the whole file couldn't be checked. */
   problem?: Unclear['reason']
+  /** It says that it asks people to sign, however that is written. */
+  asks?: true
 }
 
 /** It is put together well, but uses something OpenInk doesn't check, or that is no longer safe. */
@@ -68,6 +70,7 @@ const MAX_FIELDS = 100_000
 export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
   const found: (Placed & { removed: boolean })[] = []
   let updates: number[]
+  let asks: true | undefined
   try {
     updates = []
     // An update can take a signature off the list, and whoever checks the file should still hear of it.
@@ -75,6 +78,7 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
     for (const state of pdf.states()) {
       const removed = updates.length > 0
       updates.push(state.sections[0].offset)
+      if ((await state.dict(state.trailer.get('Root')))?.has('OpenInkRequest')) asks = true
       for (const placed of await placedSignatures(state)) {
         if (!removed || !found.some(({ at }) => at?.start === placed.at?.start)) found.push({ ...placed, removed })
       }
@@ -91,7 +95,7 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
     // Another reader may show one that isn't on the document's list, so it can't be said that there is none.
     need(found.length || !(await pdf.hasRange()))
   } catch (error) {
-    return { signatures: [], problem: error instanceof Unclear ? error.reason : 'unclear' }
+    return { signatures: [], problem: error instanceof Unclear ? error.reason : 'unclear', asks }
   }
   const checks: { signature: CheckedSignature; end?: number; kept?: boolean; removed?: boolean }[] = []
   for (const placed of found) {
@@ -124,7 +128,7 @@ export async function verifyPdf(bytes: Uint8Array): Promise<Checked> {
     // One update for each later signature, and none after the last, which covers the file to its end.
     signature.later = kept && after.at(-1) === bytes.length && between.every((count, i) => count === (i < after.length ? 1 : 0)) ? 'signed' : 'unsigned'
   }
-  return { signatures: checks.map(({ signature }) => signature) }
+  return { signatures: checks.map(({ signature }) => signature), asks }
 }
 
 interface Placed {

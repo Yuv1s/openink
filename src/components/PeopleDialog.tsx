@@ -79,7 +79,7 @@ function People({ editor, profile, onDone, ...inside }: PeopleProps & InDialog) 
     >
       <ol ref={list} aria-label="People" className="grid gap-3">
         {people.map((person, at) => {
-          const called = person.name.trim() || `person ${at + 1}`
+          const called = person.name.trim() || person.role || `person ${at + 1}`
           return (
             <li key={person.id} data-person={person.id} className="grid gap-2 rounded-lg bg-foreground/3 p-3 ring-1 ring-foreground/8">
               <div className="flex items-center gap-2">
@@ -90,7 +90,8 @@ function People({ editor, profile, onDone, ...inside }: PeopleProps & InDialog) 
                 >
                   {at + 1}
                 </span>
-                <span className="font-medium">{at === 0 ? 'Signs first' : at === people.length - 1 ? 'Signs last' : `Signs ${at + 1}${at === 1 ? 'nd' : at === 2 ? 'rd' : 'th'}`}</span>
+                {person.role && <span className="min-w-0 truncate font-medium">{person.role}</span>}
+                <span className={person.role ? 'shrink-0 text-muted-foreground' : 'font-medium'}>{at === 0 ? 'Signs first' : at === people.length - 1 ? 'Signs last' : `Signs ${at + 1}${at === 1 ? 'nd' : at === 2 ? 'rd' : 'th'}`}</span>
                 <span className="ml-auto flex">
                   {at > 0 && (
                     <Button

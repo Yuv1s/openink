@@ -29,6 +29,15 @@ export function inkBounds(pixels: Uint8ClampedArray, width: number, height: numb
   return right ? { left, top, width: right - left, height: bottom - top } : undefined
 }
 
+/** A PNG of it, at once: `toBlob` leaves the work until the browser is idle, which can be seconds after a key is pressed. */
+export function pngOf(canvas: HTMLCanvasElement) {
+  const data = atob(canvas.toDataURL().split(',')[1])
+  if (!data) throw new Error('The browser made no picture')
+  const bytes = new Uint8Array(data.length)
+  for (let at = 0; at < data.length; at++) bytes[at] = data.charCodeAt(at) // `Uint8Array.from` takes 50 times as long, which a phone feels
+  return new Blob([bytes], { type: 'image/png' })
+}
+
 /** Paints what is in `box`, in CSS pixels, again at print size with nothing around it. All of it is in `ink`. */
 export async function makeSignature(
   kind: SignatureKind,
@@ -45,8 +54,7 @@ export async function makeSignature(
   const context = canvas.getContext('2d')!
   context.setTransform(scale, 0, 0, scale, -box.left * scale, -box.top * scale)
   paint(context)
-  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve))
-  if (!png) throw new Error('The browser made no picture')
+  const png = pngOf(canvas)
   const largest = LARGEST[kind]
   const fit = Math.min(72 / 96, largest.width / box.width, largest.height / box.height) // never larger than it was made
   return { id: crypto.randomUUID(), kind, source, ink, png, width: box.width * fit, height: box.height * fit }

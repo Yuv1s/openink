@@ -13,6 +13,14 @@ const server = {
 // The browser checks, each against a production build under vite preview. app.e2e.ts and offline.e2e.ts use the app itself, built
 // into test/out/app so dist stays what was scanned. The rest use test/e2e's pages, built with the app's config, CSP
 // included (harness mode in vite.config.ts), into test/out/harness. The app's own build never sees them.
+const app = {
+  baseURL: 'http://localhost:5198',
+  // The first-run cards were seen, except where a test is about them.
+  storageState: { cookies: [], origins: [{ origin: 'http://localhost:5198', localStorage: [{ name: 'openink-welcomed', value: 'yes' }] }] },
+}
+// Asking, signing, sending on and following, start to finish. In CI's own job, as most machines only have Chromium.
+const flow = { testMatch: 'request.e2e.ts', grep: /two people are asked with the mouse|signed by one person, sent on|what was sent is on Home|a template is used again/ }
+
 export default defineConfig({
   testDir: '.',
   testMatch: '*.e2e.ts',
@@ -25,14 +33,15 @@ export default defineConfig({
     {
       name: 'app',
       testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts'],
-      use: {
-        ...devices['Desktop Chrome'],
-        baseURL: 'http://localhost:5198',
-        // The first-run cards were seen, except where a test is about them.
-        storageState: { cookies: [], origins: [{ origin: 'http://localhost:5198', localStorage: [{ name: 'openink-welcomed', value: 'yes' }] }] },
-      },
+      use: { ...devices['Desktop Chrome'], ...app },
     },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
+    ...(process.env.OTHER_BROWSERS
+      ? [
+          { name: 'firefox', ...flow, use: { ...devices['Desktop Firefox'], ...app } },
+          { name: 'webkit', ...flow, use: { ...devices['Desktop Safari'], ...app } },
+        ]
+      : []),
   ],
   webServer: [
     {

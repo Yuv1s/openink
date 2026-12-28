@@ -114,6 +114,34 @@ it('unpacks no more than a turn may hold, however little it packs into', { timeo
   }
 })
 
+it('judges 100 pages with 10 turns in under 5 seconds', { timeout: 120_000 }, async () => {
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  for (let page = 1; page <= 100; page++) {
+    const sheet = doc.addPage([612, 792])
+    for (let line = 0; line < 40; line++) sheet.drawText(`Page ${page}, line ${line}: what the parties agree on.`, { x: 50, y: 740 - line * 17, size: 11, font })
+  }
+  // A signature as large as the app makes them, that packs badly.
+  const [width, height] = [600, 200]
+  const noise = Uint8Array.from({ length: width * height * 3 }, (_, at) => (at * 2654435761) >>> 24)
+  const drawn = { width, height, colours: deflateSync(noise), solid: deflateSync(noise.subarray(0, width * height)) }
+  const large: Manifest = {
+    ...manifest,
+    people: Array.from({ length: 10 }, (_, at) => ({ id: `p${at + 1}`, name: `Person ${at + 1}`, email: '' })),
+    fields: Array.from({ length: 100 }, (_, at) => ({ id: `f${at}`, personId: `p${(at % 10) + 1}`, type: 'signature', page: at, rect: [50, 20, 200, 50], rotation: 0, required: true })),
+  }
+  let file: Uint8Array = await makeRequest(await doc.save(), large)
+  for (const [who, { id }] of large.people.entries()) {
+    const filled = large.fields.filter(({ personId }) => personId === id).map((field) => ({ id: field.id, text: `Person ${who + 1}`, picture: drawn }))
+    file = await sign(file, turnOf(who, { filled }), large)
+  }
+  const from = performance.now()
+  const judged = await judgeRequest(file)
+  const took = performance.now() - from
+  expect(judged?.turns).toHaveLength(10)
+  expect(took).toBeLessThan(5000)
+})
+
 // ---- One row for each forbidden change, each made alone to a file that is known to be good. ----
 
 /** The base with something changed in it, saved again in the form that OpenInk keeps every PDF in. */
@@ -289,6 +317,27 @@ describe('never says that a request is as it should be after', () => {
   it.each(BASE)('%s', async (_, change) => {
     const file = await resaved(change)
     expect(Buffer.compare(file, sent)).not.toBe(0)
+    await expect(judgeRequest(file)).rejects.toThrow()
+  })
+  // Saving it again would put these right, as it does with every PDF that is opened.
+  it.each<[string, (doc: PDFDocument) => void]>([
+    ['too few', (doc) => doc.catalog.Pages().set(N('Count'), doc.context.obj(1))],
+    ['too many', (doc) => doc.catalog.Pages().set(N('Count'), doc.context.obj(3))],
+    ['kept elsewhere', (doc) => doc.catalog.Pages().set(N('Count'), doc.context.register(doc.context.obj(2)))],
+  ])('a count of pages that is %s', async (_, change) => {
+    const doc = await PDFDocument.load(sent, { updateMetadata: false })
+    change(doc)
+    await expect(judgeRequest(await doc.save(SAVE))).rejects.toThrow()
+  })
+  it('other pages named at the start of the file', async () => {
+    const doc = await PDFDocument.load(sent, { updateMetadata: false })
+    const [[, first]] = doc.context.enumerateIndirectObjects()
+    const saved = (length: number) => {
+      for (const [key, value] of doc.context.obj({ Linearized: 1, L: length, H: [1, 1], O: doc.getPage(1).ref.objectNumber, E: 1, N: 2, T: 1 }).entries()) (first as PDFDict).set(key, value)
+      return doc.save(SAVE)
+    }
+    const file = await saved((await saved(10_000)).length)
+    expect(latin1(file.subarray(0, 400))).toContain('/Linearized 1')
     await expect(judgeRequest(file)).rejects.toThrow()
   })
   it.each(FILES)('%s', async (_, make) => {

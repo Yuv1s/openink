@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { CopyPlus } from 'lucide-react'
 import { useStore } from 'zustand'
 import { Field } from '@/components/Field'
 import { leavesOut } from '@/components/leavesOut'
@@ -27,7 +28,7 @@ function whyNotYet(problem: AskProblem) {
     case 'overlap':
       return 'Two fields are on top of each other. Close this to see them, then move one.'
     case 'astray':
-      return "A field here isn't wholly on a page, or is for somebody who isn't on the list. Close this and delete it, or undo your last change."
+      return "A field is partly off the page, or is for someone who isn't on the list. Close this and delete it, or undo your last change."
     case 'no-title':
       return 'The document name has nothing in it that can be read. Type another.'
     case 'no-sender':
@@ -52,6 +53,8 @@ interface SendProps {
   onSent: (sent: Request) => Promise<void>
   /** Shows these items, once this has closed. */
   onShow: (ids: string[]) => void
+  /** Keeps it as a template instead. */
+  onTemplate: () => void
 }
 
 interface SendDialogProps extends SendProps {
@@ -78,7 +81,7 @@ export function SendDialog({ open, onClose, onClosed, ...rest }: SendDialogProps
   )
 }
 
-function Send({ open, editor, title: called, locked, pdf, profile, onProfile, make, onSent, onShow, onClose }: Omit<SendDialogProps, 'onClosed'>) {
+function Send({ open, editor, title: called, locked, pdf, profile, onProfile, make, onSent, onShow, onTemplate, onClose }: Omit<SendDialogProps, 'onClosed'>) {
   const { items, people, saved, problem } = useStore(editor.state)
   const [title, setTitle] = useState(called)
   const [sender, setSender] = useState({ name: profile?.name ?? '', email: profile?.email ?? '' })
@@ -153,11 +156,11 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
     <form noValidate onSubmit={start} className="grid min-w-0 grid-cols-1 gap-4 short:gap-2">
       <DialogHeader>
         <DialogTitle>Send for signing</DialogTitle>
-        <DialogDescription className="text-pretty">OpenInk makes a PDF for them to sign. You send it yourself, so it only goes where you send it.</DialogDescription>
+        <DialogDescription className="text-pretty">OpenInk makes a PDF for them to sign. You send it to them yourself.</DialogDescription>
       </DialogHeader>
       <fieldset disabled={state === 'working'} className="grid min-w-0 grid-cols-1 gap-3 text-pretty">
         <ol aria-label="Who signs, in order" className="grid grid-cols-1 gap-1.5">
-          {people.map(({ id, name, ink }, at) => {
+          {people.map(({ id, name, role, ink }, at) => {
             const count = items.filter((item) => item.type === 'ask' && item.props.personId === id).length
             return (
               <li key={id} className="flex items-center gap-2">
@@ -168,7 +171,7 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
                 >
                   {at + 1}
                 </span>
-                <span className="min-w-0 truncate font-medium">{name}</span>
+                <span className="min-w-0 truncate font-medium">{name || role}</span>
                 <span className={count ? 'ml-auto shrink-0 text-muted-foreground tabular-nums' : 'ml-auto shrink-0 text-destructive'}>
                   {count ? `${count} ${count === 1 ? 'field' : 'fields'}` : 'No fields yet'}
                 </span>
@@ -176,6 +179,10 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
             )
           })}
         </ol>
+        <Button type="button" variant="ghost" className="-ml-2 justify-self-start" onClick={onTemplate}>
+          <CopyPlus className="size-5" strokeWidth={1.5} aria-hidden />
+          Keep as a template
+        </Button>
         <Field
           label="Document name"
           name="title"

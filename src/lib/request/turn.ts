@@ -22,7 +22,7 @@ export interface Turn {
   filled: Filled[]
 }
 
-const MOST_CONSENT = 4 * 1024 // bytes
+export const MOST_CONSENT = 4 * 1024 // bytes
 export const MOST_TURN = 16 * 1024 * 1024 // bytes
 export const ROOMS = [16 * 1024, 64 * 1024] // bytes for a signature, of which it gets the first that it fits in
 
@@ -35,25 +35,38 @@ export interface Before {
   fields: Map<string, { num: number; page: Ref; looks?: Looks }>
 }
 
-/** The pages in their order, by their objects. */
+/** The pages in their order, by their objects. Every count of them must be right, as pdf.js shows pages by the counts (D85). */
 async function pagesOf(pdf: StrictPdf, root: Value | undefined) {
+  interface Branch {
+    count: Value | undefined
+    above?: Branch
+    pages: number
+  }
+  const branches: Branch[] = []
   const pages: Ref[] = []
   const seen = new Set<number>()
   const once = (ref: Value | undefined): ref is Ref => ref instanceof Ref && !seen.has(ref.num) && Boolean(seen.add(ref.num))
-  const toVisit = [root]
+  const toVisit: { ref: Value | undefined; above?: Branch }[] = [{ ref: root }]
   while (toVisit.length) {
-    const ref = toVisit.pop()
+    const { ref, above } = toVisit.pop()!
     need(once(ref))
     const node = await pdf.dict(ref)
     if (isName(node?.get('Type'), 'Page')) {
       pages.push(ref)
+      if (above) above.pages++
       continue
     }
     const held = node?.get('Kids')
     need(isName(node?.get('Type'), 'Pages') && (!(held instanceof Ref) || once(held))) // or one long list could be read for every node
     const kids = (await pdf.find(held)).value
     need(Array.isArray(kids))
-    for (const kid of kids.toReversed()) toVisit.push(kid)
+    const branch: Branch = { count: node?.get('Count'), above, pages: 0 }
+    branches.push(branch)
+    for (const ref of kids.toReversed()) toVisit.push({ ref, above: branch })
+  }
+  for (const { count, above, pages } of branches.reverse()) {
+    need(count === pages)
+    if (above) above.pages += pages
   }
   return pages
 }

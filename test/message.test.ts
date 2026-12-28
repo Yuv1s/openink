@@ -45,9 +45,18 @@ describe('the draft', () => {
     for (const part of ['Hi Bob,', 'Ann Lee asks you to sign', asks.app, asks.code]) expect(body).toContain(part)
     expect(body).not.toMatch(/[^\r]\n/)
   })
-  it('stays short enough for Windows with the longest title in any script', () => {
-    const link = draftOf(messageFor({ ...asks, title: '契'.repeat(200) }), { email: 'bob@example.com' })
-    expect(link.length).toBeLessThan(2000)
+  it.each(['契', '😀', '%', 'x'])('stays short enough for Windows with the longest title and names, all %s', (letter) => {
+    const long = letter.repeat(200 / letter.length)
+    const email = { email: `${'b'.repeat(184)}@example.com` }
+    const said = { ...asks, title: long, sender: long, to: long, again: true }
+    for (const message of [messageFor(said), returnFor(said), declineFor({ title: long, sender: long, from: long, reason: 'No.' })]) {
+      expect(draftOf(message, email).length).toBeLessThan(2000)
+      expect(message.body).toContain('…')
+    }
+  })
+  it('leaves a title and names that fit as they are', () => {
+    const said = { ...asks, title: 'x'.repeat(60), sender: 'Zoë Ink', to: '署名' }
+    for (const part of [said.title, said.sender, said.to]) expect(messageFor(said).body).toContain(part)
   })
 })
 

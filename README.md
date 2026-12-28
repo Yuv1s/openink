@@ -19,13 +19,16 @@ OpenInk is free and open source. It has no account, no server to upload to, and 
 - **Find where to sign.** OpenInk looks for lines such as "Signature:" and "Date:" and suggests what goes there.
 - **Arrange pages.** Turn, move, add and delete pages, or add another PDF.
 - **Seal.** Each finished copy can carry a digital signature, so a PDF reader can tell if the file was changed later. OpenInk makes a certificate for you, or you can import your own.
-- **Verify.** Check the digital signatures in any PDF.
+- **Ask others to sign.** Choose who signs, in what order, and place the fields each person fills in. OpenInk makes a PDF that you send from your own email or messages. They open it in OpenInk, sign, and send it on or back to you. Nobody needs an account. Keep a document you send often as a template.
+- **Verify.** Check the digital signatures in any PDF. For one that several people signed, see who has signed and save it as each person signed it.
 - **Back up.** Save everything to one file and restore it on another device.
 
 ## Good to know
 
 - **This isn't legal advice.** Whether an electronic signature holds depends on the document, the place and how it was signed. For something important, ask a qualified person.
 - **A certificate OpenInk makes proves less than a bought one.** It shows that a file hasn't changed since it was sealed. It doesn't prove who you are, and Acrobat will say it doesn't know the signer. If you need that, import a certificate from a recognized authority.
+- **OpenInk doesn't send email.** It has no server, so you attach the PDF yourself, and OpenInk only knows who has signed once you open the PDF that came back. There are no automatic reminders.
+- **OpenInk doesn't check who signs.** It checks that each person only filled in their own fields and that nothing else changed. Anyone who has the file can sign as the person it names. If it matters, call them and compare the check code.
 - **Your browser holds your documents.** Clearing the site's data deletes them, and anyone who can use your browser profile can open them. Back up what matters, and use OpenInk only on a device you trust.
 - **A white box only covers what's under it.** The text under it stays in the file, where someone can still find it. Don't use it to hide secrets.
 - **Limits:** 100 MB and 1,000 pages a document. List boxes, password fields and XFA forms (an older kind of Adobe form) can't be filled in, and scripts inside a PDF never run.

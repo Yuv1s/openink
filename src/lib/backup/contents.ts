@@ -55,7 +55,7 @@ const item = both(
 
 const personId: Check = (value) => typeof value === 'string' && /^p\d{1,4}$/.test(value)
 const people = both(
-  list(shape({ id: personId, name: text, email: text, ink: color }), MOST_PEOPLE),
+  list(shape({ id: personId, name: text, email: text, ink: color, role: maybe(text) }), MOST_PEOPLE),
   (value) => new Set((value as { id: string }[]).map(({ id }) => id)).size === (value as unknown[]).length,
 )
 
@@ -95,6 +95,7 @@ const everything = shape({
       items: list(item),
       formValues: (value) => record(value) && Object.values(value).every(filled) && Object.values(value).join('').length <= MOST_WRITTEN * 5,
       people: maybe(people),
+      template: maybe(yes),
       createdAt: number,
       updatedAt: number,
       thumbnail: maybe(file('image/png')),

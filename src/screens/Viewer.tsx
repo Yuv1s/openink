@@ -7,6 +7,7 @@ import {
   CalendarDays,
   CaseUpper,
   Check,
+  CopyPlus,
   Download,
   Ellipsis,
   Eraser,
@@ -36,6 +37,7 @@ import { usePasswordPrompt } from '@/components/PasswordDialog'
 import { PeopleDialog } from '@/components/PeopleDialog'
 import { SendDialog } from '@/components/SendDialog'
 import { SignatureDialog, type Picking } from '@/components/SignatureDialog'
+import { TemplateDialog } from '@/components/TemplateDialog'
 import { Button } from '@/components/ui/button'
 import { openEditor, type Editor, type ShowPages } from '@/lib/edit/editor'
 import { dropAt, keepOn, LEAST, pageAt, pointOn, toColumn, toShown, upright, type Rect, type ShownPage } from '@/lib/edit/geometry'
@@ -44,7 +46,7 @@ import { samePages } from '@/lib/edit/pages'
 import { fitIn, isIn, openSpots, SPOT_TYPES, type PageSpot } from '@/lib/edit/spots'
 import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/lib/edit/text'
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
-import { INKS, openPicture } from '@/lib/ink'
+import { INKS, openPicture, pngOf } from '@/lib/ink'
 import { PdfView, type OpenPdf } from '@/lib/render'
 import { isSame } from '@/lib/request/ask'
 import type { FieldKind } from '@/lib/request/layer'
@@ -120,16 +122,15 @@ const textToPlace = (content: Content): Placing => {
   return { content, width: w, height: h }
 }
 
-const fieldToPlace = ({ field, width, height }: NonNullable<(typeof FIELDS)[OwnType]>, { id, name, ink }: Person): Placing => {
+const fieldToPlace = ({ field, width, height }: NonNullable<(typeof FIELDS)[OwnType]>, { id, name, role, ink }: Person): Placing => {
   // A box that has to be ticked is the exception, and Properties can say so.
-  return { content: { type: 'ask', props: { personId: id, field, required: field !== 'checkbox', ink } }, width, height, who: name }
+  return { content: { type: 'ask', props: { personId: id, field, required: field !== 'checkbox', ink } }, width, height, who: name || role }
 }
 
 /** A PNG or JPEG file, in its own colours. */
 async function imageToPlace(file: File): Promise<Placing> {
   const canvas = await openPicture(file)
-  const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve))
-  if (!png) throw new Error('The browser made no picture')
+  const png = pngOf(canvas)
   const longest = Math.max(canvas.width, canvas.height)
   const fit = Math.max(Math.min(72 / 96, IMAGE_SIZE / longest), LEAST / longest)
   const [width, height] = [canvas.width * fit, canvas.height * fit]
@@ -200,6 +201,7 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
   const [who, setWho] = useState<string>() // whose, or the first person's
   const [peopleOpen, setPeopleOpen] = useState(false)
   const [sendOpen, setSendOpen] = useState(false)
+  const [templateOpen, setTemplateOpen] = useState(false)
   const askButton = useRef<HTMLButtonElement>(null)
   const finishButton = useRef<HTMLButtonElement>(null)
   const [profile, setProfile] = useState<Profile>()
@@ -346,6 +348,19 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
 
   // With nothing chosen there is nothing to show in them.
   const state = shown?.editor.state
+  useEffect(() => {
+    if (!state) return undefined
+    // Made of a template, it has people whose names aren't known yet. Asked once, as soon as it can be changed.
+    let asked = false
+    const askNames = () => {
+      const { mode, people } = state.getState()
+      if (asked || mode !== 'edit') return
+      asked = true
+      if (people.some(({ name }) => !name)) setPeopleOpen(true)
+    }
+    askNames()
+    return state.subscribe(askNames)
+  }, [state])
   useEffect(
     () =>
       state?.subscribe(({ selected, mode, people }, before) => {
@@ -779,6 +794,7 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
               ? [
                   { name: 'People who sign', icon: UsersRound, run: () => setPeopleOpen(true) },
                   { name: 'Send for signing', icon: Mail, run: () => setSendOpen(true) },
+                  { name: 'Keep as a template', icon: CopyPlus, run: () => setTemplateOpen(true) },
                 ]
               : [
                   { name: 'Suggested spots', icon: Sparkles, run: inDocument(() => void suggest()) },
@@ -810,7 +826,7 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
     }
     const target = event.target instanceof Element ? event.target : undefined
     // The signature pad has its own undo, and a menu its own keys.
-    const editing = !pickerOpen && !askOpen && !finishOpen && !peopleOpen && !sendOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
+    const editing = !pickerOpen && !askOpen && !finishOpen && !peopleOpen && !sendOpen && !templateOpen && !target?.closest('[role=menu]') && shown?.editor.state.getState().mode === 'edit'
     const command = event.ctrlKey || event.metaKey
     // In the document, not in a field or a dialog (WCAG 2.1.4).
     const typing = target?.matches('input, textarea, select, [contenteditable]')
@@ -1222,7 +1238,22 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
           make={(what, signal) => makeRequest(shown.record, shown.pdf, shown.editor.revision, what, signal)}
           onSent={({ pdf, manifest }) => keepSent({ pdf, manifest }, shown.record.pages.length, !isSame(manifest.people[0], manifest.sender))}
           onShow={showItems}
+          onTemplate={() => {
+            setSendOpen(false)
+            setTemplateOpen(true)
+          }}
           onClose={() => setSendOpen(false)}
+          onClosed={() => templateOpen || finishButton.current?.focus()}
+        />
+      )}
+      {shown && (
+        <TemplateDialog
+          open={templateOpen}
+          id={id}
+          editor={shown.editor}
+          title={shown.record.title}
+          onDone={() => (window.location.hash = '#/')}
+          onClose={() => setTemplateOpen(false)}
           onClosed={() => finishButton.current?.focus()}
         />
       )}

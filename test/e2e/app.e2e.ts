@@ -931,24 +931,26 @@ test('cancelled once it is being saved, a signature is kept and not placed', asy
 })
 
 test('cancelled while it is being made, a signature is neither kept nor placed', async ({ page }) => {
-  // Holds back every picture of a signature, which is 1600 pixels long, until it is let go.
+  // Holds back the handwriting that a typed signature is made with, until it is let go.
   await page.addInitScript(() => {
     const held: (() => void)[] = []
     Object.assign(window, { held })
-    const toBlob = HTMLCanvasElement.prototype.toBlob
-    HTMLCanvasElement.prototype.toBlob = function (done, ...how) {
-      const hold = Math.max(this.width, this.height) === 1600
-      toBlob.call(this, (blob) => (hold ? held.push(() => done(blob)) : done(blob)), ...how)
+    const load = FontFaceSet.prototype.load
+    FontFaceSet.prototype.load = async function (font, text) {
+      const fonts = await load.call(this, font, text)
+      if (text === 'Another') await new Promise<void>((resolve) => held.push(resolve))
+      return fonts
     }
   })
   const held = () => page.evaluate(() => (window as unknown as { held: unknown[] }).held.length)
   await open(page, 'Cancelled', await pdf(1))
   await drawStrokes(page)
   const use = pad(page).getByRole('button', { name: 'Use signature' })
-  await use.click()
-  await expect.poll(held).toBe(1)
   await pad(page).getByRole('tab', { name: 'Type' }).click()
   await pad(page).getByLabel('Your name').fill('Another')
+  await use.click()
+  await expect.poll(held).toBe(1)
+  await pad(page).getByRole('tab', { name: 'Draw' }).click()
   await use.click() // one at a time, whichever tab it is from
   await pad(page).getByRole('button', { name: 'Cancel' }).click()
 
@@ -971,6 +973,19 @@ test('cancelled while it is being made, a signature is neither kept nor placed',
   await expect(pad(page)).toBeHidden()
   await expect(tool(page)).toBeFocused()
   await expect(page.getByText('Click where your signature goes')).toHaveCount(0)
+})
+
+test('a signature and an image are made at once, also when the browser is too busy for `toBlob`', async ({ page }) => {
+  await page.addInitScript(() => (HTMLCanvasElement.prototype.toBlob = () => {}))
+  await open(page, 'Busy', await pdf(1))
+  await drawSignature(page)
+  expect(await savedSignatures(page)).toBe(1)
+  await page.keyboard.press('Escape')
+  const chooser = page.waitForEvent('filechooser')
+  await page.getByRole('button', { name: 'Image', exact: true }).click()
+  const buffer = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
+  await (await chooser).setFiles({ name: 'dot.png', mimeType: 'image/png', buffer })
+  await expect(page.getByText('Click where the image goes')).toBeVisible()
 })
 
 test('a saved signature cannot be chosen while it is being deleted', async ({ page }) => {

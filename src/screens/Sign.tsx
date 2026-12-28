@@ -46,7 +46,7 @@ interface SignProps {
 
 /** Where a person fills in what a request asks of them, and can change nothing else (BUILDPLAN §11). */
 export function Sign({ request, onSigned }: SignProps) {
-  const { id, bytes, manifest, turns, code, here, sentAt, isNewer, kept } = request
+  const { id, bytes, manifest, turns, code, here, sentAt, isNewer, kept, isOther } = request
   const { people, fields, sender } = manifest
   const person = people.at(turns.length)
   const last = turns.length ? people[turns.length - 1] : undefined
@@ -341,7 +341,7 @@ export function Sign({ request, onSigned }: SignProps) {
                       : signedHere
                         ? `${readable(last!.name)} has signed.`
                         : `It's ${who}'s turn.`}
-                {!kept && step === 'look' && ' There was no room to keep it here, so save the PDF.'}
+                {!kept && step === 'look' && (isOther ? ' OpenInk kept another copy of it instead, so save or send this one now.' : ' There was no room to keep it here, so save the PDF.')}
               </p>
               {step === 'fill' ? (
                 <Button ref={next} onClick={goOn}>
@@ -349,7 +349,7 @@ export function Sign({ request, onSigned }: SignProps) {
                 </Button>
               ) : (
                 <>
-                  {person && (
+                  {person && !isOther && (
                     <Button ref={goesOn ? undefined : next} variant={goesOn ? 'outline' : 'default'} className="max-w-full" onClick={begin}>
                       <span className="truncate">Continue as {who}</span>
                     </Button>
@@ -397,7 +397,7 @@ export function Sign({ request, onSigned }: SignProps) {
                 Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
               </p>
               <p className="text-pretty text-muted-foreground">
-                Anyone can write a name in a file. If you didn't expect this, call {readable(sender.name)} on a number you know and compare the code. It stands for the PDF as it was first sent, not for signatures added since.
+                Anyone can write a name in a file. If you didn't expect this, call {readable(sender.name)} on a number you know and compare the code. It only covers the PDF as it was first sent, not signatures added later.
               </p>
             </div>
             <PickerFooter>

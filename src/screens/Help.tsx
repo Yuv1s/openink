@@ -45,13 +45,17 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
         answer: <ol className="list-decimal space-y-2 pl-5">
           <li>Open the PDF and choose Ask others to sign. Add each person in the order they should sign.</li>
           <li>Place the fields each of them has to fill in, then choose Send.</li>
-          <li>Save or share the PDF. OpenInk has no server, so it goes from your own email or messages, and you attach the file yourself.</li>
+          <li>Save or share the PDF. OpenInk can't send it for you, so use your own email or messages and attach the file yourself.</li>
           <li>They open it in OpenInk, sign, and send it on. Nobody needs an account.</li>
         </ol>,
       },
       {
         question: 'How do I see who has signed?',
-        answer: <p>Home says whose turn it is. OpenInk only knows what is in the files you open, so when a signed PDF comes back to you, open it here and Home moves on. To ask again, open it and choose Remind. <a className={LINK} href="#/verify">Verify</a> lists who signed and when, and gives you the PDF as each person signed it.</p>,
+        answer: <p>Home says whose turn it is. When a signed PDF comes back to you, open it in OpenInk and Home updates. OpenInk only knows about files you open. To ask again, open it and choose Remind. <a className={LINK} href="#/verify">Verify</a> lists who signed and when, and gives you the PDF as each person signed it.</p>,
+      },
+      {
+        question: 'Can I use the same document again with other people?',
+        answer: <p>Yes. Ask others to sign, place the fields, then choose Send and Keep as a template. Give each person a role, like Client. The template is on Home, and each time you choose it you get a new document that asks for the names. To change a template, start a new document from it, keep that as a new template, then delete the old one.</p>,
       },
       {
         question: 'Does OpenInk check who signed?',

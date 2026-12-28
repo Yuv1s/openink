@@ -481,7 +481,10 @@ export function PlacedItems(props: PlacedItemsProps) {
   )
 }
 
-const whoFor = (item: Item, people: readonly Asking[]) => (item.type === 'ask' ? people.find(({ id }) => id === item.props.personId)?.name : undefined)
+const whoFor = (item: Item, people: readonly Asking[]) => {
+  const person = item.type === 'ask' ? people.find(({ id }) => id === item.props.personId) : undefined
+  return person && (person.name || person.role)
+}
 
 function labelOf(item: Item, page: ShownPage, signer: string, people: readonly Asking[]) {
   const text = textOf(item)

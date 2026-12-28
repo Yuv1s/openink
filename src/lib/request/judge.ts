@@ -5,9 +5,9 @@ import { sameBytes, verifyPdf, type CheckedSignature } from '../sign/verify'
 import { type Dict, isCount, isName, need, Ref, StrictPdf, Text, unpackTo, type Value } from '../sign/strict'
 import { withLayer } from './base'
 import { fieldName, type Manifest, type Person, sealName } from './layer'
-import { manifestIn, MOST_PIXELS, MOST_PIXELS_IN_ALL } from './manifest'
+import { manifestIn, MOST_PIXELS, MOST_PIXELS_IN_ALL, MOST_TEXT } from './manifest'
 import { holdsRequest, indexOf } from './mark'
-import { type Before, before, type Filled, type Picture, ROOMS, seal, type Turn, writeTurn } from './turn'
+import { type Before, before, type Filled, MOST_CONSENT, type Picture, ROOMS, seal, type Turn, writeTurn } from './turn'
 
 // How a request is judged: OpenInk makes it again, the base from its manifest and each turn from the few plain things that
 // it says, and it must come out as the same bytes. So there is no list of allowed changes to get around (D76).
@@ -116,7 +116,7 @@ async function turnIn(state: StrictPdf, from: Before, { fields }: Manifest, pers
     }
     const picture = await pictureAt(state, next, pixels)
     pixels -= picture.width * picture.height
-    filled.push({ id: field.id, text: charactersOf(value), picture })
+    filled.push({ id: field.id, text: charactersOf(value, MOST_TEXT), picture })
     next += 3 // how solid it is, its colours and its look
   }
 
@@ -126,11 +126,11 @@ async function turnIn(state: StrictPdf, from: Before, { fields }: Manifest, pers
   const contents = signature?.get('Contents')
   need(said instanceof Map && contents instanceof Text && contents.hex && contents.raw.length % 2 === 0)
   const { cms, room } = cmsIn(contents.raw)
-  return { turn: { personId: person.id, at: timeOf(said), consent: charactersOf(said.get('Consent')), filled } satisfies Turn, cms, room }
+  return { turn: { personId: person.id, at: timeOf(said), consent: charactersOf(said.get('Consent'), MOST_CONSENT), filled } satisfies Turn, cms, room }
 }
 
-function charactersOf(value: Value | undefined) {
-  need(value instanceof Text && value.hex && /^FEFF([\dA-F]{4})*$/.test(value.raw))
+function charactersOf(value: Value | undefined, most: number) {
+  need(value instanceof Text && value.raw.length <= 4 + most * 4 && value.hex && /^FEFF([\dA-F]{4})*$/.test(value.raw))
   return Array.from(value.raw.slice(4).matchAll(/.{4}/g), ([unit]) => String.fromCharCode(parseInt(unit, 16))).join('')
 }
 
@@ -156,7 +156,7 @@ async function pictureAt(state: StrictPdf, num: number, most: number): Promise<P
 
 /** The signature, as long as it says it is itself. What is after it in its room must be nothing. */
 function cmsIn(hex: string) {
-  need(/^[\da-f]+$/.test(hex))
+  need(hex.length <= Math.max(...ROOMS) * 2 && /^[\da-f]+$/.test(hex))
   const all = Uint8Array.from({ length: hex.length / 2 }, (_, at) => parseInt(hex.slice(at * 2, at * 2 + 2), 16))
   need(all[0] === 0x30 && (all[1] === 0x82 || all[1] === 0x83)) // over 255 bytes, as every signature with a certificate is
   const digits = all[1] - 0x80

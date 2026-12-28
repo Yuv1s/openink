@@ -37,6 +37,8 @@ export interface Asked {
 /** Somebody who is asked to sign, and the colour their fields are shown in here. */
 export interface Asking extends Person {
   ink: string
+  /** Who they are in the template it was made from. */
+  role?: string
 }
 
 /** Lines drawn by hand, upright, on a box of `w` by `h` points that is stretched to the item's. */

@@ -34,6 +34,8 @@ export interface DocumentRecord {
   formValues: Record<string, string>
   /** Who is asked to sign it, in that order, once somebody is. */
   people?: readonly Asking[]
+  /** It is only there to be copied: its people are roles. */
+  template?: true
   createdAt: number
   updatedAt: number
   /** A small picture of page 1 for Recent, made the first time the document is shown. */
@@ -344,6 +346,50 @@ export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, 
   return id
 }
 
+/**
+ * Copies a document as it is stored, for other people: a template made of it, or a document made of a template. The
+ * copy has ids of its own, and neither its history nor its signed copy. With a `revision`, only when it is still at that.
+ */
+export async function copyDocument(id: string, change: Pick<DocumentRecord, 'title' | 'people' | 'template'>, revision?: number): Promise<string> {
+  const tx = (await database()).transaction(['documents', 'sources', 'pictures'], 'readwrite')
+  const documents = tx.objectStore('documents')
+  const [document, sources, pictures] = await Promise.all([
+    documents.get(id),
+    tx.objectStore('sources').index('documentId').getAll(id),
+    tx.objectStore('pictures').getAll(picturesOf(id)),
+  ])
+  if (!document || (revision !== undefined && document.revision !== revision)) {
+    await tx.done
+    throw new StoreError(document ? 'changed' : 'gone')
+  }
+  const now = await nextTime(documents)
+  const documentId = crypto.randomUUID()
+  const files = new Map(sources.map((source) => [source.id, crypto.randomUUID() as string]))
+  // Not one that was deleted and is kept for undo, which the copy hasn't.
+  const shown = new Set(document.items.flatMap(({ props }) => ('pictureId' in props ? [props.pictureId] : [])))
+  const { pages, items, formValues, baseId, thumbnail } = document
+  const copy = {
+    ...change,
+    id: documentId,
+    revision: 0,
+    pages: pages.map((page) => ('sourceId' in page ? { ...page, sourceId: files.get(page.sourceId)! } : page)),
+    ...(baseId !== undefined && { baseId: files.get(baseId)! }),
+    items,
+    formValues,
+    createdAt: now,
+    updatedAt: now,
+    thumbnail,
+  }
+  // Only those with a page in it: the others were kept for undo, which it hasn't.
+  const used = new Set([baseId, ...filesIn(pages)])
+  await commit(tx, [
+    () => documents.add(copy),
+    ...sources.filter((source) => sources.length === 1 || used.has(source.id)).map((source) => () => tx.objectStore('sources').add({ ...source, id: files.get(source.id)!, documentId })),
+    ...pictures.filter(({ id }) => shown.has(id)).map((picture) => () => tx.objectStore('pictures').add({ ...picture, documentId })),
+  ])
+  return documentId
+}
+
 /** Every document, the most recently changed first. */
 export async function listDocuments(): Promise<DocumentRecord[]> {
   return (await (await database()).getAllFromIndex('documents', 'updatedAt')).reverse()
@@ -451,13 +497,18 @@ export async function getRequestOf(documentId: string): Promise<RequestRecord | 
  * against, or nothing for one that wasn't kept yet. Refused when another tab took one meanwhile, so none is overwritten.
  */
 export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: string | undefined, signal?: AbortSignal): Promise<void> {
-  await checkSpace(request.pdf.size)
+  // Said only once it is known that no other tab was first: with no room, this one goes on with its own.
+  const noRoom = await checkSpace(request.pdf.size).catch((error: unknown) => error)
   const tx = (await database()).transaction(['requests', 'documents'], 'readwrite')
   const [documents, requests] = [tx.objectStore('documents'), tx.objectStore('requests')]
   const [known, document] = await Promise.all([requests.get(request.id), documents.get(request.documentId)])
   if (!document || known?.digest !== was || (known && known.documentId !== request.documentId)) {
     await tx.done
     throw new StoreError(document ? 'changed' : 'gone')
+  }
+  if (noRoom) {
+    await tx.done
+    throw noRoom
   }
   const updatedAt = await nextTime(documents)
   await commit(tx, [() => requests.put(request), () => documents.put({ ...document, updatedAt })], signal)

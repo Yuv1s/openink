@@ -14,9 +14,9 @@ import { codeOf } from '@/lib/request/message'
 import type { Signing } from '@/lib/request/sign'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, getCertificate, getDocument, getEdit, getRequest, getRequestOf, getSources, isGone, keepSigned, setSent, StoreError, takeRequest, type CertificateRecord, type DocumentRecord, type PageRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
+import { addDocument, copyDocument, getCertificate, getDocument, getEdit, getRequest, getRequestOf, getSources, isGone, keepSigned, setSent, StoreError, takeRequest, type CertificateRecord, type DocumentRecord, type PageRecord, type RequestRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
 import { askWriter, until } from '@/lib/writer'
-import { digestOf, follow, judge, recordOf } from '@/requests'
+import { digestOf, follow, judge, recordOf, startsWith } from '@/requests'
 
 const MAX_BYTES = 100 * 1024 * 1024 // as openPdf, checked before the file is read
 const VERIFY_TIMEOUT_MS = 20_000
@@ -26,7 +26,7 @@ export const CONSENT = 'By finishing, you agree this is your legal electronic si
 
 /** Why a document couldn't be opened, beyond what the PDF and the storage say. */
 export class OpenError extends Error {
-  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'form-unread' | 'other-certificate' | 'ended-certificate' | 'no-password' | 'too-large-together' | 'too-many-together' | 'second-copy' | 'twice'
+  readonly reason: 'not-pdf' | 'gone' | 'moved-on' | 'not-shown' | 'form-unread' | 'other-certificate' | 'ended-certificate' | 'no-password' | 'too-large-together' | 'too-many-together' | 'second-copy' | 'twice' | 'template'
   /** The file it is about, where there could be doubt. */
   readonly file?: string
 
@@ -127,7 +127,7 @@ async function bytesOf(file: File) {
 }
 
 /** What a file's signatures come to. */
-export interface Verified extends Omit<Checked, 'problem'> {
+export interface Verified extends Omit<Checked, 'problem' | 'asks'> {
   problem?: Checked['problem'] | 'unfinished'
   /** For one that asks people to sign: each person so far, and the file as they signed it. Or why that can't be said. */
   request?: { manifest: Manifest; turns: (Judged['turns'][number] & { pdf: Blob })[] } | 'changed' | 'unfinished'
@@ -137,8 +137,9 @@ export interface Verified extends Omit<Checked, 'problem'> {
 export async function verifyFile(file: File): Promise<Verified> {
   const verify = await bytesOf(file)
   try {
-    const checked = await inTime((signal) => askWriter({ verify }, signal))
-    if (!holdsRequest(verify)) return checked
+    const { asks, ...checked } = await inTime((signal) => askWriter({ verify }, signal))
+    // OpenInk writes it in plain bytes, so one written another way was saved by something else.
+    if (!holdsRequest(verify)) return asks ? { ...checked, request: 'changed' } : checked
     const judged = await judge(verify).catch(() => 'unfinished' as const)
     if (!judged || judged === 'unfinished') return { ...checked, request: judged ?? 'changed' }
     const { manifest, turns } = judged
@@ -162,13 +163,31 @@ async function inTime<Result>(work: (signal: AbortSignal) => Promise<Result>) {
 // The document that opened in place of an older file of it, until the next file.
 let newerThan: string | undefined
 
+/**
+ * What was signed here in a document's request and there was no room for. It goes once the file that is kept has it, or
+ * once that one went another way and the person has this one.
+ */
+async function looseOf(id: string, kept: Blob | undefined) {
+  const loose = unkept.get(id)?.pdf
+  if (!loose || !kept) return loose
+  const [signed, stored] = await Promise.all([loose, kept].map(async (pdf) => new Uint8Array(await pdf.arrayBuffer())))
+  if (signed.length > stored.length && startsWith(signed, stored)) return loose
+  if (!startsWith(stored, signed) && unsaved.has(id)) return loose
+  if (unkept.get(id)?.pdf !== loose) return looseOf(id, kept) // signed meanwhile
+  unkept.delete(id)
+  holdOn(id, false)
+  return undefined
+}
+/** The newest file of a request, for the person to have. */
+export async function newestOf({ documentId, pdf, turns }: RequestRecord) {
+  const loose = await looseOf(documentId, pdf)
+  return { pdf: loose ?? pdf, isSigned: !!loose || turns > 0 }
+}
+
 /** Follows a request that came back, also past a turn that there was no room for. */
 async function followHere(bytes: Uint8Array<ArrayBuffer>, judged: Judged) {
   const followed = await follow(bytes, judged, (id) => unkept.get(id)?.pdf)
-  if (followed?.how === 'grew') {
-    unkept.delete(followed.documentId)
-    holdOn(followed.documentId, false)
-  }
+  if (followed?.how === 'grew') await looseOf(followed.documentId, new Blob([bytes]))
   return followed
 }
 
@@ -267,10 +286,18 @@ export async function readAdded(id: string, chosen: File, editor: Pick<Editor, '
   }
 }
 
+/** A new document made of a template, whose people have their role and no name yet. */
+export async function openTemplate(id: string): Promise<string> {
+  const template = await getDocument(id)
+  if (!template) throw new OpenError('gone')
+  return copyDocument(id, { title: template.title, people: template.people?.map((person) => ({ ...person, name: '', role: person.name })) })
+}
+
 /** Opens a stored document. Undefined when the person cancelled the password. */
 export async function openDocument(id: string, ask: AskPassword): Promise<Opened | undefined> {
   const record = await getDocument(id)
   if (!record) throw new OpenError('gone')
+  if (record.template) throw new OpenError('template')
   const ready = handed.get(id)
   handed.delete(id)
   const known = passwordsOf(id)
@@ -447,6 +474,8 @@ export interface Asked extends Pick<Judged, 'manifest' | 'turns'> {
   isNewer: boolean
   /** This device had room for it. */
   kept: boolean
+  /** It wasn't kept, and the file that is kept went another way. So nothing signed after this could be kept either. */
+  isOther: boolean
 }
 
 /** A request couldn't be checked, which says nothing of the file. */
@@ -470,7 +499,7 @@ export async function requestIn(id: string): Promise<Asked | 'changed' | undefin
   if (!record || !base) return undefined
   const came = new Uint8Array(await base.bytes.arrayBuffer())
   if (!holdsRequest(came)) return undefined
-  const loose = unkept.get(id)?.pdf
+  const loose = await looseOf(id, known?.pdf)
   const signed = loose ?? known?.pdf ?? record.signed?.pdf
   const bytes = signed ? new Uint8Array(await signed.arrayBuffer()) : came
   if (!holdsRequest(bytes)) {
@@ -486,7 +515,9 @@ export async function requestIn(id: string): Promise<Asked | 'changed' | undefin
   }
   const { manifest, turns, sent } = judged
   const here = !!loose || (known?.here ?? !!signed)
-  let was = known?.digest
+  // One that went another way than the file that is kept never takes its place.
+  const isOther = !!loose && !!known && !startsWith(bytes, new Uint8Array(await known.pdf.arrayBuffer()))
+  let was = isOther ? undefined : known?.digest
   if (!known && !loose) {
     // It came when it couldn't be checked, or before OpenInk kept requests.
     await takeRequest({ ...(await recordOf(bytes, { manifest, turns: turns.length }, here)), documentId: id }, undefined).catch(() => {})
@@ -497,7 +528,7 @@ export async function requestIn(id: string): Promise<Asked | 'changed' | undefin
     }
     was = kept && (await digestOf(bytes))
   }
-  return { id, bytes, manifest, turns, code: await codeOf(bytes.subarray(0, sent)), was, here, sentAt: known?.sentAt, isNewer: newerThan === id, kept: !loose }
+  return { id, bytes, manifest, turns, code: await codeOf(bytes.subarray(0, sent)), was, here, sentAt: known?.sentAt, isNewer: newerThan === id, kept: !loose, isOther }
 }
 
 /** Opens what was judged, to be shown. */
@@ -565,6 +596,8 @@ export function explain(error: unknown): string {
     }
     case 'twice':
       return 'You already have this PDF here as another document. Open that one from Home. You can delete this one.'
+    case 'template':
+      return 'This is a template. Go back to Home and choose it under Templates to use it.'
     case 'not-pdf':
       return "That isn't a PDF."
     case 'gone':

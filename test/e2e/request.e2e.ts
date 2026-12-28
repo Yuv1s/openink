@@ -468,15 +468,28 @@ test('a person declines by email, and the file stays as it is', async ({ page })
   expect(draft.searchParams.get('body')).toContain("I won't sign “Lease”.\r\n\r\nWhy: The rent is wrong.")
   await button(page, 'Close').click()
   await expect(page.getByText("It's Bob's turn.")).toBeVisible()
+
+  // One letter can take many in a link, and Windows opens no draft from a long one.
+  await receive(page, await makeRequest(await lease(), { ...asked([{}], ['Bob']), id: 'f'.repeat(32), title: '契'.repeat(60) }))
+  await button(page, 'Just look').click()
+  await button(page, 'Decline').click()
+  const [reason, write] = [page.getByLabel('Reason (optional)'), page.getByRole('link', { name: 'Write the email' })]
+  await reason.fill('契'.repeat(200))
+  await expect(page.getByText('This is too long to open as an email.')).toBeVisible()
+  await expect(write).toHaveCount(0)
+  await reason.fill('契'.repeat(20))
+  await expect(write).toBeVisible()
 })
 
 test('a request that was changed opens as any PDF does, and says so', async ({ page }) => {
   const made = await makeRequest(await lease(), asked([{}], ['Bob']))
   const changed = await PDFDocument.load(made, { updateMetadata: false })
   changed.getPage(0).drawText('and a pony', { x: 72, y: 100 })
-  await receive(page, await changed.save({ useObjectStreams: false, updateFieldAppearances: false }))
-  await expect(button(page, 'Signature')).toBeEnabled()
-  await expect(page.getByText('This PDF asked people to sign, but it has changed since')).toBeVisible()
+  for (const useObjectStreams of [false, true]) {
+    await receive(page, await changed.save({ useObjectStreams, updateFieldAppearances: false }))
+    await expect(button(page, 'Signature')).toBeEnabled()
+    await expect(page.getByText('This PDF asked people to sign, but it has changed since')).toBeVisible()
+  }
 })
 
 test('a request that a later save took out is said to have been there', async ({ page }) => {
@@ -694,6 +707,69 @@ test('a file that grew another way is a second copy, also when two tabs take one
   expect(new Uint8Array(readFileSync(await (await downloading).path()))).toEqual(files[lost === page ? 1 : 0])
 })
 
+for (const [another, says] of [
+  [false, 'goes with a newer file that another tab has'],
+  [true, "never takes another copy's place"],
+] as const) test(`a turn there was no room for ${says}`, async ({ page, context }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...record) {
+      if ('full' in window && this.name === 'documents') throw new DOMException('No room', 'QuotaExceededError')
+      return put.apply(this, record)
+    }
+  })
+  const request = asked(TICKS)
+  const made = new Uint8Array(await makeRequest(await lease(), request))
+  await receive(page, made)
+  await button(page, 'Continue').click()
+  await page.getByRole('checkbox', { name: 'Checkbox, page 1' }).click()
+  await button(page, 'Finish').click()
+  await page.evaluate(() => Object.assign(window, { full: true }))
+  await page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' }).click()
+  await expect(page.getByText("There wasn't room to save your signed PDF")).toBeVisible()
+  await button(page, 'Done').click()
+
+  const home = () => page.evaluate(() => (location.hash = '#/'))
+  const elsewhere = async (newer: Uint8Array) => {
+    const other = await context.newPage()
+    await other.goto('/#/')
+    await give(other, 'newer.pdf', newer)
+    await expect(other.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+    return newer
+  }
+  await home()
+  let newer: Uint8Array | undefined
+  if (another) {
+    newer = await elsewhere(await ticked(await ticked(made, request, 1), request, 2))
+    // Opened again, it can be sent on, and nobody signs a copy that can't be kept.
+    await cards(page).getByRole('link').first().click()
+    await expect(page.getByText('OpenInk kept another copy of it instead')).toBeVisible()
+    await expect(button(page, 'Send it on')).toBeVisible()
+    await expect(button(page, /^Continue as/)).toHaveCount(0)
+    await home()
+  }
+
+  // Home downloads what was signed, not the file from before.
+  const download = async () => {
+    const downloading = page.waitForEvent('download')
+    await cards(page).getByRole('button', { name: /^Download/ }).click()
+    const file = await downloading
+    return { name: file.suggestedFilename(), bytes: new Uint8Array(readFileSync(await file.path())) }
+  }
+  const { name, bytes: mine } = await download()
+  expect(name).toBe('Lease - to sign - signed.pdf')
+  expect((await judgeRequest(mine))!.turns).toHaveLength(1)
+
+  newer ??= await elsewhere(await ticked(mine, request, 2))
+  await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
+  await give(page, 'mine.pdf', mine)
+  await expect(page.getByText(another ? 'is another copy of a PDF you already have here, signed separately' : 'The PDF you opened is an older copy.')).toBeVisible()
+  await page.goto('/#/')
+  await page.reload()
+  await expect(cards(page)).toContainText('2 of 2 signed')
+  expect((await download()).bytes).toEqual(newer)
+})
+
 test('two tabs that sign the same turn keep one', async ({ page, context }) => {
   await receive(page, await makeRequest(await lease(), asked([TICKS[0]], ['Bob'])))
   const other = await context.newPage()
@@ -757,9 +833,12 @@ test('Verify says who signed, whom their certificate names, and gives the PDF as
   await expect(page.getByText('Has not signed yet.')).toHaveCount(2)
   const changed = await PDFDocument.load(made, { updateMetadata: false })
   changed.getPage(0).drawText('and a pony', { x: 72, y: 100 })
-  await check(await changed.save({ useObjectStreams: false, updateFieldAppearances: false }))
-  await expect(page.getByRole('heading', { name: "Couldn't confirm who has signed" })).toBeVisible()
-  await expect(page.getByText(/of 2 signed/)).toHaveCount(0)
+  // Packed, as most programs save it, its request can't be found by looking for the words.
+  for (const useObjectStreams of [false, true]) {
+    await check(await changed.save({ useObjectStreams, updateFieldAppearances: false }))
+    await expect(page.getByRole('heading', { name: "Couldn't confirm who has signed" })).toBeVisible()
+    await expect(page.getByText(/of 2 signed/)).toHaveCount(0)
+  }
 
   // The signing screen names the certificate too.
   await receive(page, one)
@@ -822,4 +901,89 @@ test('a backup has the requests, and an old one does not undo a newer turn', asy
   await removeAll(page)
   await restore()
   await expect(cards(page)).toContainText("Bob's turn · 0 of 2 signed")
+})
+
+test('a template is used again for other people, and shares no id with what is made of it', async ({ page }) => {
+  await open(page)
+  await ask(page, ['Ann Lee', 'ann@example.com'], ['Bob', ''])
+  for (const [at, name] of ['Ann Lee', 'Bob'].entries()) {
+    await page.getByLabel('Fields for', { exact: true }).selectOption(name)
+    await tool(page, 'Checkbox').click()
+    const paper = (await page.locator('canvas[data-page="1"]').boundingBox())!
+    await page.mouse.click(paper.x + paper.width / 2, paper.y + paper.height / (at + 2))
+    await expect(field(page, new RegExp(`^${name} · Checkbox`))).toBeVisible()
+  }
+  await saved(page)
+  await button(page, 'Send').click()
+  await button(page, 'Keep as a template').click()
+  const keep = page.getByRole('dialog', { name: 'Keep as a template' })
+  await keep.getByLabel('Role of Ann Lee').fill('Client')
+  await button(page, 'Keep template').click()
+  await expect(keep.getByText('Enter a role, like Client.')).toHaveCount(1)
+  await expect(keep.getByLabel('Role of Bob')).toBeFocused()
+  await keep.getByLabel('Role of Bob').fill('Landlord')
+  await keep.getByLabel('Template name').fill('Our lease')
+  await button(page, 'Keep template').click()
+
+  const templates = page.getByRole('region', { name: 'Templates' }).getByRole('listitem')
+  await expect(templates).toHaveCount(1)
+  await expect(templates).toContainText('Client, Landlord')
+  await expect(cards(page)).toHaveCount(1)
+
+  const made = []
+  for (const [client, landlord] of [['Cid Ray', 'Dee'], ['Eve', 'Fay']]) {
+    await button(page, 'Use template Our lease').click()
+    await expect(people(page)).toBeVisible()
+    await expect(person(page, 1)).toContainText('Client')
+    await button(page, 'Next: place fields').click()
+    await expect(people(page).getByText('Enter their name.')).toHaveCount(2)
+    await person(page, 1).getByLabel('Name').fill(client)
+    await person(page, 2).getByLabel('Name').fill(landlord)
+    await button(page, 'Next: place fields').click()
+    await expect(field(page, new RegExp(`^${client} · Checkbox`))).toBeVisible()
+    await expect(field(page, new RegExp(`^${landlord} · Checkbox`))).toBeVisible()
+    await saved(page)
+    await button(page, 'Send').click()
+    await sending(page).getByLabel('Your name').fill('Zoe Ink')
+    await button(page, 'Make the PDF').click()
+    const { bytes, manifest } = await sent(page)
+    expect(manifest.title).toBe('Our lease')
+    expect(manifest.people.map(({ name }) => name)).toEqual([client, landlord])
+    expect(manifest.fields).toHaveLength(2)
+    for (const other of ['Client', 'Landlord', 'Ann Lee', 'ann@example.com']) expect(JSON.stringify(manifest)).not.toContain(other)
+    made.push({ bytes, manifest })
+    await button(page, 'Done').click()
+    await page.goto('/#/')
+    await expect(cards(page)).toHaveCount(1 + 2 * made.length) // each is a draft and what was sent
+  }
+  expect(made[0].manifest.id).not.toBe(made[1].manifest.id)
+
+  const stored = await page.evaluate(
+    () =>
+      new Promise<{ documents: { id: string; template?: true; people?: unknown; pages: { sourceId: string }[] }[]; sources: { id: string; documentId: string }[] }>((resolve, reject) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction(['documents', 'sources'])
+          const [documents, sources] = [tx.objectStore('documents').getAll(), tx.objectStore('sources').getAll()]
+          tx.oncomplete = () => resolve({ documents: documents.result, sources: sources.result.map(({ id, documentId }) => ({ id, documentId })) })
+          tx.onerror = () => reject(tx.error)
+        }
+      }),
+  )
+  expect(stored.sources).toHaveLength(6) // the first draft, the template, two drafts and two that were sent
+  for (const { id, pages } of stored.documents) for (const { sourceId } of pages) expect(stored.sources.find((source) => source.id === sourceId)?.documentId).toBe(id)
+  const template = stored.documents.find((document) => document.template)!
+  expect(JSON.stringify(template.people)).not.toMatch(/Ann|Bob/)
+
+  // It is there to be copied, not opened, and what was made of it does without it.
+  await page.goto(`/#/doc/${template.id}`)
+  await expect(page.getByRole('alert')).toHaveText('This is a template. Go back to Home and choose it under Templates to use it.')
+  await page.goto('/#/')
+  await templates.getByRole('button', { name: 'Delete Our lease' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByRole('alertdialog')).toBeHidden()
+  await expect(templates).toHaveCount(0)
+  await cards(page).filter({ hasText: 'Draft' }).first().getByRole('link').click()
+  await expect(field(page, /^Eve · Checkbox/)).toBeVisible()
+  await expect(people(page)).toBeHidden()
 })

@@ -32,9 +32,9 @@ export function AskBar({ editor, who, onWho, onPeople, onDone }: AskBarProps) {
             onChange={(event) => onWho(event.target.value)}
             className="h-9 max-w-56 min-w-0 rounded-md text-ellipsis bg-transparent px-1 text-base font-medium outline-none focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:h-11 md:text-sm"
           >
-            {people.map(({ id, name }) => (
+            {people.map(({ id, name, role }) => (
               <option key={id} value={id}>
-                {name}
+                {name || role}
               </option>
             ))}
           </select>

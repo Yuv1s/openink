@@ -38,19 +38,22 @@ export async function recordOf(bytes: Bytes, { manifest, turns }: { manifest: Ma
   }
 }
 
-const startsWith = (bytes: Bytes, start: Bytes) => bytes.length >= start.length && sameBytes(bytes.subarray(0, start.length), start)
+export const startsWith = (bytes: Bytes, start: Bytes) => bytes.length >= start.length && sameBytes(bytes.subarray(0, start.length), start)
 
 /**
  * Follows a request that came back. `same` changed nothing, `grew` was taken, `older` is one that the file here grew
  * from, and `other` grew another way, so the one here stays. Nothing when this device doesn't have the request.
- * `looseOf` gives a newer file that a document has and there was no room for.
+ * `looseOf` gives a newer file that a document has and there was no room for. It counts only where it grew from the one here.
  */
 export async function follow(bytes: Bytes, { manifest, turns }: Judged, looseOf: (documentId: string) => Blob | undefined) {
   const known = await getRequest(manifest.id)
   if (!known) return undefined
   const { documentId } = known
-  const loose = looseOf(documentId)
-  const newest = new Uint8Array(await (loose ?? known.pdf).arrayBuffer())
+  const stored = new Uint8Array(await known.pdf.arrayBuffer())
+  const held = looseOf(documentId)
+  const signed = held && new Uint8Array(await held.arrayBuffer())
+  const loose = signed && startsWith(signed, stored) ? signed : undefined
+  const newest = loose ?? stored
   if (!loose && sameBytes(bytes, newest)) return { documentId, how: 'same' as const }
   if (startsWith(bytes, newest)) {
     const here = bytes.length === newest.length // what was signed here, now that there is room

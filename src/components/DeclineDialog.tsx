@@ -5,9 +5,9 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { readable } from '@/lib/outside'
 import type { Manifest, Person } from '@/lib/request/layer'
-import { declineFor } from '@/lib/request/message'
+import { declineFor, draftOf, MOST_OF_DRAFT } from '@/lib/request/message'
 
-const MOST_REASON = 200 // letters, or some mail apps open no draft
+const MOST_REASON = 200 // letters
 
 interface DeclineDialogProps {
   open: boolean
@@ -23,6 +23,7 @@ export function DeclineDialog({ open, manifest: { title, sender }, person, onClo
   const [reason, setReason] = useState('')
   const [said, setSaid] = useState('')
   const message = declineFor({ title, sender: sender.name, from: person.name, reason })
+  const isLong = draftOf(message, sender).length >= MOST_OF_DRAFT
   return (
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent
@@ -53,14 +54,14 @@ export function DeclineDialog({ open, manifest: { title, sender }, person, onClo
           />
         </div>
         <p role="status" className="text-pretty empty:absolute">
-          {said}
+          {said || (isLong && 'This is too long to open as an email. Shorten the reason, or copy the message and paste it into one.')}
         </p>
         <PickerFooter>
           <Button variant="outline" onClick={onClose}>
             Close
           </Button>
           <CopyMessage message={message} onSaid={setSaid} />
-          <WriteEmail message={message} to={sender} />
+          {!isLong && <WriteEmail message={message} to={sender} />}
         </PickerFooter>
       </DialogContent>
     </Dialog>

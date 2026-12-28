@@ -27,8 +27,15 @@ export interface Message {
   body: string
 }
 
-const MOST_TITLE = 60 // letters: Windows opens no draft from a link of over about 2,000, and one letter can take 9
-const short = (title: string) => ([...title].length > MOST_TITLE ? `${[...title].slice(0, MOST_TITLE - 1).join('')}…` : title)
+/** Windows opens no draft from a longer link than about this, and one letter can take 12 of it. */
+export const MOST_OF_DRAFT = 2000
+const [MOST_LETTERS, MOST_OF_LINK] = [60, 200]
+function short(text: string) {
+  const letters = [...text]
+  let [fit, size] = [0, 0]
+  while (fit < letters.length && fit < MOST_LETTERS && (size += encodeURIComponent(letters[fit]).length) <= MOST_OF_LINK) fit++
+  return fit < letters.length ? `${letters.slice(0, fit - 1).join('')}…` : text
+}
 
 interface Asks {
   title: string
@@ -43,22 +50,22 @@ interface Asks {
 
 export const messageFor = ({ title, sender, to, code, app, again }: Asks): Message => ({
   subject: `${again ? 'Reminder, please sign' : 'Please sign'}: ${short(title)}`,
-  body: `Hi ${to},
+  body: `Hi ${short(to)},
 
-${sender} asks you to sign “${short(title)}”.
+${short(sender)} asks you to sign “${short(title)}”.
 
 1. Save the attached PDF.
 2. Go to ${app} and open the PDF there. It's free, needs no account, and your file isn't uploaded.
-3. Fill in the fields with your name, then send the PDF on as OpenInk tells you.
+3. Fill in the fields with your name, then follow the steps OpenInk shows to send it on.
 
 Check code: ${code}
-OpenInk shows the same code when you open the PDF. To be sure it's the right file, compare it with ${sender} by phone.`,
+OpenInk shows the same code when you open the PDF. To be sure it's the right file, compare it with ${short(sender)} by phone.`,
 })
 
 /** What goes with a request that everyone has signed, back to who sent it. */
 export const returnFor = ({ title, sender, code, app }: Omit<Asks, 'to'>): Message => ({
   subject: `Signed: ${short(title)}`,
-  body: `Hi ${sender},
+  body: `Hi ${short(sender)},
 
 Everyone has signed “${short(title)}”. The signed PDF is attached.
 
@@ -70,11 +77,11 @@ Check code: ${code}`,
 /** What tells the sender that somebody won't sign. */
 export const declineFor = ({ title, sender, from, reason }: { title: string; sender: string; from: string; reason: string }): Message => ({
   subject: `Not signed: ${short(title)}`,
-  body: `Hi ${sender},
+  body: `Hi ${short(sender)},
 
 I won't sign “${short(title)}”.${reason.trim() && `\n\nWhy: ${reason.trim()}`}
 
-${from}`,
+${short(from)}`,
 })
 
 /** A link that opens a draft. The address is left out unless it is one plain address, and all of it is encoded. */

@@ -46,6 +46,7 @@ const broken = (change: (records: ReturnType<typeof good>) => void) => {
 test('takes records as OpenInk keeps them', () => {
   expect(broken(() => {})).not.toThrow()
   expect(broken((all) => (all.profile = undefined))).not.toThrow()
+  expect(broken(({ documents: [template] }) => Object.assign(template, { template: true, people: [{ ...ann, role: 'Client' }] }))).not.toThrow()
 })
 
 test.each<[string, Parameters<typeof broken>[0]]>([
@@ -59,6 +60,8 @@ test.each<[string, Parameters<typeof broken>[0]]>([
   ['a first file that is missing', ({ documents }) => (documents[0].baseId = 'gone')],
   ['a picture that is missing', ({ pictures }) => (pictures[0].id = 'other')],
   ['a field on a page that is not there', ({ documents }) => ((documents[0].items as { type: string; pageId: string }[]).find(({ type }) => type === 'ask')!.pageId = 'gone')],
+  ['a template that is neither yes nor no', ({ documents }) => Object.assign(documents[0], { template: 'yes' })],
+  ['a role that is no text', ({ documents }) => (documents[0].people = [{ ...ann, role: {} }])],
   ['a field for nobody', ({ documents }) => (documents[0].people = [])],
   ['a field of an unknown kind', ({ documents }) => (documents[0].items = [{ ...asked, props: { ...asked.props, field: 'constructor' } }])],
   ['a person whose number is none', ({ documents }) => (documents[0].people = [ann, { ...ann, id: '__proto__' }])],

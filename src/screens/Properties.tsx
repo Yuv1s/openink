@@ -120,7 +120,7 @@ function Details({ chosen, page, view, pages, editor, scroller, onClose, onForma
           <Choice
             label="For"
             value={one.props.personId}
-            options={people.map(({ id, name }) => [id, name])}
+            options={people.map(({ id, name, role = '' }) => [id, name || role])}
             onChoose={(personId) => editor.change({ [one.id]: { props: { personId, ink: people.find(({ id }) => id === personId)!.ink } } })}
           />
         )}
