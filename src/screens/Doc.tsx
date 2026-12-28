@@ -18,7 +18,11 @@ export function Doc({ id }: { id: string }) {
         setFound(undefined) // after a turn, what was there before it
         const unchecked = error instanceof UncheckedError
         setFailure({
-          says: unchecked ? "This PDF asks people to sign, and OpenInk couldn't check it just now. Go back to Home and open it again." : explain(error),
+          says: !unchecked
+            ? explain(error)
+            : error.signedHere
+              ? "OpenInk couldn't check the signed copy of this PDF. Go back to Home to open it again, or to download that copy."
+              : "This PDF asks people to sign, and OpenInk couldn't check it just now. Go back to Home and open it again.",
           opens: unchecked && !error.signedHere,
         })
       },

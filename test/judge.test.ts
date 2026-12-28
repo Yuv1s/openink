@@ -55,7 +55,7 @@ it('accepts what OpenInk wrote, and reads who signed what and when', async () =>
   expect(await judgeRequest(new TextEncoder().encode('%PDF-1.7 that nobody can read'))).toBeUndefined()
   await expect(judgeRequest(sent.subarray(0, sent.length - 20))).rejects.toThrow() // it was a request
   expect(await judgeRequest(sent)).toEqual({ manifest, sent: sent.length, turns: [] })
-  const said = (who: number, filled: Record<string, string | boolean>, end: number) => ({ personId: `p${who + 1}`, at: new Date('2026-12-28T01:02:03Z'), consent: 'I agree.\nTo all of it.', filled, end })
+  const said = (who: number, filled: Record<string, string | boolean>, end: number) => ({ personId: `p${who + 1}`, at: new Date('2026-12-28T01:02:03Z'), consent: 'I agree.\nTo all of it.', filled, end, signer: { name: 'Person', email: 'person@example.com' } })
   const [first, second, third] = [
     said(0, { f0: 'Person 1 – 署名', f1: 'one\ntwo', f2: true }, one.length),
     said(1, { f3: 'Person 2 – 署名', f4: 'one\ntwo', f5: false }, two.length),

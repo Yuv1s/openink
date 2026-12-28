@@ -3,9 +3,12 @@ import { ArrowLeft, CircleHelp, ShieldAlert, ShieldCheck, ShieldX, type LucideIc
 import { DropZone } from '@/components/DropZone'
 import { Button } from '@/components/ui/button'
 import { printedId } from '@/lib/edit/text'
+import { download } from '@/lib/download'
+import { readable } from '@/lib/outside'
+import { namedOtherwise } from '@/lib/request/message'
 import type { CheckedSignature, Status } from '@/lib/sign/verify'
 import { cn } from '@/lib/utils'
-import { explain, verifyFile } from '@/opening'
+import { explain, verifyFile, type Verified } from '@/opening'
 
 const LOOKS: Record<Status, { title: string; Icon: LucideIcon; color: string }> = {
   valid: { title: 'Valid, unchanged', Icon: ShieldCheck, color: 'text-green-700 dark:text-green-400' },
@@ -35,7 +38,7 @@ function meaning({ status, later, why, signer }: CheckedSignature): string {
 
 const NONE = 'No digital signatures'
 
-type Result = Awaited<ReturnType<typeof verifyFile>>
+type Result = Verified
 
 const PROBLEMS: Record<NonNullable<Result['problem']>, string> = {
   locked: "This PDF is protected with a password, so OpenInk can't check its signatures.",
@@ -43,8 +46,8 @@ const PROBLEMS: Record<NonNullable<Result['problem']>, string> = {
   unfinished: "OpenInk couldn't finish checking this PDF. It may or may not be signed.",
 }
 
-const verdictOf = ({ signatures, problem }: Result) =>
-  problem ? LOOKS.unknown.title : signatures.map(({ status }) => LOOKS[status].title).join(', ') || NONE
+const verdictOf = ({ signatures, problem, request }: Result) =>
+  typeof request === 'object' ? `${request.turns.length} of ${request.manifest.people.length} signed` : problem ? LOOKS.unknown.title : signatures.map(({ status }) => LOOKS[status].title).join(', ') || NONE
 
 /** S5: who signed a PDF, and whether it changed since. */
 export function Verify() {
@@ -91,9 +94,10 @@ export function Verify() {
               <bdi>{result.name}</bdi>
               <span className="sr-only">: {verdictOf(result)}</span>
             </h2>
+            {result.request && <Request request={result.request} />}
             {result.problem ? (
               <Outcome status="unknown">{PROBLEMS[result.problem]}</Outcome>
-            ) : result.signatures.length === 0 ? (
+            ) : typeof result.request === 'object' && !result.request.turns.length ? null : result.signatures.length === 0 ? (
               <div className="grid gap-1 rounded-lg bg-card p-5 ring-1 ring-foreground/8">
                 <h3 className="font-semibold">{NONE}</h3>
                 <p className="text-sm text-pretty text-muted-foreground">
@@ -104,7 +108,7 @@ export function Verify() {
               <ol className="grid gap-4">
                 {result.signatures.map((signature, at) => (
                   <li key={at}>
-                    <Signature signature={signature} />
+                    <Signature signature={signature} followed={typeof result.request === 'object'} />
                   </li>
                 ))}
               </ol>
@@ -127,8 +131,61 @@ export function Verify() {
   )
 }
 
-function Outcome({ status, id, children }: { status: Status; id?: string; children: ReactNode }) {
-  const { title, Icon, color } = LOOKS[status]
+/** Who was asked to sign, and the document as each of them signed it. */
+function Request({ request }: { request: NonNullable<Verified['request']> }) {
+  if (typeof request === 'string') {
+    return (
+      <Outcome status="unknown" title={request === 'changed' ? "Couldn't confirm who has signed" : undefined}>
+        {request === 'changed'
+          ? "This PDF asked people to sign in turn, but it isn't as OpenInk makes them, so something was changed. Ask the sender for a new one."
+          : "This PDF asks people to sign in turn, and OpenInk couldn't finish checking that. Try again."}
+      </Outcome>
+    )
+  }
+  const { manifest, turns } = request
+  const { people, sender } = manifest
+  const name = readable(manifest.title)
+  return (
+    <div className="grid gap-4 rounded-lg bg-card p-5 text-sm ring-1 ring-foreground/8">
+      <div className="grid gap-1">
+        <h3 className="text-lg leading-7 font-semibold">{`${turns.length} of ${people.length} signed`}</h3>
+        <p className="text-pretty text-muted-foreground wrap-anywhere">
+          The file says {readable(sender.name)} asked for this. Each person only filled in their own fields. OpenInk can't confirm who they are.
+        </p>
+      </div>
+      <ol className="grid gap-4">
+        {people.map((person, at) => {
+          const turn = turns.at(at)
+          const who = readable(person.name)
+          const otherwise = namedOtherwise(person, turn?.signer)
+          return (
+            <li key={person.id} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <div className="min-w-0 wrap-anywhere">
+                <p className="font-medium">
+                  {who}
+                  {person.email && <span className="font-normal text-muted-foreground"> · {readable(person.email)}</span>}
+                </p>
+                <p className="text-pretty text-muted-foreground">
+                  {turn ? `Signed ${WHEN.format(turn.at)}, by their own clock.` : 'Has not signed yet.'}
+                  {otherwise && ` Their ${otherwise}`}
+                </p>
+              </div>
+              {turn && (
+                <Button variant="outline" aria-label={`Save as signed by ${who}`} onClick={() => download(turn.pdf, `${name} - as ${who} signed it.pdf`)}>
+                  Save as signed
+                </Button>
+              )}
+            </li>
+          )
+        })}
+      </ol>
+    </div>
+  )
+}
+
+function Outcome({ status, title: called, id, children }: { status: Status; title?: string; id?: string; children: ReactNode }) {
+  const { Icon, color } = LOOKS[status]
+  const title = called ?? LOOKS[status].title
   return (
     <div className="flex gap-4 rounded-lg bg-card p-5 ring-1 ring-foreground/8">
       <Icon className={cn('size-7 shrink-0', color)} strokeWidth={1.5} aria-hidden />
@@ -144,13 +201,14 @@ function Outcome({ status, id, children }: { status: Status; id?: string; childr
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'long', timeStyle: 'short' })
 
-function Signature({ signature }: { signature: CheckedSignature }) {
+function Signature({ signature, followed }: { signature: CheckedSignature; /** It is in a request that was judged, so what came after it is known. */ followed: boolean }) {
   const { status, signer, time, location, covers, sessionId } = signature
   const id = useId()
+  const goesOn = followed && status === 'changed'
   return (
     <article aria-labelledby={id}>
-      <Outcome status={status} id={id}>
-        <p>{meaning(signature)}</p>
+      <Outcome status={goesOn ? 'valid' : status} title={goesOn ? 'Valid, then signed by others' : undefined} id={id}>
+        <p>{goesOn ? 'What was signed is unchanged. After it, the next people only filled in and signed their own fields.' : meaning(signature)}</p>
         <dl className="grid gap-4 tabular-nums">
           {signer && (
             <Fact

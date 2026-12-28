@@ -61,6 +61,23 @@ export interface SignedCopy {
   createdAt: number
 }
 
+/** A PDF that asks people to sign, as it was last accepted. Its document is what Home shows (BUILDPLAN §11). */
+export interface RequestRecord {
+  /** The request's own, the same on every device. */
+  id: string
+  documentId: string
+  people: readonly { name: string; email: string }[]
+  /** How many of them have signed. */
+  turns: number
+  pdf: Blob
+  /** SHA-256 of `pdf`, in hex. */
+  digest: string
+  /** It was made or last signed on this device, so it goes on from here. */
+  here: boolean
+  /** When it was sent on from here, as far as OpenInk can tell. */
+  sentAt?: number
+}
+
 /** Whether the finished copy is of the document as it is now (D11). */
 export const isSigned = ({ revision, signed }: DocumentRecord) => signed?.revision === revision
 
@@ -164,6 +181,7 @@ interface Schema extends DBSchema {
   signatures: { key: string; value: SignatureRecord }
   profile: { key: 'me'; value: Profile }
   certificate: { key: 'me'; value: CertificateRecord }
+  requests: { key: string; value: RequestRecord; indexes: { documentId: string } }
 }
 
 /** Why something couldn't be stored or read. The UI chooses the words. */
@@ -178,7 +196,7 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-export const VERSION = 7
+export const VERSION = 8
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
@@ -191,6 +209,7 @@ export interface Everything {
   history: HistoryRecord[]
   pictures: PictureRecord[]
   signatures: SignatureRecord[]
+  requests: RequestRecord[]
   profile?: Profile
   certificate?: CertificateRecord
 }
@@ -234,6 +253,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
       }
       if (oldVersion < 4) db.createObjectStore('certificate')
       // 5 to 7 change nothing here: they keep an OpenInk that takes pages to be as they came, or all from one file, away from others (D68, D69), and one that knows no filled-in fields, which it would lose (D70).
+      if (oldVersion < 8) db.createObjectStore('requests', { keyPath: 'id' }).createIndex('documentId', 'documentId')
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, wanted, event) {
@@ -297,21 +317,29 @@ export const titleFrom = (fileName: string) => fileName.replace(/\.pdf$/i, '').t
 /**
  * Stores a new document and its source in one transaction, and returns the document's id. `bytes` must be the
  * exact bytes that were checked, so what is kept is what was opened. Throws StoreError('no-space') when the
- * device has no room.
+ * device has no room, and StoreError('changed') when the `request` it holds is here already, as another tab was first.
  */
-export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, pageCount: number): Promise<string> {
-  await checkSpace(bytes.byteLength)
+export async function addDocument(name: string, bytes: Uint8Array<ArrayBuffer>, pageCount: number, request?: Omit<RequestRecord, 'documentId'>): Promise<string> {
+  await checkSpace(bytes.byteLength + (request?.pdf.size ?? 0))
   const db = await database()
   const id = crypto.randomUUID()
   const sourceId = crypto.randomUUID()
   const pages = Array.from({ length: pageCount }, (_, sourceIndex): PageRecord => {
     return { pageId: crypto.randomUUID(), sourceId, sourceIndex, rotation: 0 }
   })
-  const tx = db.transaction(['sources', 'documents'], 'readwrite')
+  const tx = db.transaction(['sources', 'documents', 'requests'], 'readwrite')
+  if (request && (await tx.objectStore('requests').getKey(request.id))) {
+    await tx.done
+    throw new StoreError('changed')
+  }
   const now = await nextTime(tx.objectStore('documents'))
   const source = { id: sourceId, documentId: id, bytes: new Blob([bytes], { type: 'application/pdf' }), name, pageCount }
   const document = { id, title: titleFrom(name), revision: 0, pages, items: [], formValues: {}, createdAt: now, updatedAt: now }
-  await commit(tx, [() => tx.objectStore('sources').add(source), () => tx.objectStore('documents').add(document)])
+  await commit(tx, [
+    () => tx.objectStore('sources').add(source),
+    () => tx.objectStore('documents').add(document),
+    ...(request ? [() => tx.objectStore('requests').add({ ...request, documentId: id })] : []),
+  ])
   asking = requestPersistence() // with the first document (D12), and again with each until the browser agrees
   return id
 }
@@ -405,13 +433,52 @@ export async function keepSigned(id: string, signed: SignedCopy, signal?: AbortS
   await commit(tx, [() => tx.store.put({ ...document, signed })], signal)
 }
 
-/** Deletes a document together with its sources, its history and its pictures. */
+/** Every request, in no order. */
+export async function listRequests(): Promise<RequestRecord[]> {
+  return (await database()).getAll('requests')
+}
+
+export async function getRequest(id: string): Promise<RequestRecord | undefined> {
+  return (await database()).get('requests', id)
+}
+
+export async function getRequestOf(documentId: string): Promise<RequestRecord | undefined> {
+  return (await database()).getFromIndex('requests', 'documentId', documentId)
+}
+
+/**
+ * Keeps a request that has gone on, with the document it belongs to. `was` is the digest of the file it was judged
+ * against, or nothing for one that wasn't kept yet. Refused when another tab took one meanwhile, so none is overwritten.
+ */
+export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: string | undefined, signal?: AbortSignal): Promise<void> {
+  await checkSpace(request.pdf.size)
+  const tx = (await database()).transaction(['requests', 'documents'], 'readwrite')
+  const [documents, requests] = [tx.objectStore('documents'), tx.objectStore('requests')]
+  const [known, document] = await Promise.all([requests.get(request.id), documents.get(request.documentId)])
+  if (!document || known?.digest !== was || (known && known.documentId !== request.documentId)) {
+    await tx.done
+    throw new StoreError(document ? 'changed' : 'gone')
+  }
+  const updatedAt = await nextTime(documents)
+  await commit(tx, [() => requests.put(request), () => documents.put({ ...document, updatedAt })], signal)
+}
+
+/** Notes that this very file was sent on. */
+export async function setSent(id: string, digest: string): Promise<void> {
+  const tx = (await database()).transaction('requests', 'readwrite')
+  const known = await tx.store.get(id)
+  if (known?.digest === digest) await tx.store.put({ ...known, sentAt: Date.now() })
+  await tx.done
+}
+
+/** Deletes a document together with its sources, its history, its pictures and its request. */
 export async function deleteDocument(id: string): Promise<void> {
-  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures'], 'readwrite')
-  const sources = tx.objectStore('sources')
-  const keys = await sources.index('documentId').getAllKeys(id)
+  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures', 'requests'], 'readwrite')
+  const [sources, requests] = [tx.objectStore('sources'), tx.objectStore('requests')]
+  const [keys, asked] = await Promise.all([sources.index('documentId').getAllKeys(id), requests.index('documentId').getAllKeys(id)])
   await Promise.all([
     ...keys.map((key) => sources.delete(key)),
+    ...asked.map((key) => requests.delete(key)),
     tx.objectStore('documents').delete(id),
     tx.objectStore('history').delete(id),
     tx.objectStore('pictures').delete(picturesOf(id)),
@@ -496,12 +563,12 @@ export async function replaceCertificate(made: CertificateRecord, was: Certifica
   await commit(tx, [() => tx.store.put(made, 'me')])
 }
 
-const STORES = ['sources', 'documents', 'history', 'pictures', 'signatures', 'profile', 'certificate'] as const
+const STORES = ['sources', 'documents', 'history', 'pictures', 'signatures', 'profile', 'certificate', 'requests'] as const
 
 /** Everything, all from the same moment. */
 export async function readEverything(): Promise<Everything> {
   const tx = (await database()).transaction(STORES)
-  const [sources, documents, history, pictures, signatures, profile, certificate] = await Promise.all([
+  const [sources, documents, history, pictures, signatures, profile, certificate, requests] = await Promise.all([
     tx.objectStore('sources').getAll(),
     tx.objectStore('documents').getAll(),
     tx.objectStore('history').getAll(),
@@ -509,13 +576,15 @@ export async function readEverything(): Promise<Everything> {
     tx.objectStore('signatures').getAll(),
     tx.objectStore('profile').get('me'),
     tx.objectStore('certificate').get('me'),
+    tx.objectStore('requests').getAll(),
   ])
-  return { sources, documents, history, pictures, signatures, profile, certificate }
+  return { sources, documents, history, pictures, signatures, profile, certificate, requests }
 }
 
 /**
  * Puts all of this in place of all there is, or changes nothing. Every other tab loads again by itself, and this one has
- * to. What there is makes room for it, so whether it fits is for the write to say.
+ * to. A request that is as far along here stays as it is here, as a turn can't be made again. What there is makes room
+ * for it, so whether it fits is for the write to say.
  */
 export async function replaceEverything({ profile, certificate, ...all }: Everything): Promise<void> {
   const tx = (await database()).transaction(STORES, 'readwrite')
@@ -526,6 +595,13 @@ export async function replaceEverything({ profile, certificate, ...all }: Everyt
     const later = Math.max(0, (nextRevision.get(document.id) ?? 0) - revision)
     return { ...document, revision: revision + later, ...(signed && { signed: { ...signed, revision: signed.revision + later } }) }
   })
+  const here = await tx.objectStore('requests').getAll()
+  const requests = all.requests.map((request) => {
+    const known = here.find(({ id }) => id === request.id)
+    return known && known.turns >= request.turns ? { ...known, documentId: request.documentId } : request
+  })
+  // Its document may have been backed up before its request was kept.
+  requests.push(...here.filter(({ id, documentId, turns }) => turns && all.documents.some((document) => document.id === documentId) && !requests.some((request) => request.id === id || request.documentId === documentId)))
   await commit(tx, [
     ...STORES.map((name) => () => tx.objectStore(name).clear()),
     ...all.sources.map((record) => () => tx.objectStore('sources').put(record)),
@@ -533,6 +609,7 @@ export async function replaceEverything({ profile, certificate, ...all }: Everyt
     ...all.history.map((record) => () => tx.objectStore('history').put(record)),
     ...all.pictures.map((record) => () => tx.objectStore('pictures').put(record)),
     ...all.signatures.map((record) => () => tx.objectStore('signatures').put(record)),
+    ...requests.map((record) => () => tx.objectStore('requests').put(record)),
     ...(profile ? [() => tx.objectStore('profile').put(profile, 'me')] : []),
     ...(certificate ? [() => tx.objectStore('certificate').put(certificate, 'me')] : []),
   ])

@@ -46,6 +46,7 @@ import { boxFor, DATE_FORMATS, loadTextFont, roomBelow, textOf, today } from '@/
 import { beside, copyBeside, onSheets, sheetsOf } from '@/lib/edit/together'
 import { INKS, openPicture } from '@/lib/ink'
 import { PdfView, type OpenPdf } from '@/lib/render'
+import { isSame } from '@/lib/request/ask'
 import type { FieldKind } from '@/lib/request/layer'
 import {
   getProfile,
@@ -59,6 +60,7 @@ import {
 } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, explainPhoto, finishDocument, makeRequest, openDocument, openPages } from '@/opening'
+import { keepSent } from '@/requests'
 import { AskBar } from '@/screens/AskBar'
 import { DrawOnPage } from '@/screens/DrawOnPage'
 import { FormFields } from '@/screens/FormFields'
@@ -1218,6 +1220,7 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
           profile={profile}
           onProfile={keepProfile}
           make={(what, signal) => makeRequest(shown.record, shown.pdf, shown.editor.revision, what, signal)}
+          onSent={({ pdf, manifest }) => keepSent({ pdf, manifest }, shown.record.pages.length, !isSame(manifest.people[0], manifest.sender))}
           onShow={showItems}
           onClose={() => setSendOpen(false)}
           onClosed={() => finishButton.current?.focus()}

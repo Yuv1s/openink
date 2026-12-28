@@ -34,6 +34,7 @@ const good = () => ({
   history: [{ documentId: 'd1', undo: [[{ at: 0, after: date }], { pages: [], items: [{ at: 1, before: mark }] }, { field: 'person.name', after: 'Jane' }, { people: { before: [], after: [ann] }, items: [] }] as unknown[], redo: [] as unknown[] }],
   pictures: [{ id: 'pic', documentId: 'd1', png: png as unknown }],
   signatures: [{ id: 'g', kind: 'signature', source: 'draw', ink: '#1a1a1a', png: png as unknown, width: 10, height: 5, isDefault: true, createdAt: 1 }],
+  requests: [{ id: '0123456789abcdef0123456789abcdef', documentId: 'd1', people: [{ name: 'Ann', email: '' }] as unknown[], turns: 1, pdf, digest: 'ab'.repeat(32), here: true, sentAt: 5 as unknown }],
   profile: { name: 'Jane', idLine: false } as unknown,
 })
 const broken = (change: (records: ReturnType<typeof good>) => void) => {
@@ -89,6 +90,11 @@ test.each<[string, Parameters<typeof broken>[0]]>([
   ['a field to come back to that is far too long', ({ history }) => (history[0].undo = [{ field: 'person.name', before: 'a'.repeat(20_001) }])],
   ['more filled in than anyone types', ({ documents }) => (documents[0].formValues = Object.fromEntries(Array.from({ length: 101 }, (_, n) => [`f${n}`, 'a'.repeat(10_000)])))],
   ['a field to come back to that is no text', ({ history }) => (history[0].undo = [{ field: 'person.name', before: 1 }])],
+  ['a request of a document that is not there', ({ requests }) => (requests[0].documentId = 'gone')],
+  ['two requests of one document', ({ requests }) => requests.push({ ...requests[0], id: 'f'.repeat(32) })],
+  ['a request that asks nobody', ({ requests }) => (requests[0].people = [])],
+  ['a request whose digest is none', ({ requests }) => (requests[0].digest = 'AB')],
+  ['a request sent at no time', ({ requests }) => (requests[0].sentAt = 'today')],
   ['a profile that is a list', (all) => (all.profile = [])],
 ])('refuses %s', (_, change) => {
   expect(broken(change)).toThrow(expect.objectContaining({ reason: 'broken' }))

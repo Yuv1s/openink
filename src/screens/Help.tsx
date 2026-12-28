@@ -42,7 +42,20 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
       { question: 'How do I change or delete my signature?', answer: <p><a className={LINK} href="#/settings">Settings</a> has your signatures and initials. Documents you've already placed them in don't change.</p> },
       {
         question: 'Can I send it to someone else to sign?',
-        answer: <p>Not from OpenInk yet. Finish your copy and send it yourself, by email for example. If the other person adds to it, your seal can show the file as changed.</p>,
+        answer: <ol className="list-decimal space-y-2 pl-5">
+          <li>Open the PDF and choose Ask others to sign. Add each person in the order they should sign.</li>
+          <li>Place the fields each of them has to fill in, then choose Send.</li>
+          <li>Save or share the PDF. OpenInk has no server, so it goes from your own email or messages, and you attach the file yourself.</li>
+          <li>They open it in OpenInk, sign, and send it on. Nobody needs an account.</li>
+        </ol>,
+      },
+      {
+        question: 'How do I see who has signed?',
+        answer: <p>Home says whose turn it is. OpenInk only knows what is in the files you open, so when a signed PDF comes back to you, open it here and Home moves on. To ask again, open it and choose Remind. <a className={LINK} href="#/verify">Verify</a> lists who signed and when, and gives you the PDF as each person signed it.</p>,
+      },
+      {
+        question: 'Does OpenInk check who signed?',
+        answer: <p>No. It checks that each person only filled in their own fields and that nothing else changed. Anyone who has the file can sign as the person it names. If it matters, ask them by phone.</p>,
       },
     ],
   },

@@ -19,8 +19,9 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Welcome } from '@/components/Welcome'
 import { ago } from '@/lib/ago'
 import { download } from '@/lib/download'
+import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
-import { deleteDocument, getDocument, getSources, isPersisted, isSigned, listDocuments, type DocumentRecord } from '@/lib/store'
+import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listRequests, type DocumentRecord, type RequestRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { explain, forget, importFile, OpenError, signedName } from '@/opening'
 import { isNew, setNew } from '@/welcome'
@@ -29,10 +30,12 @@ import { isNew, setNew } from '@/welcome'
 const signedCopy = (document: DocumentRecord) => (isSigned(document) ? document.signed?.pdf : undefined)
 
 // Without a signed copy, what there is to download is the file as it came.
-async function save(shown: DocumentRecord) {
-  const document = await getDocument(shown.id) // another tab may have changed or deleted it
+async function save(shown: DocumentRecord, asked?: RequestRecord) {
+  const [document, request] = await Promise.all([getDocument(shown.id), getRequestOf(shown.id)]) // another tab may have changed or deleted it
   if (!document) throw new OpenError('gone')
   const { id, title, baseId } = document
+  if (request?.digest !== asked?.digest) throw new OpenError('moved-on')
+  if (request) return download(request.pdf, request.turns ? signedName(title) : `${title} - to sign.pdf`)
   const copy = signedCopy(document)
   if (!copy !== !signedCopy(shown)) throw new OpenError('moved-on')
   if (copy) return download(copy, signedName(title))
@@ -42,9 +45,18 @@ async function save(shown: DocumentRecord) {
   download(source.bytes, `${title}.pdf`)
 }
 
+/** How far a request is, in a few words. Only a file that was judged gets a record (D76). */
+function progressOf({ people, turns, here, sentAt }: RequestRecord) {
+  const next = people.at(turns)
+  const signed = `${turns} of ${people.length} signed`
+  if (!next) return signed
+  return here && sentAt ? `Waiting for ${readable(next.name)} · ${signed}` : `${readable(next.name)}'s turn · ${signed}`
+}
+
 /** S1: open a PDF, or go back to a recent one. */
 export function Home() {
   const [documents, setDocuments] = useState<DocumentRecord[]>([])
+  const [requests, setRequests] = useState<ReadonlyMap<string, RequestRecord>>(new Map())
   const [atRisk, setAtRisk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [openError, setOpenError] = useState<string>()
@@ -61,9 +73,10 @@ export function Home() {
   useCommands(() => [{ name: 'Open a PDF', icon: FileUp, run: () => fileInput.current?.click() }])
 
   useEffect(() => {
-    listDocuments().then(
-      (documents) => {
+    listAll().then(
+      ([documents, requests]) => {
         setDocuments(documents)
+        setRequests(requests)
         setWelcoming(!documents.length && isNew())
       },
       (error: unknown) => setOpenError(explain(error)),
@@ -162,10 +175,13 @@ export function Home() {
                 <RecentCard
                   key={document.id}
                   document={document}
+                  request={requests.get(document.id)}
                   onDownload={() =>
                     void tryRecent(() =>
-                      save(document).catch(async (error: unknown) => {
-                        setDocuments(await listDocuments())
+                      save(document, requests.get(document.id)).catch(async (error: unknown) => {
+                        const [documents, now] = await listAll()
+                        setDocuments(documents)
+                        setRequests(now)
                         throw error
                       }),
                     )
@@ -190,16 +206,22 @@ export function Home() {
   )
 }
 
+const listAll = async () => {
+  const [documents, requests] = await Promise.all([listDocuments(), listRequests()])
+  return [documents, new Map(requests.map((request) => [request.documentId, request]))] as const
+}
+
 interface RecentCardProps {
   document: DocumentRecord
+  request?: RequestRecord
   onDownload: () => void
   onDelete: () => void
 }
 
 // A row on a phone, a card with a bigger picture from sm up. The link covers it all; the buttons sit above it.
-function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
+function RecentCard({ document, request, onDownload, onDelete }: RecentCardProps) {
   const { id, title, thumbnail, updatedAt, signed } = document
-  const what = signedCopy(document) ? 'Download signed copy' : 'Download original'
+  const what = request ? (request.turns ? 'Download signed copy' : 'Download the PDF to sign') : signedCopy(document) ? 'Download signed copy' : 'Download original'
   return (
     <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
       <div className="h-16 w-14 shrink-0 overflow-hidden rounded-md bg-muted px-1.5 pt-1.5 sm:h-40 sm:w-full sm:rounded-none sm:px-8 sm:pt-6">
@@ -213,8 +235,8 @@ function RecentCard({ document, onDownload, onDelete }: RecentCardProps) {
         <a href={`#/doc/${id}`} title={title} className="block truncate text-sm font-medium outline-none after:absolute after:inset-0">
           {title}
         </a>
-        <p className="mt-0.5 truncate text-xs text-muted-foreground tabular-nums">
-          {signed && isSigned(document) ? `Signed · ${ago(signed.createdAt)}` : `Draft · ${ago(updatedAt)}`}
+        <p className={cn('mt-0.5 text-xs text-muted-foreground tabular-nums', request ? '[overflow-wrap:anywhere]' : 'truncate')}>
+          {request ? progressOf(request) : signed && isSigned(document) ? `Signed · ${ago(signed.createdAt)}` : `Draft · ${ago(updatedAt)}`}
         </p>
       </div>
       <div className="relative flex shrink-0 sm:absolute sm:top-2 sm:right-2 sm:gap-1 sm:transition-opacity sm:duration-150 sm:ease-out sm:pointer-fine:opacity-0 sm:pointer-fine:group-focus-within:opacity-100 sm:pointer-fine:group-hover:opacity-100">

@@ -854,6 +854,33 @@ test("a restored document can't be written over by a tab that still has the old 
   expect(reason).toBe('changed')
 })
 
+test('of two tabs that take a request on at once, one does, and it goes with its document', async ({ page }) => {
+  await open(page)
+  const said = await page.evaluate(async (bytes) => {
+    const { addDocument, deleteDocument, getRequest, listRequests, readEverything, replaceEverything, setSent, takeRequest } = window.store
+    const id = '0123456789abcdef0123456789abcdef'
+    const file = (turns: number, digest: string) => ({ id, people: [{ name: 'Ann', email: '' }, { name: 'Bob', email: '' }], turns, pdf: new Blob([digest]), digest, here: false })
+    const add = () => addDocument('Lease.pdf', new Uint8Array(bytes), 1, file(0, 'a'))
+    const documentId = await add()
+    const again = await window.reasonOf(add)
+    const old = await readEverything()
+    const both = await Promise.all(['b', 'c'].map((digest) => window.reasonOf(() => takeRequest({ ...file(1, digest), documentId }, 'a'))))
+    await setSent(id, 'a') // of the file from before, so it says nothing of this one
+    const kept = await getRequest(id)
+    await replaceEverything(old) // from before that turn
+    const restored = await getRequest(id)
+    await replaceEverything({ ...old, requests: [{ ...file(1, 'c'), documentId }] }) // as far along, another way
+    const forked = await getRequest(id)
+    await replaceEverything({ ...old, requests: [] }) // from before it was kept
+    const without = await getRequest(id)
+    await deleteDocument(documentId)
+    const gone = await window.reasonOf(() => takeRequest({ ...file(1, 'd'), documentId }, undefined))
+    return { again, both, kept, restored, forked, without, gone, left: await listRequests(), documents: (await window.store.listDocuments()).length }
+  }, PDF)
+  expect(said).toMatchObject({ again: 'changed', both: ['none', 'changed'], kept: { turns: 1, digest: 'b' }, restored: { turns: 1, digest: 'b' }, forked: { digest: 'b' }, without: { digest: 'b' }, gone: 'gone', left: [], documents: 0 })
+  expect(said.kept!.sentAt).toBeUndefined()
+})
+
 test('a certificate that another tab has kept under a new passphrase is not replaced unseen', async ({ page }) => {
   await open(page)
   const reasons = await page.evaluate(async () => {

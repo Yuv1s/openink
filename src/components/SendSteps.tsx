@@ -13,7 +13,7 @@ const list = (names: string[]) => new Intl.ListFormat('en').format(names)
 const appUrl = () => new URL('.', window.location.href).href
 
 /** Who a request goes to once this many people have signed it, and what is said about that. */
-function goesTo({ title, sender, people }: Manifest, done: number, code: string) {
+function goesTo({ title, sender, people }: Manifest, done: number, code: string, again: boolean) {
   const about = { title, sender: sender.name, code, app: appUrl() }
   const last = people.at(done - 1)
   if (done === people.length) {
@@ -33,10 +33,10 @@ function goesTo({ title, sender, people }: Manifest, done: number, code: string)
   return {
     to: next,
     mine,
-    heading: mine ? 'You sign first' : `Now send it to ${readable(next.name)}`,
-    says: `${mine ? 'Save the PDF, open it in OpenInk and sign it.' : 'OpenInk has no server, so it goes from you.'} ${after}`,
+    heading: mine ? 'You sign first' : again ? `Remind ${readable(next.name)}` : `Now send it to ${readable(next.name)}`,
+    says: `${mine ? 'Save the PDF, then open it from Home and sign it.' : 'OpenInk has no server, so it goes from you.'} ${after}`,
     name: `${title} - to sign.pdf`,
-    message: messageFor({ ...about, to: next.name }),
+    message: messageFor({ ...about, to: next.name, again }),
   }
 }
 
@@ -46,6 +46,8 @@ interface SendStepsProps {
   /** How many people have signed it. */
   done: number
   code: string
+  /** It was sent to them before. */
+  again?: boolean
   /** What there is to know about the file first. */
   children?: ReactNode
   /** The person has the file. */
@@ -54,8 +56,8 @@ interface SendStepsProps {
 }
 
 /** How a request gets to whoever is next, in a dialog. */
-export function SendSteps({ pdf, manifest, done, code, children, onHanded, onClose }: SendStepsProps) {
-  const { to, mine, heading, says, name, message } = goesTo(manifest, done, code)
+export function SendSteps({ pdf, manifest, done, code, again = false, children, onHanded, onClose }: SendStepsProps) {
+  const { to, mine, heading, says, name, message } = goesTo(manifest, done, code, again)
   const title = useRef<HTMLHeadingElement>(null)
   const [said, setSaid] = useState('')
   useEffect(() => title.current?.focus(), [])
@@ -114,7 +116,7 @@ export function SendSteps({ pdf, manifest, done, code, children, onHanded, onClo
         <p>
           Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
         </p>
-        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.</p>
+        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.{done > 0 && " It stands for the PDF as it was first sent, not for signatures added since."}</p>
       </div>
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
         {said}

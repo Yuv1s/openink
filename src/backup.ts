@@ -3,7 +3,8 @@ import { mustBeCertificate, mustBeRecords, type PortableCertificate } from './li
 import { BackupError, openBackup, sealBackup } from './lib/backup/file'
 import { pack, unpack } from './lib/backup/pack'
 import { CertificateError } from './lib/sign/problem'
-import { readEverything, replaceCertificate, replaceEverything, VERSION, type CertificateRecord } from './lib/store'
+import { readEverything, replaceCertificate, replaceEverything, VERSION, type CertificateRecord, type RequestRecord } from './lib/store'
+import { judge, recordOf } from './requests'
 
 const wipe = (certificate?: PortableCertificate) => certificate?.kind === 'self' && certificate.pkcs8.fill(0)
 
@@ -33,10 +34,23 @@ export async function checkBackup(file: Blob, passphrase: string): Promise<Check
   if (typeof held?.store !== 'number' || typeof held.madeAt !== 'number') throw new BackupError('broken')
   // shortcut: every backup so far is of the version it is restored to. One from before a change of shape has to be changed too, once there is one.
   if (held.store > VERSION) throw new BackupError('newer')
-  const { madeAt, records } = held
+  const { madeAt } = held
+  const records: unknown = held.store < 8 && typeof held.records === 'object' ? { ...held.records, requests: [] } : held.records // from before there were any
   mustBeRecords(records)
+  for (const request of records.requests) await mustBeJudged(request)
   const certificate = held.certificate === undefined ? undefined : await certificateIn(held.certificate)
   return { madeAt, documents: records.documents.length, restore: () => replaceEverything({ ...records, certificate }) }
+}
+
+/** What a backup says of a request is only taken when its file says the same, or "2 of 2 signed" would be anybody's to write. */
+async function mustBeJudged(request: RequestRecord) {
+  const bytes = new Uint8Array(await request.pdf.arrayBuffer())
+  const judged = await judge(bytes).catch((cause: unknown) => {
+    throw new BackupError('unchecked', { cause })
+  })
+  const { id, people, turns, digest } = judged ? await recordOf(bytes, { manifest: judged.manifest, turns: judged.turns.length }, false) : {}
+  if (id !== request.id || turns !== request.turns || digest !== request.digest || people?.length !== request.people.length) throw new BackupError('broken')
+  if (!people.every(({ name, email }, at) => name === request.people[at].name && email === request.people[at].email)) throw new BackupError('broken')
 }
 
 const orBroken = (cause: unknown) => {
@@ -78,6 +92,8 @@ export function whyNotBackup({ reason }: BackupError): string {
       return 'This backup is from a newer OpenInk. Reload the app to update it, then try again.'
     case 'wrong-passphrase':
       return "This passphrase doesn't open the backup. Check it, or the file may be damaged."
+    case 'unchecked':
+      return "OpenInk couldn't finish checking this backup, so it left everything as it was. Try again."
     case 'broken':
       return 'This backup is damaged or incomplete, so OpenInk left everything as it was.'
   }

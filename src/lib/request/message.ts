@@ -1,6 +1,14 @@
+import { readable } from '../outside'
 import type { Person } from './layer'
 
 // What goes with a request to the person whose turn it is (BUILDPLAN §11). It leaves from their own mail or share sheet.
+
+const isOther = (a: string, b: string) => a.trim().toLowerCase() !== b.trim().toLowerCase()
+/** Whom a certificate names, where that isn't the person who was asked: whoever holds the file can sign as them. */
+export function namedOtherwise(asked: Omit<Person, 'id'>, signer: Omit<Person, 'id'> | undefined) {
+  if (!signer || !(isOther(asked.name, signer.name) || (asked.email && signer.email && isOther(asked.email, signer.email)))) return ''
+  return `certificate says “${readable(signer.name) || 'no name'}”${signer.email && ` (${readable(signer.email)})`}.`
+}
 
 const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ' // without I, L, O and U, which are misread or misheard
 
@@ -29,10 +37,12 @@ interface Asks {
   code: string
   /** Where OpenInk is. */
   app: string
+  /** They were asked before. */
+  again?: boolean
 }
 
-export const messageFor = ({ title, sender, to, code, app }: Asks): Message => ({
-  subject: `Please sign: ${short(title)}`,
+export const messageFor = ({ title, sender, to, code, app, again }: Asks): Message => ({
+  subject: `${again ? 'Reminder, please sign' : 'Please sign'}: ${short(title)}`,
   body: `Hi ${to},
 
 ${sender} asks you to sign “${short(title)}”.

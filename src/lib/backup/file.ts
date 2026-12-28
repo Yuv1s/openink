@@ -13,7 +13,7 @@ const ROUNDS = 600_000
 export const KINDS = { everything: 1, certificate: 2 } as const
 export type BackupKind = keyof typeof KINDS
 
-export type BackupProblem = 'not-backup' | 'newer' | 'wrong-passphrase' | 'broken' | 'too-large'
+export type BackupProblem = 'not-backup' | 'newer' | 'wrong-passphrase' | 'broken' | 'too-large' | 'unchecked'
 
 export class BackupError extends Error {
   readonly reason: BackupProblem

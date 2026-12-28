@@ -116,6 +116,18 @@ const everything = shape({
       createdAt: number,
     }),
   ),
+  requests: list(
+    shape({
+      id: (value) => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value),
+      documentId: id,
+      people: both(list(shape({ name: text, email: text }), MOST_PEOPLE), (people) => (people as unknown[]).length > 0),
+      turns: count,
+      pdf: file('application/pdf'),
+      digest: (value) => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value),
+      here: yes,
+      sentAt: maybe(number),
+    }),
+  ),
   profile: maybe(
     shape({
       ...(Object.fromEntries(['name', 'email', 'company', 'title', 'initials'].map((field) => [field, maybe(text)])) as Record<'name', Check>),
@@ -176,14 +188,15 @@ const eachOnce = <T,>(records: readonly T[], keyOf: (record: T) => string) => ne
 /** Throws BackupError unless these are records as OpenInk keeps them. */
 export function mustBeRecords(value: unknown): asserts value is Records {
   if (everything(value)) {
-    const { sources, documents, pictures, history, signatures } = value as Records
+    const { sources, documents, pictures, history, signatures, requests } = value as Records
     const idOf = ({ id }: { id: string }) => id
     const pictureOf = ({ id, documentId }: { id: string; documentId: string }) => `${documentId} ${id}`
     const files = new Map(sources.map((source) => [source.id, source]))
     const shown = new Set(pictures.map(pictureOf))
     const steps = new Map(history.map(({ documentId, undo, redo }) => [documentId, [...undo, ...redo]]))
-    const once = [sources, documents, signatures].every((all) => eachOnce<{ id: string }>(all, idOf)) && eachOnce(pictures, pictureOf) && eachOnce(history, ({ documentId }) => documentId)
-    if (once && documents.every((document) => isWhole(document, steps.get(document.id) ?? [], files, shown))) return
+    const once = [sources, documents, signatures, requests].every((all) => eachOnce<{ id: string }>(all, idOf)) && eachOnce(pictures, pictureOf) && [history, requests].every((all) => eachOnce<{ documentId: string }>(all, ({ documentId }) => documentId))
+    const known = new Set(documents.map(idOf))
+    if (once && requests.every(({ documentId }) => known.has(documentId)) && documents.every((document) => isWhole(document, steps.get(document.id) ?? [], files, shown))) return
   }
   throw new BackupError('broken')
 }

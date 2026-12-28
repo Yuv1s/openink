@@ -2,10 +2,14 @@ import { readFileSync } from 'node:fs'
 import { PDFDocument, PDFHexString, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test, type Page } from '@playwright/test'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
+import { openBackup, sealBackup } from '../../src/lib/backup/file'
+import { pack, unpack } from '../../src/lib/backup/pack'
 import { makeRequest } from '../../src/lib/request/base'
 import { judgeRequest } from '../../src/lib/request/judge'
 import type { Manifest, RequestField } from '../../src/lib/request/layer'
 import { codeOf } from '../../src/lib/request/message'
+import { addTurn } from '../../src/lib/request/turn'
+import { createSelfSignedCertificate } from '../../src/lib/sign'
 
 // Asking others to sign (BUILDPLAN §11), in the app as built: a request is made and sent by mouse, keyboard and touch,
 // and what comes out is judged as whoever opens it does.
@@ -53,7 +57,7 @@ const tool = (page: Page, name: string) => page.getByRole('region', { name: 'Fie
 const people = (page: Page) => page.getByRole('dialog', { name: 'Who needs to sign?' })
 const person = (page: Page, at: number) => people(page).getByRole('listitem').nth(at - 1)
 const sending = (page: Page) => page.getByRole('dialog', { name: 'Send for signing' })
-const field = (page: Page, name: string) => page.getByRole('button', { name })
+const field = (page: Page, name: string | RegExp) => page.getByRole('button', { name })
 async function saved(page: Page) {
   await page.waitForTimeout(350) // the app goes on saying "Saved" for the first 300 ms of a save
   await expect(page.getByText('Saved', { exact: true })).toBeAttached()
@@ -381,17 +385,17 @@ test('a request is signed by one person, sent on, signed by the next and sent ba
 
   // It is kept, and says that it goes on from here.
   await button(page, 'Done').click()
-  await expect(page.getByText('Bob has signed.')).toBeVisible()
+  await expect(page.getByText('Waiting for Cid Ray.')).toBeVisible()
   await page.reload()
-  await expect(page.getByText('Bob has signed.')).toBeVisible()
-  await button(page, 'Send it on').click()
-  await expect(page.getByRole('dialog', { name: 'Now send it to Cid Ray' })).toContainText(code)
+  await expect(page.getByText('Waiting for Cid Ray.')).toBeVisible()
+  await button(page, 'Remind Cid Ray').click()
+  await expect(page.getByRole('dialog', { name: 'Remind Cid Ray' })).toContainText(code)
+  await expect(page.getByRole('link', { name: 'Write the email' })).toHaveAttribute('href', /^mailto:cid@example\.com\?subject=Reminder/)
   await button(page, 'Done').click()
 
-  // The next one, here on a device that has a certificate with another name.
+  // The next one, here on the same device, which has a certificate with another name.
   await receive(page, bobs.bytes)
-  await expect(intro(page, 'Cid Ray')).toContainText('Signed so far: Bob.')
-  await button(page, 'Continue').click()
+  await button(page, 'Continue as Cid Ray').click()
   await expect(mine(page, /./)).toHaveCount(1)
   await mine(page, 'Signature, page 1').click()
   await page.getByRole('dialog').getByRole('button', { name: /New|another/i }).first().click()
@@ -406,8 +410,10 @@ test('a request is signed by one person, sent on, signed by the next and sent ba
   expect(all.turns.map(({ personId }) => personId)).toEqual(['p1', 'p2'])
   expect(Buffer.from(all.bytes.subarray(0, bobs.bytes.length)).equals(Buffer.from(bobs.bytes))).toBe(true)
 
-  // Whoever asked opens it.
+  // Whoever asked opens it, where it wasn't signed.
   await button(page, 'Done').click()
+  await page.goto('/#/')
+  await removeAll(page)
   await receive(page, all.bytes)
   await expect(page.getByText('Everyone has signed.')).toBeVisible()
   expect((await signed(page, () => button(page, 'Save the PDF').click())).bytes).toEqual(all.bytes)
@@ -515,11 +521,20 @@ test('a check that could not be finished says nothing of the file', async ({ pag
   await expect(page.getByText('Everyone has signed.')).toBeVisible()
   await failing(true)
   await page.reload()
-  await expect(page.getByRole('alert')).toContainText("OpenInk couldn't check it just now")
+  await expect(page.getByRole('alert')).toContainText("OpenInk couldn't check the signed copy of this PDF.")
   await expect(button(page, 'Open it as a PDF')).toHaveCount(0)
   await failing(false)
   await page.reload()
   await expect(page.getByText('Everyone has signed.')).toBeVisible()
+
+  // The same file again while it can't be checked is a document of its own, which isn't said to be signed separately.
+  await failing(true)
+  await page.goto('/#/')
+  await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: 'Again.pdf', mimeType: 'application/pdf', buffer })
+  await expect(page.getByRole('alert')).toContainText("OpenInk couldn't check it just now")
+  await failing(false)
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText('You already have this PDF here as another document.')
 })
 
 test('a signed PDF there is no room for is asked to be saved before leaving', async ({ page }) => {
@@ -580,4 +595,231 @@ test.describe('on a phone, signing', () => {
     expect((await signed(page, () => button(page, 'Save the PDF').tap())).turns).toHaveLength(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375)
   })
+})
+
+// Following a request that goes from one to the next and comes back.
+
+const TICKS: Partial<RequestField>[] = ['p1', 'p2'].map((personId, at) => ({ personId, type: 'checkbox', rect: [72, 440 - at * 40, 90, 458 - at * 40] }))
+/** The file after this person, 1 or 2, ticked their boxes, with a certificate in this name. */
+async function ticked(file: Uint8Array, request: Manifest, who: 1 | 2, name = request.people[who - 1].name) {
+  const { id: personId, email } = request.people[who - 1]
+  const { keyPair, certificate } = await createSelfSignedCertificate({ name, email, keyType: 'p-256' })
+  const filled = request.fields.filter((field) => field.personId === personId).map(({ id }) => ({ id, on: true }))
+  return addTurn(file, request, { personId, at: new Date(`2026-12-28T0${who}:02:03Z`), consent: 'I agree.', filled }, keyPair.privateKey, [certificate])
+}
+const cards = (page: Page) => page.getByRole('region', { name: 'Recent' }).getByRole('listitem')
+/** Deletes the one document there is. */
+async function removeAll(page: Page) {
+  await cards(page).getByRole('button', { name: /^Delete/ }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
+  await expect(page.getByRole('alertdialog')).toBeHidden() // Home can't be read behind it
+  await expect(cards(page)).toHaveCount(0)
+}
+const give = (page: Page, name: string, bytes: Uint8Array) =>
+  page.locator('input[type=file][accept*=pdf]').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(bytes) })
+
+test('what was sent is on Home, and goes on there as it comes back', async ({ page }) => {
+  await open(page)
+  await ask(page, ['Ann Lee', 'ann@example.com'], ['Bob', 'bob@example.com'])
+  for (const name of ['Ann Lee', 'Bob']) {
+    await page.getByLabel('Fields for', { exact: true }).selectOption(name)
+    await tool(page, 'Checkbox').click()
+    const paper = (await page.locator('canvas[data-page="1"]').boundingBox())!
+    await page.mouse.click(paper.x + paper.width / 2, paper.y + paper.height / (name === 'Bob' ? 2 : 3))
+    await expect(field(page, new RegExp(`^${name} · Checkbox`))).toBeVisible()
+  }
+  await saved(page)
+  await button(page, 'Send').click()
+  await sending(page).getByLabel('Your name').fill('Zoe Ink')
+  await sending(page).getByLabel('Your email').fill('zoe@example.com')
+  await button(page, 'Make the PDF').click()
+  const { bytes, manifest } = await sent(page)
+  await sent(page) // twice is still one
+  await button(page, 'Done').click()
+
+  await page.goto('/#/')
+  await expect(cards(page)).toHaveCount(2) // the draft, and what was sent
+  await expect(cards(page).first()).toContainText('Waiting for Ann Lee · 0 of 2 signed')
+  await expect(cards(page).last()).toContainText('Draft')
+
+  // It comes back after each of them, and the older ones and the same one change nothing.
+  const one = await ticked(bytes, manifest, 1)
+  const two = await ticked(one, manifest, 2)
+  for (const [file, says] of [[one, "Bob's turn · 1 of 2 signed"], [two, '2 of 2 signed'], [two, '2 of 2 signed'], [bytes, '2 of 2 signed']] as const) {
+    await page.goto('/#/')
+    await give(page, 'back.pdf', file)
+    await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
+    await expect(page.getByText('The PDF you opened is an older copy.')).toHaveCount(file === bytes ? 1 : 0)
+    await page.goto('/#/')
+    await expect(cards(page)).toHaveCount(2)
+    await expect(cards(page).filter({ hasText: 'signed' })).toContainText(says)
+  }
+  const downloading = page.waitForEvent('download')
+  await cards(page).filter({ hasText: 'signed' }).getByRole('button', { name: /Download signed copy/ }).click()
+  expect(new Uint8Array(readFileSync(await (await downloading).path()))).toEqual(two)
+})
+
+test('a file that grew another way is a second copy, also when two tabs take one each at once', async ({ page, context }) => {
+  // The digest is taken after a tab looked at what is here and before it writes, so there each waits for the other.
+  await context.addInitScript(() => {
+    const digest = SubtleCrypto.prototype.digest
+    SubtleCrypto.prototype.digest = async function (...of) {
+      if (sessionStorage.getItem('waits')) {
+        localStorage.setItem(sessionStorage.getItem('waits')!, 'here')
+        while (!(localStorage.getItem('first') && localStorage.getItem('second'))) await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+      return digest.apply(this, of)
+    }
+  })
+  const request = asked(TICKS)
+  const made = new Uint8Array(await makeRequest(await lease(), request))
+  await receive(page, made)
+  const other = await context.newPage()
+  await Promise.all([page, other].map((tab) => tab.goto('/#/')))
+  await page.evaluate(() => sessionStorage.setItem('waits', 'first'))
+  await other.evaluate(() => sessionStorage.setItem('waits', 'second'))
+  const files = [await ticked(made, request, 1), await ticked(made, request, 1)]
+  await Promise.all([give(page, 'first.pdf', files[0]), give(other, 'second.pdf', files[1])])
+  const refused = (tab: Page) => tab.getByRole('alert').filter({ hasText: 'is another copy of a PDF you already have here, signed separately' })
+  await expect.poll(async () => (await refused(page).count()) + (await refused(other).count())).toBe(1)
+  const lost = (await refused(page).count()) ? page : other
+  await expect(refused(lost)).toContainText(lost === page ? '“first.pdf”' : '“second.pdf”')
+
+  // The one that was kept is the other, whole.
+  await lost.reload()
+  await expect(cards(lost)).toHaveCount(1)
+  await expect(cards(lost)).toContainText("Cid Ray's turn · 1 of 2 signed")
+  const downloading = lost.waitForEvent('download')
+  await cards(lost).getByRole('button', { name: /Download signed copy/ }).click()
+  expect(new Uint8Array(readFileSync(await (await downloading).path()))).toEqual(files[lost === page ? 1 : 0])
+})
+
+test('two tabs that sign the same turn keep one', async ({ page, context }) => {
+  await receive(page, await makeRequest(await lease(), asked([TICKS[0]], ['Bob'])))
+  const other = await context.newPage()
+  await other.goto(page.url())
+  for (const tab of [page, other]) {
+    await button(tab, 'Continue').click()
+    await tab.getByRole('checkbox', { name: 'Checkbox, page 1' }).click()
+    await button(tab, 'Finish').click()
+  }
+  const finish = (tab: Page) => tab.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' })
+  await finish(page).click()
+  await expect(page.getByRole('dialog', { name: 'Now send it back to Zoe Ink' })).toBeVisible()
+  await finish(other).click()
+  await expect(other.getByRole('dialog')).toContainText('This document changed in another tab.')
+})
+
+for (const [how, first] of [['no longer checks out', true], ['is no longer a request', false]] as const) test(`a turn that ${how} is never opened as the PDF from before it`, async ({ page }) => {
+  const request = asked(TICKS)
+  const made = await makeRequest(await lease(), request)
+  await receive(page, await ticked(made, request, 1))
+  // As a failing disk would leave it.
+  await page.evaluate(
+    (first) =>
+      new Promise<void>((resolve, reject) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('requests', 'readwrite')
+          const all = tx.objectStore('requests').getAll()
+          all.onsuccess = () => tx.objectStore('requests').put({ ...all.result[0], pdf: new Blob([...(first ? [all.result[0].pdf] : []), 'more'], { type: 'application/pdf' }) })
+          tx.oncomplete = () => (opening.result.close(), resolve())
+          tx.onerror = () => reject(tx.error)
+        }
+      }),
+    first,
+  )
+  await page.reload()
+  await expect(page.getByRole('alert')).toContainText("OpenInk couldn't check the signed copy of this PDF.")
+  await expect(button(page, 'Open it as a PDF')).toHaveCount(0)
+})
+
+test('Verify says who signed, whom their certificate names, and gives the PDF as each signed it', async ({ page }) => {
+  const request = asked(TICKS)
+  const made = new Uint8Array(await makeRequest(await lease(), request))
+  const one = await ticked(made, request, 1, 'Mallory')
+  const two = await ticked(one, request, 2)
+  await page.goto('/#/verify')
+  const check = (bytes: Uint8Array) => page.locator('input[type=file]').setInputFiles({ name: 'Lease.pdf', mimeType: 'application/pdf', buffer: Buffer.from(bytes) })
+  await check(two)
+  await expect(page.getByRole('heading', { name: '2 of 2 signed', exact: true })).toBeVisible()
+  const bob = page.getByRole('listitem').filter({ hasText: 'bob@example.com' }).first()
+  await expect(bob).toContainText('by their own clock. Their certificate says “Mallory” (bob@example.com).')
+  await expect(page.getByRole('heading', { name: 'Valid, then signed by others' })).toBeVisible()
+  const downloading = page.waitForEvent('download')
+  await button(page, 'Save as signed by Bob').click()
+  const download = await downloading
+  expect(download.suggestedFilename()).toBe('Lease - as Bob signed it.pdf')
+  expect(new Uint8Array(readFileSync(await download.path()))).toEqual(one)
+
+  await check(made)
+  await expect(page.getByRole('heading', { name: '0 of 2 signed', exact: true })).toBeVisible()
+  await expect(page.getByText('Has not signed yet.')).toHaveCount(2)
+  const changed = await PDFDocument.load(made, { updateMetadata: false })
+  changed.getPage(0).drawText('and a pony', { x: 72, y: 100 })
+  await check(await changed.save({ useObjectStreams: false, updateFieldAppearances: false }))
+  await expect(page.getByRole('heading', { name: "Couldn't confirm who has signed" })).toBeVisible()
+  await expect(page.getByText(/of 2 signed/)).toHaveCount(0)
+
+  // The signing screen names the certificate too.
+  await receive(page, one)
+  await expect(intro(page, 'Cid Ray')).toContainText("Signed so far: Bob. Bob's certificate says “Mallory” (bob@example.com).")
+  await receive(page, two)
+  await expect(page.getByText("OpenInk can't confirm who signed. Bob's certificate says “Mallory”")).toBeVisible()
+})
+
+test('a backup has the requests, and an old one does not undo a newer turn', async ({ page }) => {
+  const request = asked(TICKS)
+  const made = new Uint8Array(await makeRequest(await lease(), request))
+  await receive(page, made)
+  const settings = async () => {
+    await page.goto('/#/settings')
+    await expect(page.getByRole('region', { name: 'Data', exact: true })).toBeVisible()
+  }
+  await settings()
+  await button(page, 'Back up everything').click()
+  const dialog = page.getByRole('dialog')
+  for (const field of await dialog.locator('input[type=password]').all()) await field.fill('correct horse battery')
+  const downloading = page.waitForEvent('download')
+  await dialog.getByRole('button', { name: 'Back up', exact: true }).click()
+  const file = await (await downloading).path()
+  type Held = { store: number; records: { requests?: { turns: number }[] } }
+  /** The backup, changed. */
+  const changed = async (change: (held: Held) => void) => {
+    const held = (await unpack(await openBackup('everything', new Blob([readFileSync(file)]), 'correct horse battery'))) as Held
+    change(held)
+    return Buffer.from(await (await sealBackup('everything', pack(held), 'correct horse battery')).arrayBuffer())
+  }
+  const choose = async (buffer: Buffer) => {
+    await settings()
+    await button(page, 'Restore a backup').click()
+    await dialog.getByLabel('Backup file').setInputFiles({ name: 'b.openink', mimeType: 'application/octet-stream', buffer })
+    await dialog.getByLabel('Backup passphrase').fill('correct horse battery')
+    await dialog.getByRole('button', { name: 'Check backup' }).click()
+  }
+  const restore = async (buffer = readFileSync(file)) => {
+    await choose(buffer)
+    await expect(dialog).toContainText('has 1 document.')
+    await dialog.getByRole('button', { name: 'Replace everything' }).click()
+    await expect(cards(page)).toHaveCount(1)
+  }
+  await receive(page, await ticked(made, request, 1))
+  await restore()
+  await expect(cards(page)).toContainText("Cid Ray's turn · 1 of 2 signed")
+  // Nor does one from before requests were kept.
+  await restore(
+    await changed((held) => {
+      held.store = 7
+      delete held.records.requests
+    }),
+  )
+  await expect(cards(page)).toContainText("Cid Ray's turn · 1 of 2 signed")
+  // What a backup says of a request has to be what its file says.
+  await choose(await changed(({ records }) => void (records.requests![0].turns = 2)))
+  await expect(dialog).toContainText('This backup is damaged or incomplete')
+  await page.goto('/')
+
+  await removeAll(page)
+  await restore()
+  await expect(cards(page)).toContainText("Bob's turn · 0 of 2 signed")
 })

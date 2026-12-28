@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { codeOf, declineFor, draftOf, isOneAddress, messageFor, returnFor } from '../src/lib/request/message'
+import { codeOf, declineFor, draftOf, isOneAddress, messageFor, namedOtherwise, returnFor } from '../src/lib/request/message'
 
 const asks = { title: 'Lease', sender: 'Ann Lee', to: 'Bob', code: 'ABCD-EFGH-JKMN', app: 'https://example.com/app/' }
+
+it('says whom a certificate names only where that is not who was asked', () => {
+  const bob = { name: 'Bob', email: 'bob@example.com' }
+  for (const signer of [undefined, bob, { name: ' bob', email: 'BOB@example.com' }, { name: 'Bob', email: '' }]) expect(namedOtherwise(bob, signer)).toBe('')
+  expect(namedOtherwise(bob, { ...bob, name: 'Mallory' })).toBe('certificate says “Mallory” (bob@example.com).')
+  expect(namedOtherwise(bob, { ...bob, email: 'bob@example.org' })).toBe('certificate says “Bob” (bob@example.org).')
+  expect(namedOtherwise(bob, { name: '', email: '' })).toBe('certificate says “no name”.')
+})
 
 describe('the check code', () => {
   it('is the first 60 bits of the SHA-256, in letters that are not misread', async () => {

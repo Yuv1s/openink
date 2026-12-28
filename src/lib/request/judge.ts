@@ -1,7 +1,7 @@
 import { PDFName, PDFRef } from '@cantoo/pdf-lib'
 import { clean } from '../export/write'
 import { loadPdf } from '../sign/pdf'
-import { sameBytes, verifyPdf } from '../sign/verify'
+import { sameBytes, verifyPdf, type CheckedSignature } from '../sign/verify'
 import { type Dict, isCount, isName, need, Ref, StrictPdf, Text, unpackTo, type Value } from '../sign/strict'
 import { withLayer } from './base'
 import { fieldName, type Manifest, type Person, sealName } from './layer'
@@ -16,8 +16,8 @@ export interface Judged {
   manifest: Manifest
   /** How many bytes were sent, before anybody signed. */
   sent: number
-  /** The turns so far, in their order. `end` is where the file ended then. */
-  turns: { personId: string; at: Date; consent: string; filled: Record<string, string | boolean>; end: number }[]
+  /** The turns so far, in their order. `end` is where the file ended then, and `signer` whom its certificate names, which anyone can make. */
+  turns: { personId: string; at: Date; consent: string; filled: Record<string, string | boolean>; end: number; signer?: CheckedSignature['signer'] }[]
 }
 
 /** What a request in a file comes to, or nothing when the file holds none. Throws at anything that OpenInk wouldn't write. */
@@ -59,12 +59,13 @@ export async function judgeRequest(bytes: Uint8Array): Promise<Judged | undefine
   if (turns.length) {
     const { signatures, problem } = await verifyPdf(bytes)
     need(!problem && signatures.length === turns.length)
-    const states = new Set(signatures.map(({ covers }) => covers?.state))
+    const signers = new Map(signatures.map(({ covers, signer }) => [covers?.state, signer]))
     for (const { status, later, covers } of signatures) {
       const isLast = covers?.state === turns.length + 1
       need(covers?.of === turns.length + 1 && (isLast ? status === 'valid' : status === 'changed' && later === 'signed'))
     }
-    need(turns.every((_, index) => states.has(index + 2))) // one for each, after the base
+    need(turns.every((_, index) => signers.has(index + 2))) // one for each, after the base
+    for (const [index, turn] of turns.entries()) turn.signer = signers.get(index + 2)
   }
   return { manifest, sent: base.length, turns }
 }

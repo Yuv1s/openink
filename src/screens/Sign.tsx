@@ -16,9 +16,10 @@ import { initialsOf, INKS } from '@/lib/ink'
 import { download } from '@/lib/download'
 import { readable } from '@/lib/outside'
 import { PdfView, type OpenPdf } from '@/lib/render'
-import { PERSON_INKS } from '@/lib/request/ask'
+import { isSame, PERSON_INKS } from '@/lib/request/ask'
 import type { RequestField } from '@/lib/request/layer'
 import { cleaned } from '@/lib/request/manifest'
+import { namedOtherwise } from '@/lib/request/message'
 import { paintSignature, paintText, pixelsOf, type Paper } from '@/lib/request/paint'
 import { getProfile, listSignatures, type NewSignature, type Profile } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -45,10 +46,14 @@ interface SignProps {
 
 /** Where a person fills in what a request asks of them, and can change nothing else (BUILDPLAN §11). */
 export function Sign({ request, onSigned }: SignProps) {
-  const { id, bytes, manifest, turns, code, signedHere, kept } = request
+  const { id, bytes, manifest, turns, code, here, sentAt, isNewer, kept } = request
   const { people, fields, sender } = manifest
   const person = people.at(turns.length)
   const last = turns.length ? people[turns.length - 1] : undefined
+  const signedHere = here && !!last
+  // Whether it is for this device to send on: not when the sender, who made it here, signs first.
+  const goesOn = here && !!(last || (person && !isSame(person, sender)))
+  const otherwise = turns.flatMap(({ signer }, at) => namedOtherwise(people[at], signer) && `${readable(people[at].name)}'s ${namedOtherwise(people[at], signer)}` || [])
   const scroller = useRef<HTMLDivElement>(null)
   const next = useRef<HTMLButtonElement>(null)
   const at = useRef<string>(undefined) // the field in hand
@@ -61,7 +66,10 @@ export function Sign({ request, onSigned }: SignProps) {
   const [page, setPage] = useState(1)
   const [filled, setFilled] = useState<ReadonlyMap<string, Filled>>(new Map())
   const [step, setStep] = useState<'look' | 'fill' | 'signed'>('look')
-  const [dialog, setDialog] = useState<'intro' | 'pick' | 'write' | 'finish' | 'decline' | 'send' | undefined>(person && !signedHere ? 'intro' : undefined)
+  const [dialog, setDialog] = useState<'intro' | 'pick' | 'write' | 'finish' | 'decline' | 'send' | undefined>(person && !goesOn ? 'intro' : undefined)
+  const [sent, setSent] = useState(!!sentAt)
+  const [again, setAgain] = useState(false) // as it was when the dialog opened, so its words stay
+  const [noticed, setNoticed] = useState<ReadonlySet<'newer' | 'who'>>(new Set())
   const [picking, setPicking] = useState<Picking>()
   const [writing, setWriting] = useState<RequestField>()
   const [hint, setHint] = useState('')
@@ -239,7 +247,7 @@ export function Sign({ request, onSigned }: SignProps) {
     if (step === 'fill' && at.current && !filled.has(at.current)) focusField()
     else (next.current ?? scroller.current)?.focus({ preventScroll: true })
   }
-  const canDecline = person && step !== 'signed' && !signedHere
+  const canDecline = person && step !== 'signed' && !here
 
   return (
     <div className="flex h-dvh flex-col">
@@ -264,6 +272,16 @@ export function Sign({ request, onSigned }: SignProps) {
         {incomplete && !error && (
           <Notice action="OK" onAction={() => setIncomplete(false)}>
             OpenInk can't show everything in this PDF. Check it in another app before you sign.
+          </Notice>
+        )}
+        {isNewer && !error && !noticed.has('newer') && (
+          <Notice action="OK" onAction={() => setNoticed(new Set([...noticed, 'newer']))}>
+            The PDF you opened is an older copy. This is the newer one, which was already here.
+          </Notice>
+        )}
+        {last && step === 'look' && dialog !== 'intro' && !error && !noticed.has('who') && (!person || otherwise.length > 0) && (
+          <Notice action="OK" onAction={() => setNoticed(new Set([...noticed, 'who']))}>
+            <span className="[overflow-wrap:anywhere]">OpenInk can't confirm who signed. {otherwise.join(' ') || 'The names are what each person typed.'}</span>
           </Notice>
         )}
       </div>
@@ -318,9 +336,11 @@ export function Sign({ request, onSigned }: SignProps) {
                   ? hint || (left.length ? `${left.length} ${left.length === 1 ? 'field' : 'fields'} left` : 'Every field you need is filled in.')
                   : !person
                     ? 'Everyone has signed.'
-                    : signedHere
-                      ? `${readable(last!.name)} has signed.`
-                      : `It's ${who}'s turn.`}
+                    : goesOn && sent
+                      ? `Waiting for ${who}.`
+                      : signedHere
+                        ? `${readable(last!.name)} has signed.`
+                        : `It's ${who}'s turn.`}
                 {!kept && step === 'look' && ' There was no room to keep it here, so save the PDF.'}
               </p>
               {step === 'fill' ? (
@@ -330,13 +350,13 @@ export function Sign({ request, onSigned }: SignProps) {
               ) : (
                 <>
                   {person && (
-                    <Button ref={signedHere ? undefined : next} variant={signedHere ? 'outline' : 'default'} className="max-w-full" onClick={begin}>
+                    <Button ref={goesOn ? undefined : next} variant={goesOn ? 'outline' : 'default'} className="max-w-full" onClick={begin}>
                       <span className="truncate">Continue as {who}</span>
                     </Button>
                   )}
-                  {(signedHere || !person) && (
-                    <Button ref={next} onClick={() => (signedHere ? setDialog('send') : download(asPdf(bytes), `${manifest.title} - signed.pdf`))}>
-                      {person ? 'Send it on' : signedHere ? 'Send it back' : 'Save the PDF'}
+                  {(goesOn || !person) && (
+                    <Button ref={next} onClick={() => (goesOn ? (setAgain(sent), setDialog('send')) : download(asPdf(bytes), `${manifest.title} - signed.pdf`))}>
+                      {person ? (sent ? `Remind ${who}` : 'Send it on') : goesOn ? 'Send it back' : 'Save the PDF'}
                     </Button>
                   )}
                 </>
@@ -369,7 +389,7 @@ export function Sign({ request, onSigned }: SignProps) {
               <DialogDescription className="text-pretty [overflow-wrap:anywhere]">
                 The file says it's from {readable(sender.name)}
                 {sender.email && ` (${readable(sender.email)})`}. {own.length === 1 ? 'There is 1 field' : `There are ${own.length} fields`} for you.
-                {turns.length > 0 && ` Signed so far: ${new Intl.ListFormat('en').format(people.slice(0, turns.length).map(({ name }) => readable(name)))}.`}
+                {turns.length > 0 && ` Signed so far: ${new Intl.ListFormat('en').format(people.slice(0, turns.length).map(({ name }) => readable(name)))}. ${otherwise.join(' ')}`}
               </DialogDescription>
             </DialogHeader>
             <div className="grid gap-1 rounded-lg bg-foreground/3 p-3 ring-1 ring-foreground/8">
@@ -377,7 +397,7 @@ export function Sign({ request, onSigned }: SignProps) {
                 Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
               </p>
               <p className="text-pretty text-muted-foreground">
-                Anyone can write a name in a file. If you didn't expect this, call {readable(sender.name)} on a number you know and compare the code.
+                Anyone can write a name in a file. If you didn't expect this, call {readable(sender.name)} on a number you know and compare the code. It stands for the PDF as it was first sent, not for signatures added since.
               </p>
             </div>
             <PickerFooter>
@@ -451,7 +471,18 @@ export function Sign({ request, onSigned }: SignProps) {
             onClosed()
           }}
         >
-          <SendSteps pdf={asPdf(bytes)} manifest={manifest} done={turns.length} code={code} onHanded={() => handedOver(id)} onClose={close}>
+          <SendSteps
+            pdf={asPdf(bytes)}
+            manifest={manifest}
+            done={turns.length}
+            code={code}
+            again={again}
+            onHanded={() => {
+              setSent(true)
+              handedOver(id).catch(() => {}) // only the note that it was sent is missing then
+            }}
+            onClose={close}
+          >
             {!kept && <NoRoom />}
           </SendSteps>
         </DialogContent>

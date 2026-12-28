@@ -48,6 +48,8 @@ interface SendProps {
   profile?: Profile
   onProfile: (change: Profile) => void
   make: (what: { title: string; sender: Omit<Person, 'id'> }, signal: AbortSignal) => Promise<Request | AskProblem>
+  /** Keeps what was sent, to follow it from Home. */
+  onSent: (sent: Request) => Promise<void>
   /** Shows these items, once this has closed. */
   onShow: (ids: string[]) => void
 }
@@ -76,12 +78,13 @@ export function SendDialog({ open, onClose, onClosed, ...rest }: SendDialogProps
   )
 }
 
-function Send({ open, editor, title: called, locked, pdf, profile, onProfile, make, onShow, onClose }: Omit<SendDialogProps, 'onClosed'>) {
+function Send({ open, editor, title: called, locked, pdf, profile, onProfile, make, onSent, onShow, onClose }: Omit<SendDialogProps, 'onClosed'>) {
   const { items, people, saved, problem } = useStore(editor.state)
   const [title, setTitle] = useState(called)
   const [sender, setSender] = useState({ name: profile?.name ?? '', email: profile?.email ?? '' })
   const [wrong, setWrong] = useState<{ title?: string; name?: string; email?: string }>({})
   const [failure, setFailure] = useState('')
+  const [notKept, setNotKept] = useState('')
   const [state, setState] = useState<'ready' | 'working' | Request>('ready')
   const working = useRef<AbortController>(undefined)
   const submit = useRef<HTMLButtonElement>(null)
@@ -89,7 +92,23 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
 
   if (typeof state === 'object') {
     return (
-      <SendSteps pdf={state.pdf} manifest={state.manifest} done={0} code={state.code} onClose={onClose}>
+      <SendSteps
+        pdf={state.pdf}
+        manifest={state.manifest}
+        done={0}
+        code={state.code}
+        onHanded={() => {
+          setNotKept('')
+          onSent(state).catch((error: unknown) => setNotKept(explain(error)))
+        }}
+        onClose={onClose}
+      >
+        <p className="text-pretty">Once you save or share it, it's on Home too, where you can see whose turn it is.</p>
+        {notKept && (
+          <p role="alert" className="text-pretty text-destructive">
+            You have the PDF, but OpenInk couldn't put it on Home. {notKept}
+          </p>
+        )}
         {state.removed.length > 0 && <p className="text-pretty">{leavesOut(state.removed)}</p>}
       </SendSteps>
     )
