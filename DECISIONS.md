@@ -12,6 +12,7 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 | D37 | 2026-12-17 | Repository **`openink`** on GitHub, **public from day one** (answers O2). | Owner's choice. |
 | D46 | 2026-12-18 | **Storage stays in the browser on the device** (IndexedDB, D12), on GitHub Pages (D1). No folder in AppData and no desktop app. | Asked for PDFs in an AppData\\OpenInk folder; a web page can't write there unasked. Browser storage works on every browser and phone, offline, with no setup. Download and backup cover files outside the browser. |
 | D49 | 2026-12-18 | **The phone share target is deferred** (S1), to be built with the app icon and installing. | Sharing a PDF into OpenInk needs the service worker to accept a POST, which D30 refuses, and an installed app, which needs an icon. Until then a PDF is opened from inside OpenInk. |
+| D75 | 2026-12-28 | **v1 is accepted and released as 1.0.0, and v2 begins.** O1 (the legal wording) is closed with it. | Yuvi said that all checks passed. Claude asked to be told if no qualified person had read the legal wording, and Yuvi answered with the go-ahead. Who read it is not recorded, so shipped copy keeps the neutral wording. |
 
 ## Made by Claude (technical; product behaviour unchanged unless noted)
 
@@ -100,4 +101,4 @@ Every decision that changes or settles BUILDPLAN.md, dated, with who made it and
 
 | ID | Codex | Question | When |
 |---|---|---|---|
-| O1 | #22 | §12's legal wording names statutes. Shipped help copy will use neutral wording ("whether an e-signature holds depends on the document, the place and the process") until a qualified person reviews it. | Before launch (Phase 5). |
+| | | Nothing. O1 was closed by D75. | |

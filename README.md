@@ -41,7 +41,7 @@ pnpm dev
 
 `pnpm build` puts the whole site in `dist/`. It's plain files, so any static web server can host it.
 
-To change something, start with [CONTRIBUTING.md](CONTRIBUTING.md). If you find a security problem, open an issue that says only that, without the details, and we'll arrange a private way to send them.
+To change something, start with [CONTRIBUTING.md](CONTRIBUTING.md). If you find a security problem, [report it privately](https://github.com/Yuv1s/openink/security/advisories/new), not in an issue.
 
 ## Licence
 
