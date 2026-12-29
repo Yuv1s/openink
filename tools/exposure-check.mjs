@@ -47,11 +47,14 @@ const POLICY = {
   'base-uri': ["'none'"],
   'form-action': ["'none'"],
 }
+// Only the sending page may reach anything else, and it opens no PDFs (D90).
+const SENDING = { ...POLICY, 'connect-src': ['https://gmail.googleapis.com', 'https://graph.microsoft.com', 'https://login.microsoftonline.com'] }
+const policyOf = (path) => (relative(BUILD, path) === 'send.html' ? SENDING : POLICY)
 
 const decode = (s) =>
   s.replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
 
-function policyProblems(html) {
+function policyProblems(html, policy) {
   const tags = [...html.matchAll(/<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"/gi)]
   if (tags.length !== 1) return [`${tags.length} content security policies, not one`]
 
@@ -63,16 +66,17 @@ function policyProblems(html) {
 
   const directives = new Map()
   for (const directive of decode(tags[0][1]).split(';')) {
-    const [name, ...values] = directive.trim().split(/\s+/)
+    // On ASCII spaces only, as browsers do: after any other, they don't know the directive and drop it.
+    const [name, ...values] = directive.split(/[\t\n\f\r ]+/).filter(Boolean)
     if (!name) continue
     // A browser keeps the first of a repeated directive, so a later one proves nothing.
     if (directives.has(name)) problems.push(`a policy repeating ${name}`)
     else directives.set(name, values)
   }
   for (const name of directives.keys()) {
-    if (!(name in POLICY)) problems.push(`a policy with ${name}, which is not expected`)
+    if (!(name in policy)) problems.push(`a policy with ${name}, which is not expected`)
   }
-  for (const [name, allowed] of Object.entries(POLICY)) {
+  for (const [name, allowed] of Object.entries(policy)) {
     const values = directives.get(name) ?? []
     if (values.length === 0) problems.push(`a policy with no ${name}`)
     for (const value of values) if (!allowed.includes(value)) problems.push(`a policy allowing ${value} in ${name}`)
@@ -128,7 +132,7 @@ for (const path of files(BUILD)) {
   if (extension === '.html') {
     // Any opener counts: browsers also close comments with --!> and at end of file.
     if (text.includes('<!--')) report(path, 'an HTML comment')
-    for (const problem of policyProblems(text)) report(path, problem)
+    for (const problem of policyProblems(text, policyOf(path))) report(path, problem)
   }
 }
 

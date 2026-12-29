@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument, PDFHexString, StandardFonts } from '@cantoo/pdf-lib'
-import { expect, test as base, type Page } from '@playwright/test'
+import { expect, type Page } from '@playwright/test'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { openBackup, sealBackup } from '../../src/lib/backup/file'
 import { pack, unpack } from '../../src/lib/backup/pack'
@@ -10,20 +10,10 @@ import type { Manifest, RequestField } from '../../src/lib/request/layer'
 import { codeOf } from '../../src/lib/request/message'
 import { addTurn } from '../../src/lib/request/turn'
 import { createSelfSignedCertificate } from '../../src/lib/sign'
+import { test } from './window'
 
 // Asking others to sign (BUILDPLAN §11), in the app as built: a request is made and sent by mouse, keyboard and touch,
 // and what comes out is judged as whoever opens it does.
-
-// Playwright's own contexts are private windows. WebKit stores things another way in those, so there it gets a normal one.
-const test = base.extend({
-  context: async ({ context, browserName, playwright, baseURL, viewport, hasTouch, isMobile, deviceScaleFactor }, give) => {
-    if (browserName !== 'webkit') return give(context)
-    const normal = await playwright.webkit.launchPersistentContext('', { baseURL, viewport, hasTouch, isMobile, deviceScaleFactor })
-    await normal.addInitScript(() => localStorage.setItem('openink-welcomed', 'yes'))
-    await give(normal)
-    await normal.close()
-  },
-})
 
 // Firefox says this of its own accord as a PDF opens. It names no file of ours, and everything still works.
 const FIREFOX_SAYS = 'The execution of microtasks on this page was reordered to avoid unsafe execution.'

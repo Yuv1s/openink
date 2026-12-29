@@ -126,7 +126,7 @@ export function Verify() {
         />
       </main>
 
-      <footer className="pb-6 text-center text-sm text-muted-foreground">Your files never leave this device.</footer>
+      <footer className="pb-6 text-center text-sm text-muted-foreground">Your files stay on this device unless you send them.</footer>
     </div>
   )
 }

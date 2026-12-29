@@ -94,19 +94,21 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
   useEffect(() => () => working.current?.abort(), [open]) // closing it calls it off, before it has faded out
 
   if (typeof state === 'object') {
+    const keep = () => {
+      setNotKept('')
+      onSent(state).catch((error: unknown) => setNotKept(explain(error)))
+    }
     return (
       <SendSteps
         pdf={state.pdf}
         manifest={state.manifest}
         done={0}
         code={state.code}
-        onHanded={() => {
-          setNotKept('')
-          onSent(state).catch((error: unknown) => setNotKept(explain(error)))
-        }}
+        onHanded={keep}
+        onLeaving={keep}
         onClose={onClose}
       >
-        <p className="text-pretty">Once you save or share it, it's on Home too, where you can see whose turn it is.</p>
+        <p className="text-pretty">Once it's sent, saved or shared, it's on Home too, where you can see whose turn it is.</p>
         {notKept && (
           <p role="alert" className="text-pretty text-destructive">
             You have the PDF, but OpenInk couldn't put it on Home. {notKept}

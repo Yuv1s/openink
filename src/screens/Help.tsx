@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown } from 'lucide-react'
 import { LETTER, MOD } from '@/commands'
 import { Button } from '@/components/ui/button'
 import { NAMES, type OwnType } from '@/lib/edit/items'
+import { offered } from '@/lib/send/window'
 
 const LINK = 'rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
 
@@ -45,7 +46,7 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
         answer: <ol className="list-decimal space-y-2 pl-5">
           <li>Open the PDF and choose Ask others to sign. Add each person in the order they should sign.</li>
           <li>Place the fields each of them has to fill in, then choose Send.</li>
-          <li>Save or share the PDF. OpenInk can't send it for you, so use your own email or messages and attach the file yourself.</li>
+          <li>{offered().length > 0 ? 'Send it from your own Gmail or Outlook, or save or share the PDF and send it yourself.' : "Save or share the PDF. OpenInk can't send it for you, so use your own email or messages and attach the file yourself."}</li>
           <li>They open it in OpenInk, sign, and send it on. Nobody needs an account.</li>
         </ol>,
       },

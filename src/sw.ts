@@ -1,5 +1,8 @@
 // Keeps a copy of the whole build so OpenInk opens offline, and answers for nothing else: a GET for one of its own
-// files, or a visit to the app. Every other request is refused here, whatever made it (D30, D48).
+// files, or a visit to the app. Every other request is refused here, whatever made it (D30, D48), but for what
+// send.html sends to Google and Microsoft (D90).
+
+import { LONGEST } from './lib/send/mail'
 
 declare const self: ServiceWorkerGlobalScope & {
   /** Filled in by the build: every file it wrote, and the SHA-256 of what is in it (vite.config.ts). */
@@ -7,6 +10,7 @@ declare const self: ServiceWorkerGlobalScope & {
 }
 
 const CACHE = 'openink'
+const SENDS_TO = ['https://gmail.googleapis.com', 'https://graph.microsoft.com', 'https://login.microsoftonline.com']
 
 interface File {
   /** Its address in the cache, which names its contents too, so two versions can sit side by side. */
@@ -46,8 +50,17 @@ async function activate() {
   await self.clients.claim() // so the first visit works offline too, without a reload
 }
 
-async function answer(request: Request): Promise<Response> {
+async function isSending(id: string) {
+  const from = await self.clients.get(id)
+  return !!from && from.url.split(/[?#]/)[0] === new URL('send.html', self.registration.scope).href
+}
+
+async function answer(request: Request, from: string): Promise<Response> {
   const url = new URL(request.url)
+  if (SENDS_TO.includes(url.origin) && request.mode === 'cors' && (await isSending(from))) {
+    // Its own limit too: not every browser tells the worker that the page has given up.
+    return fetch(request, { referrerPolicy: 'no-referrer', signal: AbortSignal.any([request.signal, AbortSignal.timeout(LONGEST)]) })
+  }
   url.hash = ''
   if (request.mode === 'navigate') {
     url.search = '' // a link to the app may carry one; it goes no further
@@ -66,7 +79,7 @@ async function answer(request: Request): Promise<Response> {
 
 self.addEventListener('install', (event) => event.waitUntil(install()))
 self.addEventListener('activate', (event) => event.waitUntil(activate()))
-self.addEventListener('fetch', (event) => event.respondWith(answer(event.request)))
+self.addEventListener('fetch', (event) => event.respondWith(answer(event.request, event.clientId)))
 // Sent once every open tab has agreed to the new version (src/updates.ts).
 self.addEventListener('message', (event) => {
   if (event.data === 'activate') event.waitUntil(self.skipWaiting())

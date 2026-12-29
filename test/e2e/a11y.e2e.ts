@@ -274,6 +274,7 @@ for (const [device, use] of Object.entries({
         await check(page, 'using a template')
         await shot(page, 'roles')
         for (const [at, name] of ['Ann Lee', 'Bartholomew Montgomery-Featherstonehaugh'].entries()) await people.getByLabel('Name').nth(at).fill(name)
+        await people.getByLabel('Email').first().fill('ann.lee.of.the.very.long.address@mail.example.com')
         await button(page, 'Next: place fields').click()
         await expect(people).toBeHidden()
         await page.waitForTimeout(350)
@@ -284,6 +285,18 @@ for (const [device, use] of Object.entries({
         await expect(page.getByRole('heading', { name: 'Now send it to Ann Lee' })).toBeVisible()
         await check(page, 'ready to send')
         await shot(page, 'ready')
+        await page.context().route('https://accounts.google.com/**', (route) => route.fulfill({ contentType: 'text/html', body: 'Sign in' }))
+        const opening = page.waitForEvent('popup')
+        await button(page, 'Send with Gmail').click()
+        await (await opening).close()
+        await expect(page.getByText('Choose your account')).toBeVisible()
+        await check(page, 'sending from Gmail')
+        await shot(page, 'sending')
+        for (const name of ['send', 'privacy']) {
+          await page.goto(`/${name}.html`)
+          await check(page, name)
+          await shot(page, `page-${name}`)
+        }
       })
 
       test('signing what others asked for', async ({ page }) => {

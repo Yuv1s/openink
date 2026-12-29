@@ -28,7 +28,7 @@ export function Welcome({ open, onClose, onClosed }: WelcomeProps) {
       >
         <DialogHeader className="sm:text-center">
           <DialogTitle className="text-xl font-semibold text-balance">Sign a PDF in three steps</DialogTitle>
-          <DialogDescription className="text-pretty">No account and no upload. Your files never leave this device.</DialogDescription>
+          <DialogDescription className="text-pretty">No account and no upload. Your files stay on this device unless you send them.</DialogDescription>
         </DialogHeader>
         <ol className="grid gap-5 sm:grid-cols-3 sm:gap-4">
           {STEPS.map(({ icon: Icon, mouse, finger, about }) => (

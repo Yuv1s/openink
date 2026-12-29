@@ -518,10 +518,14 @@ function About() {
     <Section id="about" title="About">
       <div className="grid gap-4 text-pretty">
         <p>
-          <strong className="font-medium">Your files never leave this device.</strong> OpenInk opens, edits and signs them in your browser, and has no server to send
+          <strong className="font-medium">Your files stay on this device unless you send them.</strong> OpenInk opens, edits and signs them in your browser, and has no server to send
           them to.{' '}
           <a className={link} href={`${SOURCE}/blob/main/docs/local-proof.md`} target="_blank" rel="noreferrer">
             See how that was checked
+          </a>
+          , or read the{' '}
+          <a className={link} href="privacy.html">
+            privacy page
           </a>
           .
         </p>

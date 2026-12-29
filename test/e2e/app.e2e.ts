@@ -3739,7 +3739,7 @@ test('Delete everything leaves nothing, in this tab or another', async ({ page, 
 
 test('the promise on Home leads to About', async ({ page }) => {
   await page.goto('/')
-  await page.getByRole('link', { name: 'Your files never leave this device.' }).click()
+  await page.getByRole('link', { name: 'Your files stay on this device unless you send them.' }).click()
   await expect(page.getByRole('heading', { name: 'About' })).toBeFocused()
   await expect(section(page, 'About')).toBeInViewport()
   await expect(section(page, 'About')).toContainText(/Version \d+\.\d+\.\d+/)

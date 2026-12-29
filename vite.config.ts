@@ -12,12 +12,13 @@ import { VitePWA } from 'vite-plugin-pwa'
 const ROOT = realpathSync.native(fileURLToPath(new URL('.', import.meta.url)))
 const here = (path: string) => join(ROOT, path)
 
-// D13/D30. Build only: the dev server needs inline scripts for hot reload.
-const CSP = [
+// D13/D30. Build only: the dev server needs inline scripts for hot reload. Only send.html may connect anywhere else (D90).
+const SENDS_TO = 'https://gmail.googleapis.com https://graph.microsoft.com https://login.microsoftonline.com'
+const policy = (connect: string) => [
   "default-src 'self'",
   "script-src 'self' 'wasm-unsafe-eval'",
   "worker-src 'self' blob:",
-  "connect-src 'self'",
+  `connect-src ${connect}`,
   "img-src 'self' blob: data:",
   "font-src 'self'",
   "style-src 'self' 'unsafe-inline'",
@@ -30,8 +31,8 @@ const CSP = [
 const csp: Plugin = {
   name: 'openink-csp',
   apply: 'build',
-  transformIndexHtml: () => [
-    { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: CSP }, injectTo: 'head-prepend' },
+  transformIndexHtml: (_, { path }) => [
+    { tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content: policy(path === '/send.html' ? SENDS_TO : "'self'") }, injectTo: 'head-prepend' },
   ],
 }
 
@@ -84,7 +85,7 @@ export default defineConfig(({ mode }) => ({
     sourcemap: false,
     assetsInlineLimit: 0, // a small font would go into the CSS as a data: URL, which the policy refuses
     ...(mode === 'harness' && harness.build),
-    rolldownOptions: { ...(mode === 'harness' && harness.build.rolldownOptions), output: { minify } },
+    rolldownOptions: { input: ['index', 'send', 'privacy'].map((page) => here(`${page}.html`)), ...(mode === 'harness' && harness.build.rolldownOptions), output: { minify } },
   },
   worker: { format: 'es' as const, rolldownOptions: { output: { minify } } },
   plugins: [
