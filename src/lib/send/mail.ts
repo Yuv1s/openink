@@ -12,8 +12,9 @@ export interface Mail {
 }
 
 export const SERVICES = {
-  // A message may be 25 MB, and in one a file takes 37% more room than on disk.
-  gmail: { name: 'Gmail', most: 18_000_000 },
+  // Gmail's address for bigger ones gives an answer no page may read, so nobody could be told it went (D94). This one is
+  // reported to stop at 5 MB, and a file takes 83% more room in it than on disk.
+  gmail: { name: 'Gmail', most: 2_700_000 },
   // Bigger needs leave to read and change the person's mail as well.
   outlook: { name: 'Outlook', most: 2_900_000 },
 }
@@ -82,6 +83,8 @@ export function asMime({ to, subject, body, name, pdf }: Mail) {
   )
 }
 
+const asRaw = (mail: Mail) => JSON.stringify({ raw: base64(asMime(mail)).replaceAll('+', '-').replaceAll('/', '_') })
+
 const asGraph = ({ to, subject, body, name, pdf }: Mail) =>
   JSON.stringify({
     message: {
@@ -96,14 +99,14 @@ const asGraph = ({ to, subject, body, name, pdf }: Mail) =>
 export async function sendIt(service: Service, token: string, mail: Mail, fetches: typeof fetch = fetch): Promise<Outcome> {
   if (!isOneAddress(mail.to)) throw new Error('Not one address')
   if (mail.pdf.length > SERVICES[service].most) throw new Error('Too big')
-  const [url, type, body] =
+  const [url, body] =
     service === 'gmail'
-      ? ['https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media', 'message/rfc822', asMime(mail)]
-      : ['https://graph.microsoft.com/v1.0/me/sendMail', 'application/json', asGraph(mail)]
+      ? ['https://gmail.googleapis.com/gmail/v1/users/me/messages/send', asRaw(mail)]
+      : ['https://graph.microsoft.com/v1.0/me/sendMail', asGraph(mail)]
   try {
     const { ok, status } = await fetches(url, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': type },
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
       body,
       credentials: 'omit',
       referrerPolicy: 'no-referrer',

@@ -6,7 +6,7 @@ import { test } from './window'
 // Sending from Gmail or Outlook (BUILDPLAN §11, Phase 7), in the app as built. Google and Microsoft are stood in for
 // here: what each one is asked for and given is what counts.
 
-const GMAIL = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media'
+const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages/send' // not /upload/, whose answer a page may not read
 const OUTLOOK = 'https://graph.microsoft.com/v1.0/me/sendMail'
 const TOKEN = 'https://login.microsoftonline.com/common/oauth2/v2.0/token'
 const BACK = 'http://localhost:5198/send.html'
@@ -118,10 +118,10 @@ for (const worker of ['allow', 'block'] as const)
 
       expect(given.map((request) => [request.method(), request.url()])).toEqual([['POST', GMAIL]])
       const headers = await given[0].allHeaders()
-      expect(headers).toMatchObject({ authorization: 'Bearer the-token', 'content-type': 'message/rfc822' })
+      expect(headers).toMatchObject({ authorization: 'Bearer the-token', 'content-type': 'application/json' })
       expect(headers).not.toHaveProperty('referer')
       expect(headers).not.toHaveProperty('cookie')
-      const message = given[0].postDataBuffer()!.toString()
+      const message = Buffer.from((given[0].postDataJSON() as { raw: string }).raw, 'base64url').toString()
       const [head] = message.split('\r\n\r\n')
       expect(head.match(/^To: .*$/gm)).toEqual(['To: bob@example.com'])
       expect([...head.matchAll(/=\?UTF-8\?B\?([^?]*)\?=/g)].map(([, one]) => Buffer.from(one, 'base64').toString()).join('')).toBe(`Please sign: ${title}`)
@@ -315,10 +315,10 @@ for (const [how, answers, title, says, home] of [
   })
 
 test('what a service has no room for, and who has no address, is said', async ({ page }) => {
-  await ready(page, { size: 3_000_000 })
-  await expect(page.getByText('This PDF is too big to send with Outlook from here.')).toBeVisible()
-  await expect(button(page, 'Send with Outlook')).toHaveCount(0)
-  await expect(button(page, 'Send with Gmail')).toBeEnabled()
+  await ready(page, { size: 2_800_000 })
+  await expect(page.getByText('This PDF is too big to send with Gmail from here.')).toBeVisible()
+  await expect(button(page, 'Send with Gmail')).toHaveCount(0)
+  await expect(button(page, 'Send with Outlook')).toBeEnabled()
   await ready(page, { email: '' })
   await expect(page.getByText("This request has no email address for Bob, so OpenInk can't send it for you.")).toBeVisible()
   await expect(button(page, 'Send with Gmail')).toHaveCount(0)

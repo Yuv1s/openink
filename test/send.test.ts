@@ -57,11 +57,19 @@ describe('sending', () => {
     const fetches = answers(200)
     expect(await sendIt('gmail', 'secret-token', mail, fetches)).toBe('sent')
     const [url, init] = fetches.mock.calls[0]
-    expect(url).toBe('https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=media')
-    expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer secret-token', 'Content-Type': 'message/rfc822' }, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' })
-    const { head, parts } = read(text(init!.body as Uint8Array))
+    expect(url).toBe('https://gmail.googleapis.com/gmail/v1/users/me/messages/send')
+    expect(init).toMatchObject({ method: 'POST', headers: { Authorization: 'Bearer secret-token', 'Content-Type': 'application/json' }, credentials: 'omit', referrerPolicy: 'no-referrer', redirect: 'error' })
+    const { head, parts } = read(Buffer.from(JSON.parse(init!.body as string).raw, 'base64url').toString())
     expect(head).toContain('To: bob@example.com')
     expect(parts[1].body).toEqual(pdf)
+  })
+  it.each(['~~~', '~~~~', '~~~~~'])('writes the message for Gmail in letters it takes, and within 5 MB at its biggest (%s)', async (who) => {
+    const fetches = answers(200)
+    // In ordinary base64 the ~ comes out as a +, and the ? of an encoded subject as a /, wherever the address leaves them.
+    await sendIt('gmail', 't', { ...mail, to: `${who}@example.com`, subject: '署'.repeat(200), name: `${'署'.repeat(200)}.pdf`, pdf: new Uint8Array(SERVICES.gmail.most) }, fetches)
+    const body = fetches.mock.calls[0][1]!.body as string
+    expect(/^[\w-]+=*$/.test(JSON.parse(body).raw)).toBe(true)
+    expect(body.length).toBeLessThan(5_000_000)
   })
   it('gives Outlook one recipient, the words and the PDF', async () => {
     const fetches = answers(202)
