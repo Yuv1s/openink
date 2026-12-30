@@ -23,7 +23,7 @@ const app = {
 }
 // Asking, signing, sending on and following, start to finish. In CI's own job, as most machines only have Chromium.
 // Only there can what a worker sends be stood in for, so the others send without one.
-const flow = { testMatch: ['request.e2e.ts', 'send.e2e.ts'], grep: /without a worker|two people are asked with the mouse|signed by one person, sent on|what was sent is on Home|a template is used again|a private window/ }
+const flow = { testMatch: ['request.e2e.ts', 'send.e2e.ts', 'sign-link.e2e.ts'], grep: /without a worker|two people are asked with the mouse|signed by one person, sent on|what was sent is on Home|a template is used again|a private window/ }
 
 export default defineConfig({
   testDir: '.',
@@ -36,7 +36,7 @@ export default defineConfig({
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
     {
       name: 'app',
-      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts', 'link.e2e.ts', 'links.e2e.ts'],
+      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts', 'link.e2e.ts', 'links.e2e.ts', 'sign-link.e2e.ts'],
       use: { ...devices['Desktop Chrome'], ...app },
     },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },

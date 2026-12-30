@@ -1,6 +1,7 @@
 import { placeOf, turn } from '../edit/geometry'
 import type { Asked, Item } from '../edit/items'
 import type { PageBox } from '../export/write'
+import type { OpenLink } from '../store'
 import type { FieldKind, Manifest, Person, RequestField } from './layer'
 import { cleaned, LEAST_SIDE, MOST_FIELDS, MOST_NAME, MOST_PEOPLE, overlaps } from './manifest'
 
@@ -19,6 +20,14 @@ export const isSame = (a: Omit<Person, 'id'>, b: Omit<Person, 'id'>) => {
   const [one, other] = [a, b].map(({ name, email }) => ({ name: name.trim().toLowerCase(), email: email.trim().toLowerCase() }))
   return one.email && other.email ? one.email === other.email : !!one.name && one.name === other.name
 }
+
+/**
+ * Whether what was signed here, with `done` turns then, goes back through this link. Only through one that can be the
+ * sender's, so made before anybody signed or right after they did. That doesn't prove it is: anybody with that copy can
+ * have made it.
+ */
+export const goesBack = ({ owner, first }: OpenLink, { people, sender }: Manifest, done: number) =>
+  done > 0 && !owner && (!first || isSame(people[first - 1], sender)) && !isSame(people[done - 1], sender)
 
 /** Why a request can't be sent yet, as far as the person can do something about it. */
 export type AskProblem =

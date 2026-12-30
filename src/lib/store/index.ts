@@ -103,6 +103,8 @@ export interface OpenLink extends AnyLink {
   first: number
   /** How many turns the server is known to have. */
   sent: number
+  /** Of one that was opened, how many turns the person agreed to have in it. */
+  due?: number
   /** When it was made here, or opened. */
   at: number
 }
@@ -663,15 +665,16 @@ export async function getRequestOf(documentId: string): Promise<RequestRecord | 
 /**
  * Keeps a request that has gone on, with the document it belongs to. `was` is the digest of the file it was judged
  * against, or nothing for one that wasn't kept yet. Refused when another tab took one meanwhile, so none is overwritten.
+ * `back` is the address of a link that was opened here, which these turns are due in.
  */
-export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: string | undefined, signal?: AbortSignal): Promise<void> {
+export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: string | undefined, signal?: AbortSignal, back?: string): Promise<void> {
   // Said only once it is known that no other tab was first: with no room, this one goes on with its own.
   const noRoom = await checkSpace(request.pdf.size).catch((error: unknown) => error)
   const asked = await keptRequest(request)
   await settle(['documents', request.documentId])
-  const tx = (await database()).transaction(['requests', 'documents', 'files'], 'readwrite')
-  const [documents, requests] = [tx.objectStore('documents'), tx.objectStore('requests')]
-  const [known, document] = await Promise.all([requests.get(request.id), documents.get(request.documentId)])
+  const tx = (await database()).transaction(['requests', 'documents', 'files', 'links'], 'readwrite')
+  const [documents, requests, links] = [tx.objectStore('documents'), tx.objectStore('requests'), tx.objectStore('links')]
+  const [known, document, link] = await Promise.all([requests.get(request.id), documents.get(request.documentId), back ? links.get(back) : undefined])
   if (!document || known?.digest !== was || (known && known.documentId !== request.documentId)) {
     await tx.done
     throw new StoreError(document ? 'changed' : 'gone')
@@ -681,7 +684,8 @@ export async function takeRequest(request: Omit<RequestRecord, 'sentAt'>, was: s
     throw noRoom
   }
   const updatedAt = await nextTime(documents)
-  await commit(tx, [() => requests.put(asked.request), () => tx.objectStore('files').put(asked.pdf, ['request', request.id]), () => documents.put({ ...document, updatedAt })], signal)
+  const writes = [() => requests.put(asked.request), () => tx.objectStore('files').put(asked.pdf, ['request', request.id]), () => documents.put({ ...document, updatedAt })]
+  await commit(tx, [...writes, ...(link && 'code' in link ? [() => links.put({ ...link, due: request.turns })] : [])], signal)
 }
 
 /** Notes that this very file was sent on. */
@@ -726,19 +730,34 @@ export async function startLink(made: MadeLink): Promise<MadeLink> {
   return same ?? made
 }
 
+/** Keeps a link that was opened here, once its request is. One that is known already stays as it is, above all one that was made here. */
+export async function keepLink(link: OpenLink): Promise<void> {
+  const tx = (await database()).transaction(['requests', 'links'], 'readwrite')
+  const links = tx.objectStore('links')
+  const [request, known] = await Promise.all([tx.objectStore('requests').getKey(link.requestId), links.getKey(link.address)])
+  await commit(tx, request !== undefined && known === undefined ? [() => links.put(link)] : [])
+}
+
 const ONWARDS = ['making', 'live', 'broken']
 
 /**
  * Notes what was heard of a link, and gives what is kept of it then. It only ever goes on: a late answer brings nothing
  * back, neither a link that is to be stopped nor one that was forgotten.
  */
-export async function noteLink(address: string, { state = 'making', sent = 0 }: { state?: OpenLink['state'] | 'ended'; sent?: number }): Promise<LinkRecord | undefined> {
+export async function noteLink(address: string, { state = 'making', sent = 0, due = 0 }: { state?: OpenLink['state'] | 'ended'; sent?: number; due?: number }): Promise<LinkRecord | undefined> {
   const tx = (await database()).transaction('links', 'readwrite')
   const known = await tx.store.get(address)
   if (!known || !('code' in known)) return known
   const { requestId, endDay } = known
   const next: LinkRecord =
-    state === 'ended' ? { address, requestId, endDay, state } : { ...known, state: ONWARDS.indexOf(state) > ONWARDS.indexOf(known.state) ? state : known.state, sent: Math.max(sent, known.sent) }
+    state === 'ended'
+      ? { address, requestId, endDay, state }
+      : {
+          ...known,
+          state: ONWARDS.indexOf(state) > ONWARDS.indexOf(known.state) ? state : known.state,
+          sent: Math.max(sent, known.sent),
+          ...(due > (known.due ?? 0) && { due }),
+        }
   await commit(tx, [() => tx.store.put(next)])
   return next
 }

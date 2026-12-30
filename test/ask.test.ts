@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromShown, type Paper, type Rect, upright } from '../src/lib/edit/geometry'
 import type { Asked, Asking, Item } from '../src/lib/edit/items'
-import { askFor, inkFor, isSame, type AskProblem } from '../src/lib/request/ask'
+import { askFor, goesBack, inkFor, isSame, type AskProblem } from '../src/lib/request/ask'
 import type { Manifest } from '../src/lib/request/layer'
 import { writeManifest } from '../src/lib/request/manifest'
 
@@ -112,4 +112,19 @@ it('knows one person by their email, or by their name where one has none', () =>
   expect(isSame(who('Ann', 'ann@example.com'), who('Ann', 'other@example.com'))).toBe(false)
   expect(isSame(who('Ann '), who('ann', 'ann@example.com'))).toBe(true)
   expect(isSame(who(''), who(''))).toBe(false)
+})
+
+it.each([
+  ['nobody has signed', false, ['bob', 'cid'], 0, {}],
+  ['the first one signs', true, ['bob', 'cid'], 1, {}],
+  ['the last one signs', true, ['bob', 'cid'], 2, {}],
+  ['the link was made here', false, ['bob', 'cid'], 1, { owner: 'mine' }],
+  ['the sender signs', false, ['bob', 'sam'], 2, {}],
+  ['the sender had signed and then made the link', true, ['sam', 'bob'], 2, { first: 1 }],
+  ['somebody else had signed and then made the link', false, ['bob', 'cid'], 2, { first: 1 }],
+] as const)('when %s, a signature goes back through the link: %s', (_, goes, people, done, over) => {
+  const who = (name: string) => ({ id: name, name, email: `${name}@example.com` })
+  const manifest = { version: 1 as const, id: 'one', title: 'Lease', createdAt: '2026-12-28T01:02:03.000Z', sender: who('sam'), people: people.map(who), fields: [] }
+  const link = { address: 'a', requestId: 'one', endDay: 99_999, code: 'c', reader: 'r', digest: 'd', first: 0, sent: 0, at: 1, state: 'live' as const }
+  expect(goesBack({ ...link, ...over }, manifest, done)).toBe(goes)
 })

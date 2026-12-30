@@ -4,11 +4,15 @@ import type { Person } from './layer'
 // What goes with a request to the person whose turn it is (BUILDPLAN §11). It leaves from their own mail or share sheet.
 
 const isOther = (a: string, b: string) => a.trim().toLowerCase() !== b.trim().toLowerCase()
+const named = ({ name, email }: Omit<Person, 'id'>) => `“${readable(name) || 'no name'}”${email && ` (${readable(email)})`}`
 /** Whom a certificate names, where that isn't the person who was asked: whoever holds the file can sign as them. */
 export function namedOtherwise(asked: Omit<Person, 'id'>, signer: Omit<Person, 'id'> | undefined) {
   if (!signer || !(isOther(asked.name, signer.name) || (asked.email && signer.email && isOther(asked.email, signer.email)))) return ''
-  return `certificate says “${readable(signer.name) || 'no name'}”${signer.email && ` (${readable(signer.email)})`}.`
+  return `certificate says ${named(signer)}.`
 }
+/** Who signed each of two copies that went different ways, where both are known. */
+export const bothNamed = ({ here, there }: Partial<Record<'here' | 'there', Omit<Person, 'id'>>>) =>
+  here && there ? ` The signature in the link is by ${named(there)}, and the one here by ${named(here)}.` : ''
 
 const LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ' // without I, L, O and U, which are misread or misheard
 

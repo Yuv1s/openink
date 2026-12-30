@@ -10,13 +10,11 @@ import type { Manifest, RequestField } from '../../src/lib/request/layer'
 import { codeOf } from '../../src/lib/request/message'
 import { addTurn } from '../../src/lib/request/turn'
 import { createSelfSignedCertificate } from '../../src/lib/sign'
-import { test } from './window'
+import { asked, asksToStay, fillable, intro, scribble, TICKS, use } from './signing'
+import { FIREFOX_SAYS, test } from './window'
 
 // Asking others to sign (BUILDPLAN §11), in the app as built: a request is made and sent by mouse, keyboard and touch,
 // and what comes out is judged as whoever opens it does.
-
-// Firefox says this of its own accord as a PDF opens. It names no file of ours, and everything still works.
-const FIREFOX_SAYS = 'The execution of microtasks on this page was reordered to avoid unsafe execution.'
 
 let problems: string[]
 test.beforeEach(async ({ page }) => {
@@ -329,38 +327,15 @@ test.describe('on a phone', () => {
 
 // Signing what somebody else asked for.
 
-const BOX: RequestField['rect'] = [72, 500, 252, 540]
-const lower = (by: number, [x0, y0, x1, y1] = BOX): RequestField['rect'] => [x0, y0 - by, x1, y1 - by]
-const asked = (fields: Partial<RequestField>[], people = ['Bob', 'Cid Ray']): Manifest => ({
-  version: 1,
-  id: '0123456789abcdef0123456789abcdef',
-  title: 'Lease',
-  createdAt: '2026-12-28T01:02:03.000Z',
-  sender: { name: 'Zoe Ink', email: 'zoe@example.com' },
-  people: people.map((name, at) => ({ id: `p${at + 1}`, name, email: `${name.split(' ')[0].toLowerCase()}@example.com` })),
-  fields: fields.map((field, at) => ({ id: `f${at + 1}`, personId: 'p1', type: 'signature', page: 0, rect: lower(at * 60), rotation: 0, required: true, ...field })),
-})
 const FOR_BOB: Partial<RequestField>[] = [{}, { type: 'initials' }, { type: 'date' }]
 const FOR_CID: Partial<RequestField> = { personId: 'p2', type: 'signature', rect: [320, 500, 500, 540] }
-const intro = (page: Page, name: string) => page.getByRole('dialog', { name: `This is ${name}'s turn. Continue as ${name}?` })
 const mine = (page: Page, name: string | RegExp) => page.getByRole('group', { name: 'Form' }).getByRole('button', { name })
-const pad = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('img', { name: 'Signature pad' }) })
 
 async function receive(page: Page, bytes: Uint8Array) {
   await page.goto('/')
   await page.locator('input[type=file][accept*=pdf]').setInputFiles({ name: 'Lease - to sign.pdf', mimeType: 'application/pdf', buffer: Buffer.from(bytes) })
   await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
 }
-async function scribble(page: Page) {
-  const canvas = pad(page).getByRole('img', { name: 'Signature pad' })
-  await canvas.hover() // waits until the dialog has stopped moving
-  const box = (await canvas.boundingBox())!
-  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.6)
-  await page.mouse.down()
-  for (const [x, y] of [[0.35, 0.2], [0.5, 0.8], [0.8, 0.4]]) await page.mouse.move(box.x + x * box.width, box.y + y * box.height, { steps: 8 })
-  await page.mouse.up()
-}
-const use = (page: Page) => pad(page).getByRole('button', { name: /^Use / })
 
 test('a request is signed by one person, sent on, signed by the next and sent back', async ({ page }) => {
   const made = new Uint8Array(await makeRequest(await lease(), asked([...FOR_BOB, FOR_CID])))
@@ -569,34 +544,27 @@ test('a check that could not be finished says nothing of the file', async ({ pag
 })
 
 test('a signed PDF there is no room for is asked to be saved before leaving', async ({ page }) => {
-  await page.addInitScript(() => {
-    const put = IDBObjectStore.prototype.put
-    IDBObjectStore.prototype.put = function (...record) {
-      if ('full' in window && this.name === 'documents') throw new DOMException('No room', 'QuotaExceededError')
-      return put.apply(this, record)
-    }
-  })
+  await fillable(page)
   await receive(page, await makeRequest(await lease(), asked([{ type: 'checkbox', rect: [72, 440, 90, 458] }], ['Bob'])))
   await button(page, 'Continue').click()
   await page.getByRole('group', { name: 'Form' }).getByRole('checkbox').click()
   await button(page, 'Finish').click()
   const finish = page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' })
   await expect(finish).toBeEnabled()
-  const asksToStay = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))
-  expect(await asksToStay()).toBe(false)
+  expect(await asksToStay(page)).toBe(false)
   await page.evaluate(() => Object.assign(window, { full: true }))
   await finish.click()
   await expect(page.getByText("There wasn't room to save your signed PDF")).toBeVisible()
-  expect(await asksToStay()).toBe(true)
+  expect(await asksToStay(page)).toBe(true)
   await button(page, 'Done').click()
 
   // It says so for as long as the page is open, and lets go once there is a file.
   await expect(page.getByText('Everyone has signed. There was no room to keep it here, so save the PDF.')).toBeVisible()
   await button(page, 'Send it back').click()
   await expect(page.getByText("There wasn't room to save your signed PDF")).toBeVisible()
-  expect(await asksToStay()).toBe(true)
+  expect(await asksToStay(page)).toBe(true)
   expect((await signed(page, () => button(page, 'Save the PDF').click())).turns).toHaveLength(1)
-  expect(await asksToStay()).toBe(false)
+  expect(await asksToStay(page)).toBe(false)
 })
 
 test.describe('on a phone, signing', () => {
@@ -630,7 +598,6 @@ test.describe('on a phone, signing', () => {
 
 // Following a request that goes from one to the next and comes back.
 
-const TICKS: Partial<RequestField>[] = ['p1', 'p2'].map((personId, at) => ({ personId, type: 'checkbox', rect: [72, 440 - at * 40, 90, 458 - at * 40] }))
 /** The file after this person, 1 or 2, ticked their boxes, with a certificate in this name. */
 async function ticked(file: Uint8Array, request: Manifest, who: 1 | 2, name = request.people[who - 1].name) {
   const { id: personId, email } = request.people[who - 1]
@@ -729,13 +696,7 @@ for (const [another, says] of [
   [false, 'goes with a newer file that another tab has'],
   [true, "never takes another copy's place"],
 ] as const) test(`a turn there was no room for ${says}`, async ({ page, context }) => {
-  await page.addInitScript(() => {
-    const put = IDBObjectStore.prototype.put
-    IDBObjectStore.prototype.put = function (...record) {
-      if ('full' in window && this.name === 'documents') throw new DOMException('No room', 'QuotaExceededError')
-      return put.apply(this, record)
-    }
-  })
+  await fillable(page)
   const request = asked(TICKS)
   const made = new Uint8Array(await makeRequest(await lease(), request))
   await receive(page, made)

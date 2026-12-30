@@ -679,10 +679,20 @@ const canFillUp = (page: Page) =>
   page.addInitScript(() => {
     const put = IDBObjectStore.prototype.put
     IDBObjectStore.prototype.put = function (...record) {
-      if ('full' in window) throw new DOMException('No room', 'QuotaExceededError')
+      if ('full' in window) {
+        Object.assign(window, { refused: ((window as { refused?: number }).refused ?? 0) + 1 })
+        throw new DOMException('No room', 'QuotaExceededError')
+      }
       return put.apply(this, record)
     }
   })
+/** Does something that is saved by itself, and waits until there was no room for that. */
+async function isRefused(page: Page, does: () => Promise<void>) {
+  const refused = () => page.evaluate(() => (window as { refused?: number }).refused ?? 0)
+  const before = await refused()
+  await does()
+  await expect.poll(refused).toBeGreaterThan(before)
+}
 
 test('a signature there is no room to save can be used all the same', async ({ page }) => {
   await canFillUp(page)
@@ -3446,9 +3456,9 @@ test('a PDF that could not be saved with its pages is saved on trying again', as
   await addPdf(page, 'Second.pdf', await wide())
   await expect(page.getByText('This device is out of space.')).toBeVisible()
   await expect(page.getByText('of 3')).toBeVisible()
-  await undo(page).click() // its pages can still be shown, though it isn't stored
+  await isRefused(page, () => undo(page).click()) // its pages can still be shown, though it isn't stored
   await expect(page.getByText('of 1')).toBeVisible()
-  await named(page, 'Redo').click()
+  await isRefused(page, () => named(page, 'Redo').click())
   await expect(page.getByText('of 3')).toBeVisible()
   await page.evaluate(() => Reflect.deleteProperty(window, 'full'))
   await page.getByRole('button', { name: 'Try again' }).click()

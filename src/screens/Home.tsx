@@ -23,8 +23,8 @@ import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listLinks, listRequests, StoreError, type ListedDocument, type ListedRequest } from '@/lib/store'
 import { cn } from '@/lib/utils'
-import { followLinks, inUse, lastDayOf, stopLinks } from '@/links'
-import { explain, forget, handedOver, importFile, newestOf, OpenError, openTemplate, signedName } from '@/opening'
+import { followLinks, inUse, isParted, lastDayOf, stopLinks, whenInFront } from '@/links'
+import { explain, forget, handedOver, importFile, letGo, newestOf, OpenError, openTemplate, signedName } from '@/opening'
 import { isNew, setNew } from '@/welcome'
 
 /** The signed copy, if it is of the document as it is now and was kept. A list only says whether there is one. */
@@ -54,14 +54,17 @@ async function save(shown: ListedDocument, asked?: ListedRequest) {
 
 interface LinkedRequest extends ListedRequest {
   link: ReturnType<typeof inUse>
+  /** Somebody signed another copy of it through a link. */
+  hasOther: boolean
 }
 
 /** How far a request is, in a few words. Only a file that was judged gets a record (D76). */
-function progressOf({ people, turns, here, sentAt, link }: LinkedRequest) {
+function progressOf({ people, turns, here, sentAt, link, hasOther }: LinkedRequest) {
   const next = people.at(turns)
   const signed = `${turns} of ${people.length} signed`
-  if (!next) return signed
-  const over = link === 'ended' ? ' · The link has ended' : link?.state === 'broken' ? ' · The link stopped working' : ''
+  const other = hasOther ? ' · Another copy was signed through the link' : ''
+  if (!next) return signed + other
+  const over = other || (link === 'ended' ? ' · The link has ended' : link?.state === 'broken' ? ' · The link stopped working' : '')
   return `${here && sentAt ? `Waiting for ${readable(next.name)}` : `${readable(next.name)}'s turn`} · ${signed}${over}`
 }
 
@@ -107,7 +110,6 @@ export function Home() {
 
   // What others signed through a link comes in while Home is open.
   const follow = useEffectEvent(async () => {
-    if (window.document.hidden) return
     try {
       if (await followLinks()) await refresh()
     } catch (error) {
@@ -116,16 +118,7 @@ export function Home() {
       await refresh()
     }
   })
-  useEffect(() => {
-    const look = () => void follow()
-    look()
-    window.addEventListener('focus', look)
-    window.document.addEventListener('visibilitychange', look)
-    return () => {
-      window.removeEventListener('focus', look)
-      window.document.removeEventListener('visibilitychange', look)
-    }
-  }, [])
+  useEffect(() => whenInFront(() => void follow()), [])
 
   const open = async (file: File) => {
     welcomed()
@@ -134,7 +127,7 @@ export function Home() {
     try {
       const id = await importFile(file, ask)
       if (id && here.current) window.location.hash = `#/doc/${id}`
-      else if (id) forget(id) // the person went elsewhere meanwhile: it waits for them in Recent
+      else if (id) letGo(id) // the person went elsewhere meanwhile: it waits for them in Recent
     } catch (error) {
       setOpenError(explain(error))
     } finally {
@@ -283,8 +276,12 @@ export function Home() {
 }
 
 const listAll = async () => {
-  const [documents, requests, links] = await Promise.all([listDocuments(), listRequests(), listLinks()])
-  return [documents, new Map(requests.map((request) => [request.documentId, { ...request, link: inUse(links.filter(({ requestId }) => requestId === request.id)) }]))] as const
+  const [documents, requests, all] = await Promise.all([listDocuments(), listRequests(), listLinks()])
+  const linked = requests.map((request) => {
+    const links = all.filter(({ requestId }) => requestId === request.id)
+    return [request.documentId, { ...request, link: inUse(links), hasOther: links.some(isParted) }] as const
+  })
+  return [documents, new Map(linked)] as const
 }
 
 interface RecentCardProps {

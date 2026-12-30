@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { GOES, goesTo } from '@/components/goesTo'
-import { CheckCode, SendFromHere, SendSteps, WriteEmail, type SendStepsProps } from '@/components/SendSteps'
+import { CheckCode, SavePdf, SendFromHere, SendSteps, WriteEmail, type SendStepsProps } from '@/components/SendSteps'
 import { PickerFooter } from '@/components/SignatureDialog'
 import {
   AlertDialog,
@@ -17,11 +17,12 @@ import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { hasLinks } from '@/lib/link/courier'
 import { readable } from '@/lib/outside'
-import { isOneAddress } from '@/lib/request/message'
+import { goesBack } from '@/lib/request/ask'
+import { bothNamed, isOneAddress } from '@/lib/request/message'
 import { offered } from '@/lib/send/window'
-import { listLinks, markStopping, StoreError, type OpenLink } from '@/lib/store'
-import { bringUp, inUse, lastDayOf, makeLink, stopLinks, urlOf, type Refused } from '@/links'
-import { explain } from '@/opening'
+import { listLinks, markStopping, noteLink, StoreError, type OpenLink } from '@/lib/store'
+import { bringUp, inUse, lastDayOf, lookAt, makeLink, stopLinks, urlOf, whenInFront, type Brought, type Refused } from '@/links'
+import { explain, isLooseInLink, noSpace } from '@/opening'
 
 const NOT_MADE: Record<Refused | 'stopped', string> = {
   large: 'This PDF is over 25 MB, which is too big for a link.',
@@ -31,60 +32,100 @@ const NOT_MADE: Record<Refused | 'stopped', string> = {
   stopped: 'The link was stopped in another tab.',
 }
 
-const NOT_ADDED: Record<Refused | 'other', string> = {
+const NOT_ADDED: Record<Refused, string> = {
   large: "The last signature doesn't fit in the link.",
   full: "The server that carries the links is full, so the last signature isn't in the link.",
   limit: "Your network has reached today's limit for links, so the last signature isn't in the link yet.",
   away: "OpenInk couldn't reach the server that carries the links, so the last signature isn't in the link yet.",
-  other: 'Somebody signed another copy of this PDF through the link. Ask the people who signed which copy counts.',
 }
+const PARTED = 'Somebody signed another copy of this PDF through the link. Ask the people who signed which copy counts.'
 
-const BUSY = { make: 'Making the link…', look: 'One moment…', stop: 'Stopping the link…' }
+// The same for a signature that goes back to the sender by itself: why it isn't there yet, and why it can't get there.
+const NOT_YET = { limit: "Your network has reached today's limit for links.", away: NOT_MADE.away }
+const NEVER = { large: "it doesn't fit", full: 'the server that carries the links is full', over: 'the link has ended or stopped working' }
 
-type State =
+const BUSY = { make: 'Making the link…', look: 'One moment…', add: 'One moment…', stop: 'Stopping the link…' }
+
+/** `goes`: the last signature goes back through the link, which the sender may have made. */
+type State = { goes?: boolean } & (
   | { is: 'busy'; says: string }
   /** There is no link to send, and what there is to say about that. One that isn't good enough can still be stopped. */
-  | { is: 'none'; says: string; link?: OpenLink; button?: ['Make the link' | 'Make a new link' | 'Try again', 'make' | 'look'] | ['Stop anyway', 'stop'] }
+  | { is: 'none'; says: string; link?: OpenLink; button?: ['Make the link' | 'Make a new link' | 'Try again', 'make' | 'look'] | ['Add it to the link', 'add'] | ['Stop anyway', 'stop'] }
   | { is: 'link'; link: OpenLink }
+  /** Everyone has signed, and it is in the link. */
+  | { is: 'back' }
   | { is: 'pdf' }
+)
 
 interface LinkStepsProps extends SendStepsProps {
   /** Keeps the request on this device, and then a link is made at once. Without it, the request is here already. */
   keep?: () => Promise<void>
+  /** The document, if there was no room for this file of it. It still goes into a link that there is, but no new one is made for it. */
+  loose?: string
+  /** The address of the link that the person just signed to send it back through. */
+  back?: string
+  /** Everyone has signed, and it went back through the link. */
+  onBack?: () => void
   /** Somebody else's turn came in through the link, so what is shown here is behind. */
   onTaken?: () => void
 }
 
 /** SendSteps, but with a link that opens the PDF: the one in use, or a new one. Sending the PDF itself is always the other way. */
-export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
+export function LinkSteps({ keep, loose, back, onBack, onTaken, ...rest }: LinkStepsProps) {
   const { pdf, manifest, done, code, again = false, children, onHanded, onLeaving, onClose } = rest
-  const [state, setState] = useState<State>(hasLinks && !goesTo(manifest, done, code, again).mine ? { is: 'busy', says: BUSY[keep ? 'make' : 'look'] } : { is: 'pdf' })
+  const [state, setState] = useState<State>(hasLinks && !goesTo(manifest, done, code, again).mine ? { is: 'busy', says: BUSY[keep ? 'make' : 'look'], goes: !!back } : { is: 'pdf' })
   const [said, setSaid] = useState('')
   const title = useRef<HTMLHeadingElement>(null)
   const making = useRef<AbortController>(undefined)
   const isBehind = useRef(false) // somebody's turn came in, so this still has something to say, and nothing to send
   const link = 'link' in state ? state.link : undefined
-  const { to, heading, says, message } = goesTo(manifest, done, code, again, link && urlOf(link))
+  const { to, name, message, ...on } = goesTo(manifest, done, code, again, link && urlOf(link))
+  const sender = readable(manifest.sender.name)
 
-  const look = async (): Promise<State> => {
-    const used = () => listLinks(manifest.id).then(inUse)
+  /** `agreed` is the address of the link that the person agreed to have it in, and no other will do then. */
+  const look = async (bring = bringUp, agreed = back): Promise<State> => {
+    const used = () => listLinks(manifest.id).then((links) => inUse(agreed ? links.filter(({ address }) => address === agreed) : links))
     let link = await used()
-    let how: Awaited<ReturnType<typeof bringUp>> = 'same'
+    const goes = !!back || (typeof link === 'object' && goesBack(link, manifest, done))
+    let how: Brought = 'same'
     let trouble: string | undefined
-    if (typeof link === 'object' && link.state === 'live' && link.sent < done) {
-      how = await bringUp(link).catch((error: unknown) => {
-        trouble = error instanceof StoreError ? explain(error) : "OpenInk couldn't check everything in the link, so the last signature isn't in it yet."
+    let asked: string | undefined
+    if (typeof link === 'object' && link.state === 'live' && (loose || link.sent < done)) {
+      if (!link.owner && !agreed && (link.due ?? 0) < done) {
+        const says = `You opened this PDF from a link that somebody else made, and the last signature isn't in it. If you add it, everyone who has that link gets it too.`
+        return { is: 'none', says, link, button: ['Add it to the link', 'add'] }
+      }
+      asked = link.address
+      if (!link.owner) await noteLink(asked, { due: done }).catch(() => {}) // so it is tried again later. Without room for that, only from here
+      how = await bring({ ...link, due: done }).catch((error: unknown) => {
+        if (noSpace(error)) return 'same' // for what others signed after this, so the server has this
+        const isStore = error instanceof StoreError && error.reason !== 'changed' // that one only means that another tab was faster
+        trouble = isStore ? explain(error) : `OpenInk couldn't check everything in the link${goes ? '' : ", so the last signature isn't in it yet"}.`
         return 'away'
       })
       if (how === 'taken') onTaken?.()
       link = await used()
     }
-    if (typeof link === 'object' && link.state === 'live') {
-      if (link.sent >= done) return { is: 'link', link }
-      const why = how === 'same' || how === 'taken' || how === 'over' ? 'away' : how
-      return { is: 'none', says: trouble ?? NOT_ADDED[why], link, button: why === 'away' ? ['Try again', 'look'] : undefined }
+    const live = typeof link === 'object' && link.state === 'live' ? link : undefined
+    // What is noted is about the file that is kept. And there may have been no room to note it. An answer from before this was signed doesn't count.
+    if (live && (loose ? live.address === asked && isLooseInLink(loose, live.address) : live.sent >= done || (how === 'same' && live.address === asked && bring === bringUp))) {
+      if (!goes || done < manifest.people.length) return { is: 'link', link: live, goes }
+      onBack?.()
+      return { is: 'back', goes }
     }
-    if (done === manifest.people.length) return { is: 'pdf' }
+    const why = !live ? 'over' : how === 'same' || how === 'taken' ? 'away' : how
+    if (goes) {
+      const mine = !loose ? 'Your signature is kept on this device, but' : 'Your signature is only in this window, and'
+      if (why === 'away' || why === 'limit') return { is: 'none', says: `${mine} not sent back yet. ${trouble ?? NOT_YET[why]}${loose ? '' : ' OpenInk tries again each time it opens.'}`, button: ['Try again', 'look'], goes }
+      const because = typeof why === 'object' ? `somebody else signed first.${bothNamed(why)} Ask ${sender} which one counts` : NEVER[why]
+      return { is: 'none', says: `${mine} can't go back through the link, because ${because}.`, goes }
+    }
+    if (live) {
+      if (typeof why === 'object') return { is: 'none', says: `${PARTED}${bothNamed(why)}`, link: live }
+      const isLater = why === 'away' || why === 'over'
+      return { is: 'none', says: trouble ?? NOT_ADDED[isLater ? 'away' : why], link: live, button: isLater ? ['Try again', 'look'] : undefined }
+    }
+    if (loose || done === manifest.people.length) return { is: 'pdf' }
     if (link === 'ended') return { is: 'none', says: 'The link has ended.', button: ['Make a new link', 'make'] }
     if (link) {
       const says = "The link stopped working, because something in it isn't a signature that OpenInk can accept. The last good version is on this device."
@@ -106,8 +147,8 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
       let how = await check()
       isBehind.current ||= how === 'taken'
       while (how === 'taken') how = await check() // there may be more that couldn't be taken
-      if (how === 'away' || how === 'other') {
-        const says = how === 'away' ? "OpenInk couldn't check for new signatures, so the link isn't stopped yet." : NOT_ADDED.other
+      if (how === 'away' || typeof how === 'object') {
+        const says = how === 'away' ? "OpenInk couldn't check for new signatures, so the link isn't stopped yet." : `${PARTED}${bothNamed(how)}`
         return { is: 'none', says: `${says} If you stop it anyway, any signature that is only in the link is lost.`, link, button: ['Stop anyway', 'stop'] }
       }
     }
@@ -120,16 +161,29 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
   /** Shows what comes of it, or when it failed, a way to do this instead. */
   const settle = (coming: Promise<State | undefined>, again: 'make' | 'look') =>
     void coming
-      .catch((error: unknown): State => ({ is: 'none', says: explain(error), button: ['Try again', again] }))
+      .catch((error: unknown): State => ({ is: 'none', says: explain(error), button: ['Try again', again], goes: state.goes }))
       .then((next) => next && setState((now) => (now.is === 'busy' ? next : now))) // they may have chosen the PDF meanwhile
   const run = (what: keyof typeof BUSY, anyway = false) => {
     setSaid('')
-    setState({ is: 'busy', says: BUSY[what] })
-    settle(what === 'make' ? make() : what === 'stop' && link ? stop(link, anyway) : look(), what === 'make' ? what : 'look')
+    setState({ is: 'busy', says: BUSY[what], goes: state.goes })
+    settle(what === 'make' ? make() : what === 'stop' && link ? stop(link, anyway) : what === 'add' && link ? look(bringUp, link.address) : look(), what === 'make' ? what : 'look')
   }
 
   const start = useEffectEvent(() => {
     if (state.is === 'busy') settle(keep ? make() : look(), keep ? 'make' : 'look')
+    else if (done)
+      void listLinks(manifest.id)
+        .then(inUse)
+        .then((link) => (typeof link === 'object' && link.owner ? look() : undefined)) // the sender signed last, and whoever they gave their link gets that too
+        .catch(() => {})
+  })
+  // OpenInk tries again whenever its window comes to the front, and then this isn't true any more.
+  const lookAgain = useEffectEvent(() => {
+    if (state.is !== 'none' || state.button?.[1] !== 'look') return
+    look(lookAt).then(
+      (next) => next.is !== 'none' && setState((now) => (now === state ? next : now)),
+      () => {},
+    )
   })
   const leave = useEffectEvent(() => {
     making.current?.abort() // a link that isn't made yet is called off
@@ -139,6 +193,7 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
     start()
     return () => leave()
   }, [])
+  useEffect(() => whenInFront(() => lookAgain()), [])
   useEffect(() => title.current?.focus(), [state]) // what had the focus may be gone
 
   if (state.is === 'pdf') return <SendSteps {...rest} />
@@ -162,6 +217,13 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
       () => setSaid("The browser didn't let OpenInk copy the link."),
     )
   const button = state.is === 'none' ? state.button : undefined
+  const [heading, says] = !state.goes
+    ? [on.heading, on.says]
+    : state.is === 'link'
+      ? [on.heading, `Your signature went back through the link. ${on.says}`]
+      : state.is === 'back'
+        ? ['Sent back through the link', `Everyone has signed. If the link came from ${sender}, they get it the next time they open OpenInk.`]
+        : [state.is === 'busy' ? 'Sending it back…' : button ? 'Not sent back yet' : 'Not sent back', '']
 
   return (
     <>
@@ -172,6 +234,11 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
         <DialogDescription className="text-pretty [overflow-wrap:anywhere] empty:hidden">{says}</DialogDescription>
       </DialogHeader>
       {children}
+      {(state.is === 'back' || loose) && (
+        <SavePdf pdf={pdf} name={name} variant={loose ? 'default' : 'outline'} className="justify-self-start" onHanded={onHanded} onSaid={setSaid}>
+          {loose ? 'Save the PDF' : 'Save a copy'}
+        </SavePdf>
+      )}
       {state.is === 'link' && (
         <>
           {phone && (
@@ -190,11 +257,12 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
           <p className="text-pretty [overflow-wrap:anywhere]">
             The link works until {lastDayOf(state.link)}. {GOES} Whoever has the link can read it
             {done < manifest.people.length && ` and sign as ${readable(to.name)}`}, so send it only to {readable(to.name)}.
+            {done < manifest.people.length && state.link.first < done && ` Whoever got it earlier can still open it, and could sign in ${readable(to.name)}'s place.`}
           </p>
         </>
       )}
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
-        {state.is === 'link' ? said : state.says}
+        {['says' in state && state.says, said].filter(Boolean).join(' ')}
       </p>
       <PickerFooter>
         {link?.owner && button?.[1] !== 'stop' && (
@@ -224,23 +292,25 @@ export function LinkSteps({ keep, onTaken, ...rest }: LinkStepsProps) {
             Make a new link
           </Button>
         )}
-        <Button
-          variant="outline"
-          onClick={() => {
-            if (isBehind.current) return onClose()
-            making.current?.abort()
-            setState({ is: 'pdf' })
-          }}
-        >
-          Send the PDF instead
-        </Button>
+        {state.is !== 'back' && (
+          <Button
+            variant="outline"
+            onClick={() => {
+              if (isBehind.current) return onClose()
+              making.current?.abort()
+              setState({ is: 'pdf' })
+            }}
+          >
+            Send the PDF instead
+          </Button>
+        )}
         {button && (
           <Button variant={button[1] === 'stop' ? 'destructive' : 'default'} onClick={() => run(button[1], true)}>
             {button[0]}
           </Button>
         )}
-        <Button variant="outline" onClick={onClose}>
-          {state.is === 'link' ? 'Done' : 'Close'}
+        <Button variant={state.is === 'back' && !loose ? 'default' : 'outline'} onClick={onClose}>
+          {state.is === 'link' || state.is === 'back' ? 'Done' : 'Close'}
         </Button>
       </PickerFooter>
     </>

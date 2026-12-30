@@ -5,7 +5,7 @@ import { MOST_PAGES, partsOf, samePages, sourcesOf } from '@/lib/edit/pages'
 import { finish, type Removed } from '@/lib/export'
 import { PhotoError } from '@/lib/ink'
 import { openPdf, PdfError, type OpenPdf } from '@/lib/render'
-import { askFor, type AskProblem } from '@/lib/request/ask'
+import { askFor, goesBack, type AskProblem } from '@/lib/request/ask'
 import type { Judged } from '@/lib/request/judge'
 import type { Manifest, Person } from '@/lib/request/layer'
 import { readable } from '@/lib/outside'
@@ -14,7 +14,7 @@ import { codeOf } from '@/lib/request/message'
 import type { Signing } from '@/lib/request/sign'
 import { createSessionId } from '@/lib/sign/session'
 import type { Checked } from '@/lib/sign/verify'
-import { addDocument, copyDocument, getCertificate, getDocument, getEdit, getRequest, getRequestOf, getSources, isGone, keepSigned, setSent, StoreError, takeRequest, type CertificateRecord, type DocumentRecord, type PageRecord, type RequestRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
+import { addDocument, copyDocument, getCertificate, getDocument, getEdit, getRequest, getRequestOf, getSources, isGone, keepSigned, listLinks, noteLink, setSent, StoreError, takeRequest, type CertificateRecord, type DocumentRecord, type ListedRequest, type PageRecord, type RequestRecord, type SignedCopy, type SourceRecord } from '@/lib/store'
 import { askWriter, until } from '@/lib/writer'
 import { digestOf, follow, judge, recordOf, startsWith } from '@/requests'
 
@@ -55,8 +55,9 @@ export interface Opened {
 // Passwords live in this page's memory only, never in storage, and are asked again after a reload (D32). By document,
 // then by file.
 const passwords = new Map<string, Map<string, string>>()
-// Finished copies that aren't stored, as D32 or a full device won't have it: finishing again gives the same one.
-const unkept = new Map<string, Partial<SignedCopy> & { pdf?: Blob }>()
+// Finished copies that aren't stored, as D32 or a full device won't have it: finishing again gives the same one. One of
+// a request has that many `turns`, and may be in the links at these addresses.
+const unkept = new Map<string, Partial<SignedCopy> & { pdf?: Blob; turns?: number; inLinks?: string[] }>()
 // Of those, the turns in a request that the person has no file of yet, as this device had no room: leaving loses them.
 const unsaved = new Set<string>()
 const warn = (event: BeforeUnloadEvent) => {
@@ -68,10 +69,11 @@ function holdOn(id: string, has: boolean) {
   if (unsaved.size) window.addEventListener('beforeunload', warn)
   else window.removeEventListener('beforeunload', warn)
 }
-/** The person has the file of a request now, to send on. */
-export async function handedOver(id: string) {
+/** The person has the file of a request now, to send on, or the link at this address has what there was no room for here. */
+export async function handedOver(id: string, address?: string) {
   holdOn(id, false)
-  if (unkept.has(id)) return
+  const loose = unkept.get(id)
+  if (loose) return void (address && (loose.inLinks = [...(loose.inLinks ?? []), address]))
   const kept = await getRequestOf(id)
   if (kept?.here) await setSent(kept.id, kept.digest)
 }
@@ -184,6 +186,12 @@ export async function newestOf({ documentId, pdf, turns }: RequestRecord) {
   return { pdf: loose ?? pdf, isSigned: !!loose || turns > 0 }
 }
 
+/** How many have signed what is here, also where there was no room for the last one. */
+export const turnsHere = ({ documentId, turns }: Pick<ListedRequest, 'documentId' | 'turns'>) => Math.max(turns, unkept.get(documentId)?.turns ?? 0)
+
+/** Whether what was signed in this document and there was no room for is in the link at this address. */
+export const isLooseInLink = (id: string, address: string) => !!unkept.get(id)?.inLinks?.includes(address)
+
 /** Follows a request that came back, also past a turn that there was no room for. */
 export async function followHere(bytes: Uint8Array<ArrayBuffer>, judged: Judged) {
   const followed = await follow(bytes, judged, (id) => unkept.get(id)?.pdf)
@@ -200,21 +208,33 @@ export async function importFile(file: File, ask: AskPassword): Promise<string |
   const known = new Map<string, string>()
   const pdf = await openWithPasswords([{ id: 'new', name: file.name, pageCount: 0, pdf: bytes }], undefined, known, ask)
   if (!pdf) return undefined
+  // One that couldn't be checked now is a document like any other, and is checked again as it is shown.
+  const judged = holdsRequest(bytes) ? await judge(bytes).catch(() => undefined) : undefined
+  return takeIn(file.name, bytes, pdf, judged, known.get('new'))
+}
+
+/** The same for a request that came through a link, which is judged by then. */
+export async function importRequest(bytes: Uint8Array<ArrayBuffer>, judged: Judged): Promise<string> {
+  const id = await takeIn(`${judged.manifest.title}.pdf`, bytes, await openPdf([{ pdf: bytes }]), judged)
+  newerThan = undefined // nobody chose an older file
+  return id
+}
+
+/** Keeps a file that is open, or goes on in the document that has it already. */
+async function takeIn(name: string, bytes: Uint8Array<ArrayBuffer>, pdf: OpenPdf, judged?: Judged, password?: string) {
   newerThan = undefined
   try {
-    // One that couldn't be checked now is a document like any other, and is checked again as it is shown.
-    const judged = holdsRequest(bytes) ? await judge(bytes).catch(() => undefined) : undefined
     for (let times = 1; ; times++) {
       try {
         const followed = judged && (await followHere(bytes, judged))
         if (!followed) {
           const request = judged && (await recordOf(bytes, { manifest: judged.manifest, turns: judged.turns.length }, false))
-          const id = await addDocument(file.name, bytes, pdf.doc.numPages, request)
-          handed.set(id, { pdf, password: known.get('new'), turns: judged?.turns.length })
+          const id = await addDocument(name, bytes, pdf.doc.numPages, request)
+          handed.set(id, { pdf, password, turns: judged?.turns.length })
           return id
         }
         const { documentId, how } = followed
-        if (how === 'other') throw new OpenError('second-copy', file.name)
+        if (how === 'other') throw new OpenError('second-copy', name)
         if (how === 'older') newerThan = documentId
         await pdf.close()
         return documentId
@@ -332,7 +352,7 @@ export interface Finished {
   kept: boolean
 }
 
-const noSpace = (error: unknown) => error instanceof StoreError && error.reason === 'no-space'
+export const noSpace = (error: unknown) => error instanceof StoreError && error.reason === 'no-space'
 const notShown = (error: unknown) => (error instanceof StoreError && error.reason === 'changed' ? new OpenError('not-shown') : error)
 
 const isOf = ({ kind, name, email, fingerprint }: CertificateRecord, seal: NonNullable<FinishChoices['seal']>) =>
@@ -470,6 +490,8 @@ export interface Asked extends Pick<Judged, 'manifest' | 'turns'> {
   here: boolean
   /** When it was sent on from here. */
   sentAt?: number
+  /** Everyone has signed, and it was sent back through the link from here. */
+  isBack: boolean
   /** An older file of it was opened, and this is the one that was here. */
   isNewer: boolean
   /** This device had room for it. */
@@ -528,7 +550,10 @@ export async function requestIn(id: string): Promise<Asked | 'changed' | undefin
     }
     was = kept && (await digestOf(bytes))
   }
-  return { id, bytes, manifest, turns, code: await codeOf(bytes.subarray(0, sent)), was, here, sentAt: known?.sentAt, isNewer: newerThan === id, kept: !loose, isOther }
+  const isBack =
+    turns.length === manifest.people.length &&
+    (await listLinks(manifest.id)).some((link) => 'code' in link && (loose ? isLooseInLink(id, link.address) : Math.min(link.sent, link.due ?? 0) >= turns.length) && goesBack(link, manifest, turns.length))
+  return { id, bytes, manifest, turns, code: await codeOf(bytes.subarray(0, sent)), was, here, sentAt: known?.sentAt, isBack, isNewer: newerThan === id, kept: !loose, isOther }
 }
 
 /** Opens what was judged, to be shown. */
@@ -546,6 +571,7 @@ export async function signRequest(
   filled: Signing['turn']['filled'],
   seal: { fingerprint: string } | { name: string; email: string },
   signal: AbortSignal,
+  back?: string,
 ): Promise<{ pdf: Blob; kept: boolean }> {
   const person = manifest.people[turns.length]
   const certificate = await until(signal, 'fingerprint' in seal ? getCertificate() : ownCertificate(seal, signal))
@@ -558,22 +584,28 @@ export async function signRequest(
   const request = await recordOf(written as Uint8Array<ArrayBuffer>, { manifest, turns: turns.length + 1 }, true)
   newerThan = undefined
   try {
-    await takeRequest({ ...request, documentId: id }, was, signal)
+    await takeRequest({ ...request, documentId: id }, was, signal, back)
     unkept.delete(id)
     holdOn(id, false)
     return { pdf, kept: true }
   } catch (error) {
     if (!noSpace(error)) throw notShown(error)
-    unkept.set(id, { pdf })
+    unkept.set(id, { pdf, turns: turns.length + 1 })
     holdOn(id, true)
+    if (back) await noteLink(back, { due: turns.length + 1 }).catch(() => {}) // there may be room for this much
     return { pdf, kept: false }
   }
 }
 
-/** Drops what this page holds for a document: its passwords, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
-export function forget(id: string) {
+/** Closes the PDF that an import opened, when no viewer takes it. */
+export function letGo(id: string) {
   void handed.get(id)?.pdf.close()
   handed.delete(id)
+}
+
+/** Drops what this page holds for a document: its passwords, a finished copy that isn't stored, and the PDF an import opened that no viewer took. */
+export function forget(id: string) {
+  letGo(id)
   passwords.delete(id)
   unkept.delete(id)
   holdOn(id, false)

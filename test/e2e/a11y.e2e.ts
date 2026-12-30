@@ -5,6 +5,8 @@ import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test, type ElementHandle, type Page } from '@playwright/test'
 import { makeRequest } from '../../src/lib/request/base'
 import type { Manifest } from '../../src/lib/request/layer'
+import { away, hold, linkTo } from './linking'
+import { asked as asks, TICKS } from './signing'
 import { SERVER, take } from './window'
 
 // Every screen, and every dialog but those made just like another, looked at by axe, as WCAG 2.1 AA asks for (§3), with
@@ -18,7 +20,10 @@ test.beforeAll(() => take())
 
 async function check(page: Page, what: string) {
   // Colours are judged as they end up, and what moves in or out is see-through on its way.
-  await page.evaluate(() => Promise.all(document.getAnimations().map((one) => one.finished.catch(() => {}))))
+  await page.evaluate(() => {
+    const ending = document.getAnimations().filter((one) => one.effect?.getComputedTiming().endTime !== Infinity) // a page that is still opening pulses until it is there
+    return Promise.all(ending.map((one) => one.finished.catch(() => {})))
+  })
   await page.evaluate(axe)
   const found = await page.evaluate(async () => {
     const { violations } = await (window as unknown as { axe: typeof import('axe-core') }).axe.run()
@@ -381,6 +386,70 @@ for (const [device, use] of Object.entries({
         await check(page, 'Verify, with a request')
         await page.getByRole('heading', { name: 'Verify a PDF' }).scrollIntoViewIfNeeded()
         await shot(page, 'verify')
+      })
+
+      test('signing from a link, and sending it back', async ({ page }) => {
+        let made = 0
+        /** Opens a link to something that these people are asked to sign. */
+        const follow = async (...people: string[]) => {
+          const file = await makeRequest(letter, { ...asks(TICKS.slice(0, people.length), people), id: `${++made}`.repeat(32) })
+          await page.goto(`/#/sign/${await linkTo(new Uint8Array(file))}`)
+        }
+        /** Ticks the box, as far as the dialog that signs it. */
+        const fill = async () => {
+          await button(page, 'Continue').click()
+          await page.getByRole('checkbox', { name: 'Checkbox, page 1' }).click()
+          await button(page, 'Finish').click()
+          await expect(button(page, 'Finish and send back')).toBeVisible()
+        }
+        const says = (name: string) => expect(page.getByRole('dialog', { name, exact: true })).toBeVisible()
+
+        await page.goto('/#/sign/cut')
+        await expect(page.getByRole('alert')).toBeVisible()
+        await check(page, 'a link that was cut off')
+        await shot(page, 'cut')
+        const { there, release } = await hold(page.context(), 'question', 'GET')
+        await follow('Bob')
+        await there
+        await check(page, 'a link being opened')
+        await shot(page, 'opening')
+        release()
+        await expect(button(page, 'Continue')).toBeVisible()
+        await fill()
+        await check(page, 'finishing, to send it back')
+        await shot(page, 'finish-back')
+        await button(page, 'Finish and send back').click()
+        await says('Sent back through the link')
+        await check(page, 'sent back by the last one')
+        await shot(page, 'sent-back')
+
+        let back = await away(page.context())
+        await follow('Cid Ray', asked.people[0].name)
+        await expect(button(page, 'Try again')).toBeVisible()
+        await check(page, 'a link with the server away')
+        await shot(page, 'away')
+        await back()
+        await button(page, 'Try again').click()
+        await fill()
+        back = await away(page.context())
+        await button(page, 'Finish and send back').click()
+        await says('Not sent back yet')
+        await check(page, 'not sent back yet')
+        await shot(page, 'not-yet')
+        await back()
+        await button(page, 'Try again').click()
+        await expect(page.getByText('Your signature went back through the link.')).toBeVisible()
+        await check(page, 'sent back, with somebody next')
+        await shot(page, 'back-and-on')
+
+        await follow('Bob')
+        await fill()
+        await take({ turn: 1000 })
+        await button(page, 'Finish and send back').click()
+        await says('Not sent back')
+        await take()
+        await check(page, 'what cannot go back')
+        await shot(page, 'never')
       })
 
       test('a document being signed', async ({ page }) => {

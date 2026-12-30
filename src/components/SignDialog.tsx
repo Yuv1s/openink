@@ -4,16 +4,24 @@ import { day, hasEnded, problemWith, signingKeyOf, unlock } from '@/certificate'
 import { Field } from '@/components/Field'
 import { LinkSteps } from '@/components/LinkSteps'
 import { whyNot } from '@/components/whyNot'
-import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { hasLinks } from '@/lib/link/courier'
 import { readable } from '@/lib/outside'
+import { goesBack } from '@/lib/request/ask'
 import type { Signing } from '@/lib/request/sign'
-import { getCertificate, type CertificateRecord } from '@/lib/store'
+import { getCertificate, listLinks, type CertificateRecord } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { inUse } from '@/links'
 import { CONSENT, handedOver, signRequest, type Asked } from '@/opening'
+
+interface Signed {
+  pdf: Blob
+  kept: boolean
+  /** The address of the link it goes back through. */
+  back?: string
+}
 
 interface SignDialogProps {
   open: boolean
@@ -27,10 +35,9 @@ interface SignDialogProps {
 
 /** A person's turn is finished here, then the file goes on. */
 export function SignDialog({ open, request, filled, onClose, onSigned, onClosed }: SignDialogProps) {
-  const [signed, setSigned] = useState<{ pdf: Blob; kept: boolean }>()
+  const [signed, setSigned] = useState<Signed>()
   const { manifest, turns, code } = request
   const close = signed ? onSigned : onClose
-  const Steps = signed?.kept ? LinkSteps : SendSteps // a link is only for a file that is kept here
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
@@ -43,9 +50,19 @@ export function SignDialog({ open, request, filled, onClose, onSigned, onClosed 
         }}
       >
         {signed ? (
-          <Steps pdf={signed.pdf} manifest={manifest} done={turns.length + 1} code={code} onHanded={() => handedOver(request.id)} onClose={close}>
+          <LinkSteps
+            pdf={signed.pdf}
+            loose={signed.kept ? undefined : request.id}
+            back={signed.back}
+            manifest={manifest}
+            done={turns.length + 1}
+            code={code}
+            onHanded={() => handedOver(request.id)}
+            onTaken={close}
+            onClose={close}
+          >
             {!signed.kept && <NoRoom />}
-          </Steps>
+          </LinkSteps>
         ) : (
           <Finish {...{ open, request, filled, onClose, onSigned }} onDone={setSigned} />
         )}
@@ -57,7 +74,7 @@ export function SignDialog({ open, request, filled, onClose, onSigned, onClosed 
 /** The signed PDF is in this page only. */
 export const NoRoom = () => <p className="text-pretty">There wasn't room to save your signed PDF in OpenInk, so save it now and keep the file safe.</p>
 
-type FinishProps = Pick<SignDialogProps, 'open' | 'request' | 'filled' | 'onClose' | 'onSigned'> & { onDone: (signed: { pdf: Blob; kept: boolean }) => void }
+type FinishProps = Pick<SignDialogProps, 'open' | 'request' | 'filled' | 'onClose' | 'onSigned'> & { onDone: (signed: Signed) => void }
 
 function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProps) {
   const { manifest, turns } = request
@@ -66,6 +83,7 @@ function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProp
   const [state, setState] = useState<'ready' | 'working'>('ready')
   const [failure, setFailure] = useState('')
   const [certificate, setCertificate] = useState<CertificateRecord | 'none'>() // undefined until it is known
+  const [back, setBack] = useState<Signed['back']>()
   const [owner, setOwner] = useState({ name: person.name, email: person.email })
   const [passphrase, setPassphrase] = useState('')
   const [wrong, setWrong] = useState<ReturnType<typeof problemWith> & { passphrase?: string }>({})
@@ -75,9 +93,13 @@ function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProp
   const ended = known?.kind === 'imported' && hasEnded(known) ? known : undefined
   const opens = known?.kind === 'imported' && !signingKeyOf(known) ? known : undefined // with its passphrase
   useEffect(() => {
-    // Unread, it counts as none: signing reads it again, and says so if that fails.
-    getCertificate().then((known) => setCertificate(known ?? 'none'), () => setCertificate('none'))
-  }, [])
+    // Unread, either counts as none: signing reads the certificate again, and says so if that fails.
+    const link = hasLinks ? listLinks(manifest.id).then(inUse, () => undefined) : undefined
+    void Promise.all([getCertificate().catch(() => undefined), link]).then(([known, link]) => {
+      setBack(typeof link === 'object' && link.state === 'live' && goesBack(link, manifest, turns.length + 1) ? link.address : undefined)
+      setCertificate(known ?? 'none')
+    })
+  }, [manifest, turns])
   useEffect(() => () => working.current?.abort(), [open]) // closing it calls it off, before it has faded out
 
   const start = async (event: FormEvent<HTMLFormElement>) => {
@@ -105,9 +127,9 @@ function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProp
         return (elements.namedItem('passphrase') as HTMLElement).focus()
       }
       setPassphrase('')
-      const signed = await signRequest(request, filled(), known ? { fingerprint: known.fingerprint } : mine, signal)
+      const signed = await signRequest(request, filled(), known ? { fingerprint: known.fingerprint } : mine, signal, back)
       if (signal.aborted) onSigned() // called off too late: it is signed, and the screen has to say so
-      else onDone(signed)
+      else flushSync(() => onDone({ ...signed, back })) // at once, or closing it just now would leave the screen as if nothing was signed
     } catch (error) {
       const now = await getCertificate().then((one) => one ?? 'none', () => undefined) // it may be there now, whatever went wrong after
       if (signal.aborted) return
@@ -122,7 +144,12 @@ function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProp
       <DialogHeader>
         <DialogTitle>Finish signing</DialogTitle>
         <DialogDescription className="text-pretty [overflow-wrap:anywhere]">
-          {next ? `Then you send it on to ${readable(next.name)}.` : `You are the last to sign. Then it goes back to ${readable(manifest.sender.name)}.`} It can't be changed after this.
+          {!next
+            ? `You are the last to sign. Then it goes back ${back ? 'through the link, to whoever sent it to you' : `to ${readable(manifest.sender.name)}`}.`
+            : back
+              ? `It goes back through the link, to whoever sent it to you, and then you send it on to ${readable(next.name)}.`
+              : `Then you send it on to ${readable(next.name)}.`}{' '}
+          It can't be changed after this.
         </DialogDescription>
       </DialogHeader>
       <fieldset disabled={state === 'working'} className="grid min-w-0 gap-3 text-pretty">
@@ -189,7 +216,7 @@ function Finish({ open, request, filled, onClose, onSigned, onDone }: FinishProp
         </Button>
         {!ended && (
           <Button ref={submit} type="submit" aria-disabled={state === 'working' || !certificate}>
-            {state === 'working' ? 'Signing…' : 'Finish'}
+            {state === 'working' ? 'Signing…' : back ? 'Finish and send back' : 'Finish'}
           </Button>
         )}
       </PickerFooter>

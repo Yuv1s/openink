@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { explain, requestIn, UncheckedError, type Asked } from '@/opening'
+import { Opening } from '@/screens/Opening'
 import { Sign } from '@/screens/Sign'
 import { Viewer } from '@/screens/Viewer'
 
@@ -33,31 +34,13 @@ export function Doc({ id }: { id: string }) {
   if (typeof found === 'string') return <Viewer id={id} wasRequest={found === 'none' ? undefined : found} />
   if (found) return <Sign key={found.turns.length} request={found} onSigned={() => setTimes(times + 1)} />
   return (
-    <div className="flex h-dvh flex-col">
-      <div className="h-14 shrink-0 border-b" />
-      <main className="relative min-h-0 flex-1 overflow-hidden p-2">
-        <p role="status" className="sr-only">
-          {!failure && 'Opening…'}
-        </p>
-        {failure ? (
-          <div className="grid h-full place-content-center justify-items-center gap-5 p-6 text-center">
-            <p role="alert" className="max-w-sm text-balance">
-              {failure.says}
-            </p>
-            <Button asChild variant="outline">
-              <a href="#/">Back to Home</a>
-            </Button>
-            {/* An odd file can fail every time, and can still be read. */}
-            {failure.opens && (
-              <Button variant="ghost" onClick={() => setFound('unchecked')}>
-                Open it as a PDF
-              </Button>
-            )}
-          </div>
-        ) : (
-          <div className="mx-auto aspect-[1/1.414] w-full max-w-[794px] animate-pulse bg-foreground/5" />
-        )}
-      </main>
-    </div>
+    <Opening failure={failure?.says}>
+      {/* An odd file can fail every time, and can still be read. */}
+      {failure?.opens && (
+        <Button variant="ghost" onClick={() => setFound('unchecked')}>
+          Open it as a PDF
+        </Button>
+      )}
+    </Opening>
   )
 }

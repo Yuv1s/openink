@@ -1,195 +1,16 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument } from '@cantoo/pdf-lib'
-import { expect, type Browser, type BrowserContext, type Locator, type Page } from '@playwright/test'
+import { expect, type Browser, type Page } from '@playwright/test'
 import { openBackup } from '../../src/lib/backup/file'
 import { unpack } from '../../src/lib/backup/pack'
-import { keyOf, readerOf } from '../../src/lib/link/code'
-import { seal, unseal } from '../../src/lib/link/seal'
-import { judgeRequest } from '../../src/lib/request/judge'
 import { codeOf } from '../../src/lib/request/message'
-import { addTurn } from '../../src/lib/request/turn'
-import { createSelfSignedCertificate } from '../../src/lib/sign'
-import type { LinkRecord, OpenLink } from '../../src/lib/store'
+import { add, addresses, asking, away, button, card, cards, codeIn, comesToFront, copied, give, handed, headersOf, hold, home, link, links, looks, newest, openCard, opened, prepare, remove, sent, signsBy, sizesOf, states, stop, ticked, TOO_MUCH, turnsIn, unclear, watched } from './linking'
 import { SERVER, take, test } from './window'
 
 // A link that a request goes round by (BUILDPLAN §11, Phase 8c), in the app as built and with the real link server run on
 // this machine: made, sent, followed and stopped. Whoever opens one is stood in for here, with what their device will do.
 
-let problems: string[]
-/** Every address that anything in the browser went to. */
-let addresses: string[]
-/** What a page needs before it opens, and what is watched in all of them. */
-async function prepare(context: BrowserContext) {
-  await context.addInitScript(() => {
-    if (window.origin === 'null') return // a tab that is still empty
-    localStorage.setItem('openink-welcomed', 'yes')
-    const handed: string[] = []
-    Object.assign(window, { handed })
-    // In place of the clipboard of whoever runs this, and of a share sheet, which only a person can use.
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async (text: string) => void handed.push(text) } })
-    Object.defineProperty(navigator, 'share', { value: async ({ text }: ShareData) => void handed.push(text!) })
-  })
-  context.on('request', (request) => addresses.push(request.url()))
-  context.on('weberror', (error) => problems.push(error.error().message))
-  context.on('console', (message) => {
-    if (message.type() === 'error' && !message.text().startsWith('Failed to load resource')) problems.push(message.text())
-  })
-}
-test.beforeEach(async ({ context }) => {
-  problems = []
-  addresses = []
-  await take()
-  await prepare(context)
-})
-test.afterEach(() => expect(problems).toEqual([]))
-
-const button = (on: Page | Locator, name: string | RegExp) => on.getByRole('button', { name, exact: true })
-const cards = (page: Page) => page.getByRole('region', { name: 'Recent' }).getByRole('listitem')
-/** What was sent for signing, on Home. */
-const card = (page: Page) => cards(page).filter({ hasText: / signed/ })
-const link = (page: Page, to: string) => page.getByRole('dialog', { name: to, exact: true }).filter({ hasText: 'The link works until' })
-const give = (page: Page, name: string, bytes: Uint8Array) =>
-  page.locator('input[type=file][accept*=pdf]').setInputFiles({ name, mimeType: 'application/pdf', buffer: Buffer.from(bytes) })
-/** Home as it is when OpenInk opens. While it stays open, it looks at a link only once a minute. */
-async function home(page: Page) {
-  await page.goto('/#/')
-  await page.reload()
-  await expect(cards(page)).not.toHaveCount(0)
-}
-
-/** Zoe's request for these people, each with a box to tick, as far as the dialog that sends it. */
-async function asking(page: Page, people = ['Bob'], size = 0) {
-  const doc = await PDFDocument.create()
-  const { node } = doc.addPage([612, 792])
-  if (size) node.newXObject('Big', doc.context.register(doc.context.stream(new Uint8Array(size))))
-  await page.goto('/')
-  await give(page, 'Lease.pdf', await doc.save())
-  await expect(button(page, 'Signature')).toBeEnabled()
-  await button(page, 'Ask others to sign').click()
-  for (const [at, name] of people.entries()) {
-    if (at) await button(page, 'Add person').click()
-    const person = page.getByRole('dialog').getByRole('listitem').nth(at)
-    await person.getByLabel('Name').fill(name)
-    await person.getByLabel('Email').fill(`${name.split(' ')[0].toLowerCase()}@example.com`)
-  }
-  await button(page, 'Next: place fields').click()
-  for (const name of people) {
-    if (people.length > 1) await page.getByLabel('Fields for', { exact: true }).selectOption(name)
-    await page.getByRole('region', { name: 'Document' }).press('v')
-    await expect(page.getByRole('button', { name: new RegExp(`^${name} · Checkbox`) })).toBeVisible()
-  }
-  await page.waitForTimeout(350) // the app goes on saying "Saved" for the first 300 ms of a save
-  await expect(page.getByText('Saved', { exact: true })).toBeAttached()
-  await button(page, 'Send').click()
-  await page.getByLabel('Your name').fill('Zoe Ink')
-  await page.getByLabel('Your email').fill('zoe@example.com')
-}
-/** A link for them, made, copied and with its dialog closed. */
-async function sent(page: Page, people = ['Bob']) {
-  await asking(page, people)
-  await button(page, 'Make the link').click()
-  await copied(page, `Now send it to ${people[0]}`)
-  await button(page, 'Done').click()
-  return newest(page)
-}
-/** Copies the link in this dialog, and gives its code. */
-async function copied(page: Page, to: string) {
-  await button(link(page, to), 'Copy the link').click()
-  await expect(page.getByText('Link copied.')).toBeVisible()
-  return codeIn((await handed(page)).at(-1)!)
-}
-const handed = (page: Page) => page.evaluate(() => (window as unknown as { handed: string[] }).handed)
-const codeIn = (text: string) => /http:\/\/localhost:5198\/#\/sign\/([\w-]{26})(?!\S)/.exec(text)![1]
-/** The request on Home, opened. */
-async function openCard(page: Page) {
-  await page.goto('/#/')
-  await card(page).getByRole('link').click()
-  await expect(page.locator('canvas[data-page="1"][data-drawn="worker"]')).toBeVisible()
-}
-/** Stops the link in the dialog that is open. */
-async function stop(page: Page) {
-  await button(page, 'Stop the link').click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Stop the link' }).click()
-}
-async function remove(page: Page) {
-  await card(page).getByRole('button', { name: /^Delete/ }).click()
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
-  await expect(page.locator('li').filter({ hasText: / signed/ })).toHaveCount(0) // not by role, as the open dialog hides the cards from that before they are gone
-}
-
-/** The links on this device, read past the app. */
-const links = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<LinkRecord[]>((resolve) => {
-        const opening = indexedDB.open('openink')
-        opening.onsuccess = () => {
-          const all = opening.result.transaction('links').objectStore('links').getAll()
-          all.onsuccess = () => {
-            opening.result.close()
-            resolve(all.result as LinkRecord[])
-          }
-        }
-      }),
-  )
-const states = async (page: Page) => (await links(page)).map(({ state }) => state)
-/** The one that was made last. */
-const newest = async (page: Page) => (await links(page)).filter((link): link is OpenLink & { owner: string } => 'code' in link).sort((a, b) => b.at - a.at)[0]
-
-const headersOf = async (code: string) => ({ Authorization: `Bearer ${(await readerOf(code)).reader}` })
-/** How big each part at the server is, or nothing when no such link is there. */
-const sizesOf = async (code: string) => ((await (await fetch(`${SERVER}/v1/envelope`, { headers: await headersOf(code) })).json()) as { sizes?: number[] }).sizes
-/** The file that whoever opens the link gets. */
-async function opened(code: string) {
-  const [headers, key, sizes] = await Promise.all([headersOf(code), keyOf(code), sizesOf(code)])
-  const parts = await Promise.all(sizes!.map(async (_, part) => unseal(key, part, new Uint8Array(await (await fetch(`${SERVER}/v1/parts/${part}`, { headers })).arrayBuffer()))))
-  return new Uint8Array(Buffer.concat(parts.map((part) => part!)))
-}
-/** Adds a part after those that are there. */
-async function add(code: string, bytes: Uint8Array<ArrayBuffer>) {
-  const part = (await sizesOf(code))!.length
-  const added = await fetch(`${SERVER}/v1/parts/${part}`, { method: 'PUT', headers: await headersOf(code), body: await seal(await keyOf(code), part, bytes) })
-  expect(added.ok).toBe(true)
-}
-/** The file after whoever's turn it is ticked their box. */
-async function ticked(file: Uint8Array) {
-  const { manifest, turns } = (await judgeRequest(file))!
-  const { id: personId, name, email } = manifest.people[turns.length]
-  const { keyPair, certificate } = await createSelfSignedCertificate({ name, email, keyType: 'p-256' })
-  const filled = manifest.fields.filter((field) => field.personId === personId).map(({ id }) => ({ id, on: true }))
-  return new Uint8Array(await addTurn(file, manifest, { personId, at: new Date('2026-12-29T01:02:03Z'), consent: 'I agree.', filled }, keyPair.privateKey, [certificate]))
-}
-/** Whoever's turn it is signs through the link, on a device of their own. */
-async function signsBy(code: string) {
-  const file = await opened(code)
-  const signed = await ticked(file)
-  await add(code, signed.slice(file.length))
-  return signed
-}
-const turnsIn = async (file: Uint8Array) => (await judgeRequest(file))!.turns.length
-
-/** Holds the first upload of this browser, or with `answer` what the server says to it, until `release`. */
-async function hold(context: BrowserContext, what: 'question' | 'answer') {
-  let isFirst = true
-  let arrive = () => {}
-  let release = () => {}
-  const there = new Promise<void>((resolve) => (arrive = resolve))
-  const released = new Promise<void>((resolve) => (release = resolve))
-  await context.route(`${SERVER}/**`, async (route) => {
-    if (route.request().method() !== 'POST' || !isFirst) return route.fallback()
-    isFirst = false
-    const response = what === 'answer' ? await route.fetch() : undefined
-    arrive()
-    await released
-    return response ? route.fulfill({ response }) : route.continue()
-  })
-  return { there, release }
-}
-/** Takes the server away from this browser, until the way back that it gives is called. */
-async function away(context: BrowserContext) {
-  await context.route(`${SERVER}/**`, (route) => route.abort())
-  return () => context.unroute(`${SERVER}/**`)
-}
+watched()
 
 for (const width of [375, 1280])
   for (const by of ['touch', 'mouse', 'keyboard'] as const)
@@ -538,16 +359,14 @@ test('what is signed through the link comes in on Home, and goes on to the next 
   const { code } = await sent(page, ['Bob', 'Cid Ray'])
   await page.goto('/#/')
   await expect(card(page)).toContainText('Waiting for Bob · 0 of 2 signed')
-  const looks = () => addresses.filter((address) => address.startsWith(SERVER)).length
   await expect.poll(() => states(page)).toEqual(['live'])
   await signsBy(code)
   // It looks when the window comes to the front, at most once a minute.
-  const comesToFront = () => page.evaluate(() => void window.dispatchEvent(new Event('focus')))
   await page.clock.fastForward(61_000)
-  await comesToFront()
+  await comesToFront(page)
   await expect(card(page)).toContainText("Cid Ray's turn · 1 of 2 signed")
   const before = looks()
-  await comesToFront()
+  await comesToFront(page)
   await page.waitForTimeout(500)
   expect(looks()).toBe(before)
 
@@ -560,7 +379,7 @@ test('what is signed through the link comes in on Home, and goes on to the next 
   await page.goto('/#/')
   await expect(card(page)).toContainText('Waiting for Cid Ray · 1 of 2 signed')
   await page.clock.fastForward(61_000)
-  await comesToFront()
+  await comesToFront(page)
   await expect(card(page)).toContainText('2 of 2 signed')
   const downloading = page.waitForEvent('download')
   await card(page).getByRole('button', { name: /Download signed copy/ }).click()
@@ -568,7 +387,7 @@ test('what is signed through the link comes in on Home, and goes on to the next 
   // Nothing is left to look for.
   const after = looks()
   await page.clock.fastForward(61_000)
-  await comesToFront()
+  await comesToFront(page)
   await page.waitForTimeout(500)
   expect(looks()).toBe(after)
 })
@@ -633,18 +452,6 @@ test("a link isn't stopped before it is known what was signed through it, unless
   expect(await sizesOf(code)).toBeUndefined()
 })
 
-/** Makes the judge give up on whatever ends like `TOO_MUCH`, in place of a file that takes more time or memory than there is. */
-const unclear = (page: Page) =>
-  page.addInitScript(() => {
-    const post = Worker.prototype.postMessage
-    Worker.prototype.postMessage = function (this: Worker, job: { judge?: Uint8Array }, ...rest: unknown[]) {
-      if (job.judge && new TextDecoder().decode(job.judge.slice(-8)) === 'too much')
-        setTimeout(() => this.dispatchEvent(new MessageEvent('message', { data: { failed: 'unfinished' } })))
-      else Reflect.apply(post, this, [job, ...rest])
-    }
-  })
-const TOO_MUCH = new TextEncoder().encode('too much')
-
 test("what can't be judged says nothing of the link, and doesn't keep back what was signed before it", async ({ page }) => {
   await unclear(page)
   const { code } = await sent(page, ['Bob', 'Cid Ray'])
@@ -689,6 +496,33 @@ test("a link with something in it that can't be judged is stopped only when that
   expect(await sizesOf(other)).toBeUndefined()
   expect(await links(page)).toEqual([])
 })
+
+for (const [says, after] of [
+  ["can't be judged", TOO_MUCH],
+  ['is no signature', new TextEncoder().encode('not a signature')],
+] as const)
+  test(`a link with somebody else's signature is neither offered nor called sent, also when what comes after it ${says}`, async ({ page }) => {
+    await unclear(page)
+    const { code } = await sent(page, ['Bob', 'Cid Ray'])
+    await openCard(page)
+    await signsBy(code)
+    await add(code, after)
+    await button(page, 'Continue as Bob').click()
+    await page.getByRole('checkbox', { name: /^Checkbox/ }).check()
+    await button(page, 'Finish').click()
+    await page.getByRole('dialog', { name: 'Finish signing' }).getByRole('button', { name: 'Finish' }).click()
+
+    const dialog = page.getByRole('dialog', { name: 'Now send it to Cid Ray' })
+    await expect(dialog).toContainText('Somebody signed another copy of this PDF through the link. Ask the people who signed which copy counts.')
+    await expect(dialog).not.toContainText('The link works until')
+    await expect(button(dialog, 'Copy the link')).toHaveCount(0)
+    expect(await links(page)).toMatchObject([{ state: 'live', sent: 0 }])
+    // Stopping it would lose that signature, so it asks first.
+    await stop(page)
+    await expect(button(page, 'Stop anyway')).toBeVisible()
+    expect(await sizesOf(code)).toHaveLength(3)
+    expect(await links(page)).toMatchObject([{ state: 'live', sent: 0 }])
+  })
 
 test('something that is no signature ends a link, but not what was signed before it', async ({ page }) => {
   const { code } = await sent(page, ['Bob', 'Cid Ray'])
@@ -745,6 +579,14 @@ test('everything is deleted at once only when its links are stopped, or when tha
     await button(page, 'Delete everything').click()
     await page.getByRole('alertdialog').getByRole('button', { name: 'Delete everything' }).click()
   }
+  /** After this nothing is left. OpenInk loads its page again only once that is so. */
+  const empties = async (press: () => Promise<void>) => {
+    const loading = page.waitForEvent('load')
+    await press()
+    await loading
+    await settings(page)
+    await expect(page.getByText('No documents are kept on this device.')).toBeVisible()
+  }
   await settings(page)
   await everything()
   const left = page.getByRole('alertdialog', { name: "Some links couldn't be stopped" })
@@ -764,20 +606,14 @@ test('everything is deleted at once only when its links are stopped, or when tha
   // With the server there, they are stopped, and nothing needs to be asked.
   const { code: another } = await sent(page)
   await settings(page)
-  await everything()
-  await expect(page.getByRole('heading', { name: 'OpenInk' }).or(page.getByRole('main'))).not.toHaveCount(0)
-  await expect.poll(() => sizesOf(another)).toBeUndefined()
-  await page.goto('/#/')
-  await expect(cards(page)).toHaveCount(0)
+  await empties(everything)
+  expect(await sizesOf(another)).toBeUndefined()
 
   const { code: other } = await sent(page)
   await away(context)
   await settings(page)
   await everything()
-  await button(left, 'Delete anyway').click()
-  await expect(left).toBeHidden()
-  await page.goto('/#/')
-  await expect(cards(page)).toHaveCount(0)
+  await empties(() => button(left, 'Delete anyway').click())
   expect(await links(page)).toEqual([])
   expect(await sizesOf(other)).toHaveLength(1)
 })

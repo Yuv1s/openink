@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codeOf, declineFor, draftOf, isOneAddress, messageFor, namedOtherwise, returnFor } from '../src/lib/request/message'
+import { bothNamed, codeOf, declineFor, draftOf, isOneAddress, messageFor, namedOtherwise, returnFor } from '../src/lib/request/message'
 
 const asks = { title: 'Lease', sender: 'Ann Lee', to: 'Bob', code: 'ABCD-EFGH-JKMN', app: 'https://example.com/app/' }
 const link = `https://yuv1s.github.io/openink/#/sign/${'aB3-_'.repeat(5)}A`
@@ -10,6 +10,12 @@ it('says whom a certificate names only where that is not who was asked', () => {
   expect(namedOtherwise(bob, { ...bob, name: 'Mallory' })).toBe('certificate says “Mallory” (bob@example.com).')
   expect(namedOtherwise(bob, { ...bob, email: 'bob@example.org' })).toBe('certificate says “Bob” (bob@example.org).')
   expect(namedOtherwise(bob, { name: '', email: '' })).toBe('certificate says “no name”.')
+})
+
+it('names who signed each of two copies where both are known, with nothing in a name that turns the text around', () => {
+  const bob = { name: 'Bob\u202e', email: 'bob@example.com' }
+  for (const one of [{}, { here: bob }, { there: bob }]) expect(bothNamed(one)).toBe('')
+  expect(bothNamed({ here: { name: '', email: '' }, there: bob })).toBe(' The signature in the link is by “Bob\ufffd” (bob@example.com), and the one here by “no name”.')
 })
 
 describe('the check code', () => {

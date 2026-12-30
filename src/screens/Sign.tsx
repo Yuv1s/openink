@@ -4,7 +4,6 @@ import { ArrowLeft, Check } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { DeclineDialog } from '@/components/DeclineDialog'
 import { LinkSteps } from '@/components/LinkSteps'
-import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter, SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { NoRoom, SignDialog } from '@/components/SignDialog'
 import { Button } from '@/components/ui/button'
@@ -53,9 +52,9 @@ export function Sign({ request, onSigned }: SignProps) {
   const person = people.at(turns.length)
   const last = turns.length ? people[turns.length - 1] : undefined
   const signedHere = here && !!last
-  // Whether it is for this device to send on: not when the sender, who made it here, signs first.
-  const goesOn = here && !!(last || (person && !isSame(person, sender)))
-  const Steps = kept ? LinkSteps : SendSteps // a link is only for a file that is kept here
+  const [isBack, setBack] = useState(request.isBack)
+  // Whether it is for this device to send on: not when the sender, who made it here, signs first, and not once it went back.
+  const goesOn = here && !isBack && !!(last || (person && !isSame(person, sender)))
   const otherwise = turns.flatMap(({ signer }, at) => namedOtherwise(people[at], signer) && `${readable(people[at].name)}'s ${namedOtherwise(people[at], signer)}` || [])
   const scroller = useRef<HTMLDivElement>(null)
   const next = useRef<HTMLButtonElement>(null)
@@ -186,13 +185,21 @@ export function Sign({ request, onSigned }: SignProps) {
     button.focus({ preventScroll: true })
   }
 
+  const show = (field: RequestField) => {
+    const { rect } = shown!.places.get(field.id)!
+    view!.scrollToPage(field.page + 1, rect.y + rect.h / 2)
+  }
+
   const begin = () => {
     if (!person || !shown) return
     const known = own.flatMap((field) => {
       const what = field.type === 'name' ? written(field, person.name) : field.type === 'date' ? dated(field) : undefined
       return what ? [[field.id, what] as const] : []
     })
-    setFilled(new Map(known))
+    const all = new Map(known)
+    setFilled(all)
+    const first = own.find(({ id, required }) => required && !all.has(id))
+    if (first) show(first)
     setStep('fill')
     setDialog(undefined)
   }
@@ -236,9 +243,8 @@ export function Sign({ request, onSigned }: SignProps) {
     if (!left.length) return setDialog('finish')
     const from = own.findIndex(({ id }) => id === at.current)
     const field = left.find((one) => own.indexOf(one) > from) ?? left[0]
-    const { rect } = shown!.places.get(field.id)!
     at.current = field.id
-    view!.scrollToPage(field.page + 1, rect.y + rect.h / 2)
+    show(field)
     requestAnimationFrame(() => focusField(field.id)) // once its page is there
     if (field.type === 'checkbox') return setHint('Tick the box if you agree.') // that is for the person to do
     void answer(field)
@@ -338,7 +344,7 @@ export function Sign({ request, onSigned }: SignProps) {
                 {step === 'fill'
                   ? hint || (left.length ? `${left.length} ${left.length === 1 ? 'field' : 'fields'} left` : 'Every field you need is filled in.')
                   : !person
-                    ? 'Everyone has signed.'
+                    ? `Everyone has signed.${isBack ? ' Sent back through the link.' : ''}`
                     : goesOn && sent
                       ? `Waiting for ${who}.`
                       : signedHere
@@ -474,8 +480,9 @@ export function Sign({ request, onSigned }: SignProps) {
             onClosed()
           }}
         >
-          <Steps
+          <LinkSteps
             pdf={asPdf(bytes)}
+            loose={kept ? undefined : id}
             manifest={manifest}
             done={turns.length}
             code={code}
@@ -484,6 +491,7 @@ export function Sign({ request, onSigned }: SignProps) {
               setSent(true)
               handedOver(id).catch(() => {}) // only the note that it was sent is missing then
             }}
+            onBack={() => setBack(true)}
             onTaken={() => {
               close()
               onSigned()
@@ -491,7 +499,7 @@ export function Sign({ request, onSigned }: SignProps) {
             onClose={close}
           >
             {!kept && <NoRoom />}
-          </Steps>
+          </LinkSteps>
         </DialogContent>
       </Dialog>
     </div>

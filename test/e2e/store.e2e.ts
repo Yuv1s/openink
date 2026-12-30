@@ -1220,6 +1220,9 @@ const LINK = { address: 'a', requestId: 'asked', endDay: 99_999, owner: 'the own
 const STOPPING = { requestId: 'asked', endDay: 99_999, owner: 'the owner', reader: 'the reader', state: 'stopping' }
 const { owner: _, ...OPENED } = { ...LINK, state: 'live' as const }
 
+/** All that is kept of one that has ended. */
+const ENDED = { requestId: 'asked', endDay: 99_999, state: 'ended' }
+
 /** Keeps a document with a request of this id, and gives the document's. */
 const request = (page: Page, id = 'asked') =>
   page.evaluate((id) => window.store.addDocument('Lease.pdf', new Uint8Array([1]), 1, { id, people: [], turns: 0, pdf: new Blob(['0']), digest: 'd0', here: true }), id)
@@ -1288,13 +1291,29 @@ test('a late answer changes no newer link, and a link never goes back', async ({
   expect(await note(page, 'b', { state: 'making', sent: 1 })).toMatchObject({ state: 'live', sent: 2 })
   await Promise.all([note(page, 'b', { sent: 3 }), note(page, 'b', { state: 'broken' })])
   expect(await note(page, 'b', { state: 'live' })).toMatchObject({ state: 'broken', sent: 3 })
+  await Promise.all([note(page, 'b', { due: 2 }), note(page, 'b', { due: 1 })])
+  expect(await note(page, 'b', { sent: 1 })).toMatchObject({ state: 'broken', sent: 3, due: 2 })
   // Nothing that opens the file or stops it is left of one that has ended.
-  const ended = { address: 'b', requestId: 'asked', endDay: 99_999, state: 'ended' }
-  expect(await note(page, 'b', { state: 'ended' })).toEqual(ended)
-  expect(await note(page, 'b', { state: 'live', sent: 4 })).toEqual(ended)
+  expect(await note(page, 'b', { state: 'ended' })).toEqual({ ...ENDED, address: 'b' })
+  expect(await note(page, 'b', { state: 'live', sent: 4 })).toEqual({ ...ENDED, address: 'b' })
   await page.evaluate(() => window.store.forgetLink('a'))
   expect(await note(page, 'a', { state: 'live' })).toBeUndefined()
   expect(await states(page)).toEqual(['b ended'])
+})
+
+test('a link that is opened is kept with its request, and changes nothing of one that is known', async ({ page }) => {
+  await open(page)
+  const keep = (address: string, over = {}) => page.evaluate((link) => window.store.keepLink(link), { ...OPENED, address, ...over })
+  await keep('opened')
+  expect(await states(page)).toEqual([])
+  await request(page)
+  await keep('opened')
+  expect(await links(page)).toEqual({ opened: { ...OPENED, address: undefined } })
+  // Above all, one that was made here can still be stopped.
+  await put(page, { ...LINK, address: 'made', state: 'live', sent: 1 }, { ...STOPPING, address: 'stopped' }, { ...ENDED, address: 'over' })
+  const before = await links(page)
+  for (const address of Object.keys(before)) await keep(address, { sent: 5, at: 9 })
+  expect(await links(page)).toEqual(before)
 })
 
 test("a link goes with its document or a restored backup, and is kept until it's stopped", async ({ page }) => {

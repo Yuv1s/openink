@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { Mail } from 'lucide-react'
 import { goesTo } from '@/components/goesTo'
 import { PickerFooter } from '@/components/SignatureDialog'
@@ -49,11 +49,7 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
       setSaid("Sharing didn't work. Save the PDF and attach it to an email instead.")
     })
   }
-  const save = () => {
-    download(file, file.name)
-    onHanded?.()
-    setSaid(`“${readable(file.name)}” is in your downloads.`)
-  }
+  const saves = { pdf, name, onHanded, onSaid: setSaid }
 
   return (
     <>
@@ -71,17 +67,13 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
       )}
       {!mine && offered().length > 0 && <SendFromHere pdf={pdf} name={name} message={message} to={to} second={phone} onHanded={onHanded} onLeaving={onLeaving} />}
       {mine ? (
-        <Button className="justify-self-start" onClick={save}>
-          Save the PDF
-        </Button>
+        <SavePdf {...saves} className="justify-self-start" />
       ) : (
         <div className="grid gap-2">
           {(phone || offered().length > 0) && <p className="text-muted-foreground">{phone || here ? 'Or send' : 'Send'} it by email yourself:</p>}
           <ol className="grid gap-3">
             <Step at={1} says="Save the PDF to this device.">
-              <Button variant={phone || here ? 'outline' : 'default'} onClick={save}>
-                Save the PDF
-              </Button>
+              <SavePdf {...saves} variant={phone || here ? 'outline' : 'default'} />
             </Step>
             <Step at={2} says="Open an email that's already written. Then attach the PDF you saved, because OpenInk can't attach it there for you.">
               <WriteEmail message={message} to={to} />
@@ -105,6 +97,24 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
         </Button>
       </PickerFooter>
     </>
+  )
+}
+
+interface SavePdfProps extends ComponentProps<typeof Button>, Pick<SendStepsProps, 'pdf' | 'onHanded'> {
+  name: string
+  onSaid: (says: string) => void
+}
+
+export function SavePdf({ pdf, name, onHanded, onSaid, children = 'Save the PDF', ...rest }: SavePdfProps) {
+  const save = () => {
+    download(pdf, name)
+    onHanded?.()
+    onSaid(`“${readable(name)}” is in your downloads.`)
+  }
+  return (
+    <Button {...rest} onClick={save}>
+      {children}
+    </Button>
   )
 }
 
