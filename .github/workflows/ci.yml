@@ -78,7 +78,7 @@ jobs:
       - run: pnpm -C server install --frozen-lockfile # the browser checks run the link server too
 
       - name: Browser check
-        timeout-minutes: 18 # a hang fails here, not at the job limit
+        timeout-minutes: 24 # a hang fails here, not at the job limit
         run: |
           pnpm exec playwright install --with-deps chromium
           pnpm test:e2e

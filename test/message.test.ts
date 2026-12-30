@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { codeOf, declineFor, draftOf, isOneAddress, messageFor, namedOtherwise, returnFor } from '../src/lib/request/message'
 
 const asks = { title: 'Lease', sender: 'Ann Lee', to: 'Bob', code: 'ABCD-EFGH-JKMN', app: 'https://example.com/app/' }
+const link = `https://yuv1s.github.io/openink/#/sign/${'aB3-_'.repeat(5)}A`
 
 it('says whom a certificate names only where that is not who was asked', () => {
   const bob = { name: 'Bob', email: 'bob@example.com' }
@@ -49,7 +50,7 @@ describe('the draft', () => {
     const long = letter.repeat(200 / letter.length)
     const email = { email: `${'b'.repeat(184)}@example.com` }
     const said = { ...asks, title: long, sender: long, to: long, again: true }
-    for (const message of [messageFor(said), returnFor(said), declineFor({ title: long, sender: long, from: long, reason: 'No.' })]) {
+    for (const message of [messageFor(said), messageFor({ ...said, link }), returnFor(said), returnFor({ ...said, link }), declineFor({ title: long, sender: long, from: long, reason: 'No.' })]) {
       expect(draftOf(message, email).length).toBeLessThan(2000)
       expect(message.body).toContain('…')
     }
@@ -57,6 +58,29 @@ describe('the draft', () => {
   it('leaves a title and names that fit as they are', () => {
     const said = { ...asks, title: 'x'.repeat(60), sender: 'Zoë Ink', to: '署名' }
     for (const part of [said.title, said.sender, said.to]) expect(messageFor(said).body).toContain(part)
+  })
+})
+
+describe('with a link', () => {
+  it('says to open it, fill in the fields and press Finish, with the code and not a word of a file to save', () => {
+    const { subject, body } = messageFor({ ...asks, link })
+    expect(subject).toBe('Please sign: Lease')
+    for (const part of ['Hi Bob,', 'Ann Lee asks you to sign “Lease”.', `\n${link}\n`, 'Fill in the fields', 'Press Finish', 'free', 'no account', asks.code]) expect(body).toContain(part)
+    expect(body).not.toMatch(/PDF|attach/)
+  })
+  it('reminds with the same words', () => {
+    expect(messageFor({ ...asks, link, again: true })).toEqual({ ...messageFor({ ...asks, link }), subject: 'Reminder, please sign: Lease' })
+  })
+  it('gives the sender the signed PDF at the end', () => {
+    const { subject, body } = returnFor({ ...asks, link })
+    expect(subject).toBe('Signed: Lease')
+    for (const part of ['Hi Ann Lee,', 'Everyone has signed “Lease”.', `\n${link}\n`, asks.code]) expect(body).toContain(part)
+    expect(body).not.toContain('attached')
+  })
+  it('keeps the link whole in a draft', () => {
+    const draft = new URL(draftOf(messageFor({ ...asks, link }), { email: 'bob@example.com' }))
+    expect(draft.hash).toBe('')
+    expect(draft.searchParams.get('body')).toContain(`\r\n${link}\r\n`)
   })
 })
 

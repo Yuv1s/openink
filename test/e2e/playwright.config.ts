@@ -36,7 +36,7 @@ export default defineConfig({
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
     {
       name: 'app',
-      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts', 'link.e2e.ts'],
+      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts', 'link.e2e.ts', 'links.e2e.ts'],
       use: { ...devices['Desktop Chrome'], ...app },
     },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },

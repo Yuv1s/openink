@@ -1,7 +1,8 @@
 import type { Judged } from '@/lib/request/judge'
 import type { Manifest } from '@/lib/request/layer'
+import { isSame } from '@/lib/request/ask'
 import { sameBytes } from '@/lib/sign/verify'
-import { addDocument, getRequest, setSent, StoreError, takeRequest, type RequestRecord } from '@/lib/store'
+import { addDocument, getRequest, listLinks, setSent, StoreError, takeRequest, type RequestRecord } from '@/lib/store'
 import { askWriter, WriterError } from '@/lib/writer'
 
 // The requests on this device (BUILDPLAN §11): each is the file last accepted, and takes the place of the one before it
@@ -56,7 +57,9 @@ export async function follow(bytes: Bytes, { manifest, turns }: Judged, looseOf:
   const newest = loose ?? stored
   if (!loose && sameBytes(bytes, newest)) return { documentId, how: 'same' as const }
   if (startsWith(bytes, newest)) {
-    const here = bytes.length === newest.length // what was signed here, now that there is room
+    const next = manifest.people.at(turns.length)
+    // What was signed here, now that there is room. And one that goes round by a link still goes on from here, unless it came back for the sender to sign.
+    const here = bytes.length === newest.length || (known.here && !!next && !isSame(next, manifest.sender) && (await listLinks(manifest.id)).length > 0)
     await takeRequest({ ...(await recordOf(bytes, { manifest, turns: turns.length }, here)), documentId }, known.digest)
     return { documentId, how: 'grew' as const }
   }

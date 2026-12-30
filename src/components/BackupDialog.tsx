@@ -6,6 +6,7 @@ import { FormDialog, FormShell, type FormDialogProps, type InDialog } from '@/co
 import { today } from '@/lib/edit/text'
 import { download } from '@/lib/download'
 import { BackupError } from '@/lib/backup/file'
+import { hasLinks } from '@/lib/link/courier'
 import type { CertificateRecord } from '@/lib/store'
 
 /** Why a backup can't be made, which isn't about a file someone chose. */
@@ -46,7 +47,7 @@ function BackUp({ certificate, ...inside }: Pick<BackUpDialogProps, 'certificate
       about={
         certificate
           ? 'You get one file with your certificate and its key. Anyone who has the file and its passphrase can sign as you.'
-          : 'You get one file with your documents, signed copies, signatures, profile and certificate. Only its passphrase opens it. A certificate you imported still needs its own passphrase to sign.'
+          : `You get one file with your documents, signed copies, signatures, profile and certificate. Only its passphrase opens it. A certificate you imported still needs its own passphrase to sign.${hasLinks ? " The links you sent for signing aren't in it." : ''}`
       }
       submit={['Back up', 'Backing up…']}
     >

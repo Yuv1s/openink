@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { CircleHelp, Download, FileText, FileUp, Settings, ShieldCheck, Trash2 } from 'lucide-react'
 import { useCommands } from '@/commands'
 import { BlobImage } from '@/components/BlobImage'
@@ -21,8 +21,9 @@ import { ago } from '@/lib/ago'
 import { download } from '@/lib/download'
 import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
-import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listRequests, type ListedDocument, type ListedRequest } from '@/lib/store'
+import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listLinks, listRequests, StoreError, type ListedDocument, type ListedRequest } from '@/lib/store'
 import { cn } from '@/lib/utils'
+import { followLinks, inUse, lastDayOf, stopLinks } from '@/links'
 import { explain, forget, handedOver, importFile, newestOf, OpenError, openTemplate, signedName } from '@/opening'
 import { isNew, setNew } from '@/welcome'
 
@@ -51,19 +52,24 @@ async function save(shown: ListedDocument, asked?: ListedRequest) {
   download(source.bytes, `${title}.pdf`)
 }
 
+interface LinkedRequest extends ListedRequest {
+  link: ReturnType<typeof inUse>
+}
+
 /** How far a request is, in a few words. Only a file that was judged gets a record (D76). */
-function progressOf({ people, turns, here, sentAt }: ListedRequest) {
+function progressOf({ people, turns, here, sentAt, link }: LinkedRequest) {
   const next = people.at(turns)
   const signed = `${turns} of ${people.length} signed`
   if (!next) return signed
-  return here && sentAt ? `Waiting for ${readable(next.name)} · ${signed}` : `${readable(next.name)}'s turn · ${signed}`
+  const over = link === 'ended' ? ' · The link has ended' : link?.state === 'broken' ? ' · The link stopped working' : ''
+  return `${here && sentAt ? `Waiting for ${readable(next.name)}` : `${readable(next.name)}'s turn`} · ${signed}${over}`
 }
 
 /** S1: open a PDF, or go back to a recent one. */
 export function Home() {
   const [all, setDocuments] = useState<ListedDocument[]>([])
   const [templates, documents] = [all.filter(({ template }) => template), all.filter(({ template }) => !template)]
-  const [requests, setRequests] = useState<ReadonlyMap<string, ListedRequest>>(new Map())
+  const [requests, setRequests] = useState<ReadonlyMap<string, LinkedRequest>>(new Map())
   const [atRisk, setAtRisk] = useState(false)
   const [busy, setBusy] = useState(false)
   const [openError, setOpenError] = useState<string>()
@@ -79,6 +85,11 @@ export function Home() {
     setWelcoming(false)
   }
   useCommands(() => [{ name: 'Open a PDF', icon: FileUp, run: () => fileInput.current?.click() }])
+  const refresh = async () => {
+    const [documents, requests] = await listAll()
+    setDocuments(documents)
+    setRequests(requests)
+  }
 
   useEffect(() => {
     listAll().then(
@@ -92,6 +103,28 @@ export function Home() {
     void isPersisted().then((persisted) => setAtRisk(persisted === false))
     here.current = true
     return () => void (here.current = false)
+  }, [])
+
+  // What others signed through a link comes in while Home is open.
+  const follow = useEffectEvent(async () => {
+    if (window.document.hidden) return
+    try {
+      if (await followLinks()) await refresh()
+    } catch (error) {
+      if (!(error instanceof StoreError && error.reason === 'no-space')) return // it looks again in a while
+      setRecentError(`Somebody signed, but OpenInk can't keep it yet. ${explain(error)}`)
+      await refresh()
+    }
+  })
+  useEffect(() => {
+    const look = () => void follow()
+    look()
+    window.addEventListener('focus', look)
+    window.document.addEventListener('visibilitychange', look)
+    return () => {
+      window.removeEventListener('focus', look)
+      window.document.removeEventListener('visibilitychange', look)
+    }
   }, [])
 
   const open = async (file: File) => {
@@ -135,6 +168,7 @@ export function Home() {
   const remove = (id: string) =>
     tryRecent(async () => {
       await deleteDocument(id)
+      stopLinks().catch(() => {})
       void saveLeft()
       forget(id)
       setDocuments((documents) => documents.filter((document) => document.id !== id))
@@ -209,9 +243,7 @@ export function Home() {
                   onDownload={() =>
                     void tryRecent(() =>
                       save(document, requests.get(document.id)).catch(async (error: unknown) => {
-                        const [documents, now] = await listAll()
-                        setDocuments(documents)
-                        setRequests(now)
+                        await refresh()
                         throw error
                       }),
                     )
@@ -251,13 +283,13 @@ export function Home() {
 }
 
 const listAll = async () => {
-  const [documents, requests] = await Promise.all([listDocuments(), listRequests()])
-  return [documents, new Map(requests.map((request) => [request.documentId, request]))] as const
+  const [documents, requests, links] = await Promise.all([listDocuments(), listRequests(), listLinks()])
+  return [documents, new Map(requests.map((request) => [request.documentId, { ...request, link: inUse(links.filter(({ requestId }) => requestId === request.id)) }]))] as const
 }
 
 interface RecentCardProps {
   document: ListedDocument
-  request?: ListedRequest
+  request?: LinkedRequest
   onDownload?: () => void
   /** For a template, which is copied and not opened. */
   onUse?: () => void
@@ -268,6 +300,7 @@ interface RecentCardProps {
 function RecentCard({ document, request, onDownload, onUse, onDelete }: RecentCardProps) {
   const { id, title, thumbnail, updatedAt, signed, people = [] } = document
   const covers = 'block truncate text-sm font-medium outline-none after:absolute after:inset-0'
+  const link = typeof request?.link === 'object' && request.link.owner ? request.link : undefined // it stops along with the document
   const what = request ? (request.turns ? 'Download signed copy' : 'Download the PDF to sign') : signedCopy(document) ? 'Download signed copy' : 'Download original'
   return (
     <li className="group relative flex items-center gap-3 overflow-hidden rounded-lg bg-card p-2 ring-1 ring-foreground/8 transition-shadow duration-200 ease-out hover:shadow-[0_16px_40px_-20px_rgb(0_0_0/0.25)] has-[[data-opens]:focus-visible]:ring-3 has-[[data-opens]:focus-visible]:ring-ring/50 sm:flex-col sm:items-stretch sm:gap-0 sm:p-0">
@@ -308,7 +341,10 @@ function RecentCard({ document, request, onDownload, onUse, onDelete }: RecentCa
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle className="max-w-full wrap-anywhere">Delete "{title}"?</AlertDialogTitle>
-              <AlertDialogDescription>This removes it from this device. You can't undo this.</AlertDialogDescription>
+              <AlertDialogDescription>
+                This removes it from this device{link && ' and stops its link'}. You can't undo this.
+                {link && ` If OpenInk can't reach the server now, the link may work until ${lastDayOf(link)}.`}
+              </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>

@@ -29,7 +29,7 @@ export const offered = () => (['gmail', 'outlook'] as const).filter((service) =>
  * Opens the sending page for one message. Gives nothing if the browser wouldn't open it. What it gives lets go of it: a
  * message that wasn't handed over yet isn't any more, and of one that was, nobody can tell how it ends.
  */
-export function openSending(service: Service, { pdf, ...words }: Omit<Mail, 'pdf'> & { pdf: Blob }, onHanded: () => void, onEnded: (how: Ended) => void) {
+export function openSending(service: Service, { pdf, ...words }: Omit<Mail, 'pdf'> & { pdf?: Blob }, onHanded: () => void, onEnded: (how: Ended) => void) {
   const id = crypto.randomUUID()
   const channel = new BroadcastChannel(CHANNEL)
   let state: 'waiting' | 'handed' | 'ended' = 'waiting'
@@ -44,7 +44,7 @@ export function openSending(service: Service, { pdf, ...words }: Omit<Mail, 'pdf
     if (data.id !== id || !('says' in data)) return
     if (data.says === 'ended') return state === 'handed' && data.page !== chosen ? undefined : end(data.how)
     if (data.says === 'opened') return state === 'waiting' ? channel.postMessage({ id, page: data.page } satisfies FromApp) : undefined
-    const bytes = new Uint8Array(await pdf.arrayBuffer())
+    const bytes = pdf && new Uint8Array(await pdf.arrayBuffer())
     if (state !== 'waiting') return // once
     state = 'handed'
     chosen = data.page

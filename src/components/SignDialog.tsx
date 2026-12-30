@@ -2,14 +2,17 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { flushSync } from 'react-dom'
 import { day, hasEnded, problemWith, signingKeyOf, unlock } from '@/certificate'
 import { Field } from '@/components/Field'
+import { LinkSteps } from '@/components/LinkSteps'
 import { whyNot } from '@/components/whyNot'
 import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { hasLinks } from '@/lib/link/courier'
 import { readable } from '@/lib/outside'
 import type { Signing } from '@/lib/request/sign'
 import { getCertificate, type CertificateRecord } from '@/lib/store'
+import { cn } from '@/lib/utils'
 import { CONSENT, handedOver, signRequest, type Asked } from '@/opening'
 
 interface SignDialogProps {
@@ -27,11 +30,12 @@ export function SignDialog({ open, request, filled, onClose, onSigned, onClosed 
   const [signed, setSigned] = useState<{ pdf: Blob; kept: boolean }>()
   const { manifest, turns, code } = request
   const close = signed ? onSigned : onClose
+  const Steps = signed?.kept ? LinkSteps : SendSteps // a link is only for a file that is kept here
   return (
     <Dialog open={open} onOpenChange={close}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-dvh overflow-y-auto short:gap-2 short:p-3"
+        className={cn('max-h-dvh overflow-y-auto short:gap-2 short:p-3', hasLinks && 'sm:max-w-md')}
         onInteractOutside={(event) => signed && event.preventDefault()}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
@@ -39,9 +43,9 @@ export function SignDialog({ open, request, filled, onClose, onSigned, onClosed 
         }}
       >
         {signed ? (
-          <SendSteps pdf={signed.pdf} manifest={manifest} done={turns.length + 1} code={code} onHanded={() => handedOver(request.id)} onClose={close}>
+          <Steps pdf={signed.pdf} manifest={manifest} done={turns.length + 1} code={code} onHanded={() => handedOver(request.id)} onClose={close}>
             {!signed.kept && <NoRoom />}
-          </SendSteps>
+          </Steps>
         ) : (
           <Finish {...{ open, request, filled, onClose, onSigned }} onDone={setSigned} />
         )}

@@ -22,18 +22,24 @@ import { Button } from '@/components/ui/button'
 import type { SignatureKind } from '@/lib/edit/items'
 import { DATE_FORMATS, formatsFor, today } from '@/lib/edit/text'
 import { initialsOf, INKS } from '@/lib/ink'
+import { hasLinks } from '@/lib/link/courier'
+import { readable } from '@/lib/outside'
 import {
   deleteEverything,
   getCertificate,
   getProfile,
   listDocuments,
+  listRequests,
   listSignatures,
+  markStopping,
   MOST_SAVED,
+  StoreError,
   updateProfile,
   type CertificateRecord,
   type Profile,
   type SignatureRecord,
 } from '@/lib/store'
+import { lastDayOf, stopLinks } from '@/links'
 import { explain } from '@/opening'
 import { setNew } from '@/welcome'
 
@@ -437,6 +443,8 @@ function Defaults({ profile, keep }: { profile: Profile; keep: Keep }) {
 function Data({ documents, used, certificate }: Kept) {
   const [said, setSaid] = useState<Said>({})
   const [open, setOpen] = useState<'backUp' | 'restore'>()
+  const [unstopped, setUnstopped] = useState<{ address: string; title?: string; until: string }[]>([])
+  const [asking, setAsking] = useState(false) // whether to delete everything with those links still there
   const buttons = { backUp: useRef<HTMLButtonElement>(null), restore: useRef<HTMLButtonElement>(null) }
   const start = (which: 'backUp' | 'restore') => {
     setSaid({})
@@ -448,13 +456,26 @@ function Data({ documents, used, certificate }: Kept) {
     window.location.hash = '#/'
     window.location.reload()
   }
-  const clear = async () => {
-    setSaid({})
+  // Links are stopped first, as nothing can stop them once their records are gone.
+  const clear = async (known?: string[]) => {
+    setSaid({ saved: 'Deleting…' })
     try {
-      await deleteEverything()
+      if (!known) {
+        await markStopping()
+        const left = await stopLinks()
+        if (left.length) {
+          const [requests, documents] = await Promise.all([listRequests(), listDocuments()])
+          const titleOf = (requestId: string) => documents.find(({ id }) => id === requests.find(({ id }) => id === requestId)?.documentId)?.title
+          setUnstopped(left.map((link) => ({ address: link.address, title: titleOf(link.requestId), until: lastDayOf(link) })))
+          setAsking(true)
+          return setSaid({})
+        }
+      }
+      await deleteEverything(known)
       setNew(true)
     } catch (error) {
-      return setSaid({ problem: explain(error) })
+      const isNewLink = error instanceof StoreError && error.reason === 'changed'
+      return setSaid({ problem: isNewLink ? 'Another tab made a link just now, so nothing was deleted. Try again.' : explain(error) })
     }
     startOver()
   }
@@ -497,13 +518,36 @@ function Data({ documents, used, certificate }: Kept) {
             <AlertDialogTitle>Delete everything on this device?</AlertDialogTitle>
             <AlertDialogDescription>
               This deletes your documents and their signed copies, your signatures and initials, your profile and settings
-              {certificate ? ', and your certificate' : ''}. Make a backup first if you may want them again. You can't undo this.
+              {certificate ? ', and your certificate' : ''}. {hasLinks && 'Links you made for signing stop working. '}Make a backup first if you may want them again. You can't undo this.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction variant="destructive" onClick={() => void clear()}>
               Delete everything
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={asking} onOpenChange={setAsking}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Some links couldn't be stopped</AlertDialogTitle>
+            <AlertDialogDescription>
+              OpenInk couldn't reach the server that carries them, so nothing is deleted yet. If you cancel, OpenInk stops these links as soon as it can, and a signature that is only in them is lost. If you delete everything now, nobody can stop them any more, and each may work until its last day.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <ul aria-label="Links that couldn't be stopped" tabIndex={0} className="max-h-28 list-disc overflow-y-auto rounded-sm pl-5 outline-none [overflow-wrap:anywhere] focus-visible:ring-3 focus-visible:ring-ring/50">
+            {unstopped.map(({ address, title, until }) => (
+              <li key={address}>
+                {title === undefined ? 'A document you deleted' : readable(title)}, until {until}
+              </li>
+            ))}
+          </ul>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction variant="destructive" onClick={() => void clear(unstopped.map(({ address }) => address))}>
+              Delete anyway
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

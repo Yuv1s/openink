@@ -1,19 +1,23 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { CopyPlus } from 'lucide-react'
 import { useStore } from 'zustand'
 import { Field } from '@/components/Field'
+import { GOES } from '@/components/goesTo'
 import { leavesOut } from '@/components/leavesOut'
+import { LinkSteps } from '@/components/LinkSteps'
 import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import type { Editor } from '@/lib/edit/editor'
+import { hasLinks } from '@/lib/link/courier'
 import { isSame, type AskProblem } from '@/lib/request/ask'
 import type { Person } from '@/lib/request/layer'
 import { MOST_NAME, MOST_PEOPLE } from '@/lib/request/manifest'
 import { isOneAddress } from '@/lib/request/message'
 import type { OpenPdf } from '@/lib/render'
 import { StoreError, type Profile } from '@/lib/store'
+import { cn } from '@/lib/utils'
 import { explain, OpenError, type Request } from '@/opening'
 
 /** Why it can't be sent yet, for what isn't wrong with a field here. */
@@ -49,8 +53,8 @@ interface SendProps {
   profile?: Profile
   onProfile: (change: Profile) => void
   make: (what: { title: string; sender: Omit<Person, 'id'> }, signal: AbortSignal) => Promise<Request | AskProblem>
-  /** Keeps what was sent, to follow it from Home. */
-  onSent: (sent: Request) => Promise<void>
+  /** Keeps what was made, to follow it from Home, and notes that it was sent once it `isOut`. */
+  onSent: (made: Request, isOut: boolean) => Promise<void>
   /** Shows these items, once this has closed. */
   onShow: (ids: string[]) => void
   /** Keeps it as a template instead. */
@@ -69,7 +73,7 @@ export function SendDialog({ open, onClose, onClosed, ...rest }: SendDialogProps
     <Dialog open={open} onOpenChange={onClose}>
       <DialogContent
         showCloseButton={false}
-        className="max-h-dvh overflow-y-auto short:gap-2 short:p-3"
+        className={cn('max-h-dvh overflow-y-auto short:gap-2 short:p-3', hasLinks && 'sm:max-w-md')}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
           onClosed()
@@ -88,39 +92,42 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
   const [wrong, setWrong] = useState<{ title?: string; name?: string; email?: string }>({})
   const [failure, setFailure] = useState('')
   const [notKept, setNotKept] = useState('')
-  const [state, setState] = useState<'ready' | 'working' | Request>('ready')
+  const [state, setState] = useState<'ready' | 'working' | { made: Request; byLink: boolean }>('ready')
   const working = useRef<AbortController>(undefined)
   const submit = useRef<HTMLButtonElement>(null)
   useEffect(() => () => working.current?.abort(), [open]) // closing it calls it off, before it has faded out
 
   if (typeof state === 'object') {
+    const { made, byLink } = state
     const keep = () => {
       setNotKept('')
-      onSent(state).catch((error: unknown) => setNotKept(explain(error)))
+      onSent(made, true).catch((error: unknown) => setNotKept(explain(error)))
     }
-    return (
-      <SendSteps
-        pdf={state.pdf}
-        manifest={state.manifest}
-        done={0}
-        code={state.code}
-        onHanded={keep}
-        onLeaving={keep}
-        onClose={onClose}
-      >
-        <p className="text-pretty">Once it's sent, saved or shared, it's on Home too, where you can see whose turn it is.</p>
-        {notKept && (
-          <p role="alert" className="text-pretty text-destructive">
-            You have the PDF, but OpenInk couldn't put it on Home. {notKept}
-          </p>
-        )}
-        {state.removed.length > 0 && <p className="text-pretty">{leavesOut(state.removed)}</p>}
-      </SendSteps>
-    )
+    const steps = {
+      pdf: made.pdf,
+      manifest: made.manifest,
+      done: 0,
+      code: made.code,
+      onHanded: keep,
+      onLeaving: keep,
+      onClose,
+      children: (
+        <>
+          <p className="text-pretty">{byLink ? "It's on Home now" : "Once it's sent, saved or shared, it's on Home too"}, where you can see whose turn it is.</p>
+          {notKept && (
+            <p role="alert" className="text-pretty text-destructive">
+              You have the PDF, but OpenInk couldn't put it on Home. {notKept}
+            </p>
+          )}
+          {made.removed.length > 0 && <p className="text-pretty">{leavesOut(made.removed)}</p>}
+        </>
+      ),
+    }
+    return byLink ? <LinkSteps {...steps} keep={() => onSent(made, false)} /> : <SendSteps {...steps} />
   }
 
-  const start = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
+  const offersLink = hasLinks && !!people.length && !isSame(people[0], sender) // whoever signs first here has the PDF, and the link comes after
+  const start = async (form: HTMLFormElement, byLink: boolean) => {
     if (!open || state === 'working' || !saved) return
     const from = { name: sender.name.trim(), email: sender.email.trim() }
     const problems = {
@@ -130,7 +137,7 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
     }
     setWrong(problems)
     const [first] = Object.keys(problems)
-    if (first) return (event.currentTarget.elements.namedItem(first) as HTMLElement).focus()
+    if (first) return (form.elements.namedItem(first) as HTMLElement).focus()
     onProfile({ name: from.name, ...(from.email && { email: from.email }) })
     const { signal } = (working.current = new AbortController())
     submit.current?.focus() // the fields go off, so none can keep the focus
@@ -139,7 +146,7 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
     try {
       const made = await make({ title, sender: from }, signal)
       if (signal.aborted) return
-      if (!('why' in made)) return setState(made)
+      if (!('why' in made)) return setState({ made, byLink })
       if (made.why === 'overlap' || made.why === 'astray') onShow(made.ids)
       setFailure(whyNotYet(made))
     } catch (error) {
@@ -155,10 +162,17 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
 
   const mine = items.some(({ type }) => type === 'signature') && !people.some((person) => isSame(person, sender))
   return (
-    <form noValidate onSubmit={start} className="grid min-w-0 grid-cols-1 gap-4 short:gap-2">
+    <form
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault()
+        void start(event.currentTarget, offersLink)
+      }}
+      className="grid min-w-0 grid-cols-1 gap-4 short:gap-2"
+    >
       <DialogHeader>
         <DialogTitle>Send for signing</DialogTitle>
-        <DialogDescription className="text-pretty">OpenInk makes a PDF for them to sign. You send it to them yourself.</DialogDescription>
+        <DialogDescription className="text-pretty">OpenInk makes a {offersLink ? 'link for them to sign with' : 'PDF for them to sign'}. You send it to them yourself.{offersLink && ` ${GOES}`}</DialogDescription>
       </DialogHeader>
       <fieldset disabled={state === 'working'} className="grid min-w-0 grid-cols-1 gap-3 text-pretty">
         <ol aria-label="Who signs, in order" className="grid grid-cols-1 gap-1.5">
@@ -240,8 +254,13 @@ function Send({ open, editor, title: called, locked, pdf, profile, onProfile, ma
         <Button type="button" variant="outline" onClick={onClose}>
           Cancel
         </Button>
+        {offersLink && (
+          <Button type="button" variant="outline" aria-disabled={state === 'working' || !saved} onClick={(event) => void start(event.currentTarget.form!, false)}>
+            Send the PDF instead
+          </Button>
+        )}
         <Button ref={submit} type="submit" aria-disabled={state === 'working' || !saved}>
-          {state === 'working' ? 'Making the PDF…' : 'Make the PDF'}
+          {state === 'working' ? 'Making the PDF…' : offersLink ? 'Make the link' : 'Make the PDF'}
         </Button>
       </PickerFooter>
     </form>

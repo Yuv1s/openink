@@ -6,6 +6,7 @@ import { CHANNEL, openSending, type FromApp } from '../src/lib/send/window'
 
 const pdf = Uint8Array.from({ length: 5000 }, (_, at) => at % 256)
 const mail: Mail = { to: 'bob@example.com', subject: 'Please sign: Lease', body: 'Hi Bob,\n\nPlease sign.', name: 'Lease - to sign.pdf', pdf }
+const withLink = { to: mail.to, subject: '署名: Lease', body: 'Hi Bob,\n\nOpen this: https://example.com/#/sign/x' }
 const text = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 const plain = (base64: string) => new Uint8Array(Buffer.from(base64, 'base64'))
 
@@ -47,6 +48,15 @@ describe('the message for Gmail', () => {
   })
   it.each(['', 'bob', 'a@example.com,b@example.com', 'b@example.com\r\nBcc: c@example.com'])('is not made for %j', (to) => {
     expect(() => asMime({ ...mail, to })).toThrow()
+    expect(() => asMime({ ...withLink, to })).toThrow()
+  })
+  it('is only the words when a link goes in place of the PDF', () => {
+    const [head, body, ...rest] = text(asMime(withLink)).split('\r\n\r\n')
+    expect(head.split('\r\n').map((line) => line.split(':')[0])).toEqual(['To', 'Subject', 'MIME-Version', 'Content-Type', 'Content-Transfer-Encoding'])
+    expect(word(head)).toBe(withLink.subject)
+    expect(head).toContain('Content-Type: text/plain; charset=UTF-8')
+    expect(text(plain(body))).toBe('Hi Bob,\r\n\r\nOpen this: https://example.com/#/sign/x')
+    expect(rest).toEqual([])
   })
 })
 
@@ -82,6 +92,15 @@ describe('sending', () => {
     expect(message.attachments).toHaveLength(1)
     expect(message.attachments[0]).toMatchObject({ '@odata.type': '#microsoft.graph.fileAttachment', name: mail.name, contentType: 'application/pdf' })
     expect(plain(message.attachments[0].contentBytes)).toEqual(pdf)
+  })
+  it('gives Outlook no attachment with a link', async () => {
+    const fetches = answers(202)
+    expect(await sendIt('outlook', 't', withLink, fetches)).toBe('sent')
+    expect(JSON.parse(fetches.mock.calls[0][1]!.body as string).message).toEqual({
+      subject: withLink.subject,
+      body: { contentType: 'Text', content: withLink.body },
+      toRecipients: [{ emailAddress: { address: withLink.to } }],
+    })
   })
   it.each([400, 401, 403, 413, 429])('%i means it was not sent', async (status) => {
     expect(await sendIt('gmail', 't', mail, answers(status))).toBe('refused')
@@ -234,6 +253,12 @@ describe("the app's side", () => {
     expect(ended.mock.calls).toEqual([['sent']])
     expect(handed).toHaveBeenCalledTimes(1)
     expect(heard).toHaveLength(1)
+  })
+  it('gives a message with a link without a PDF', async () => {
+    openSending('gmail', withLink, handed, ended)
+    says('one', { says: 'ready' })
+    await vi.waitFor(() => expect(heard).toHaveLength(1))
+    expect(heard[0].mail).toEqual(withLink)
   })
   it("can't tell, once a window has said nothing for too long", async () => {
     says('one', { says: 'ready' })

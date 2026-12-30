@@ -1,5 +1,6 @@
 import { deleteDB, openDB, type DBSchema, type IDBPDatabase, type IDBPObjectStore, type StoreNames } from 'idb'
 import { samePages } from '../edit/pages'
+import { today } from '../link/code'
 import type { Asking, Item, ProfileField, SignatureKind, Step } from '../edit/items'
 import type { DateFormat } from '../edit/text'
 
@@ -74,11 +75,48 @@ export interface RequestRecord {
   pdf: Blob
   /** SHA-256 of `pdf`, in hex. */
   digest: string
-  /** It was made or last signed on this device, so it goes on from here. */
+  /** It was made or last signed on this device, or goes round by a link, so it goes on from here. */
   here: boolean
   /** When it was sent on from here, as far as OpenInk can tell. */
   sentAt?: number
 }
+
+interface AnyLink {
+  /** What it is called at the link server. */
+  address: string
+  requestId: string
+  /** The last day it works, in days since 1970 (UTC). */
+  endDay: number
+  /** Only on the device that made it, which alone can stop it. */
+  owner?: string
+}
+
+/** A link that a request goes round by (BUILDPLAN §11, Phase 8). */
+export interface OpenLink extends AnyLink {
+  state: 'making' | 'live' | 'broken'
+  code: string
+  /** What the server is shown to read it, and to stop it too. */
+  reader: string
+  /** SHA-256 of the PDF it was made with, in hex. */
+  digest: string
+  /** How many had signed that PDF. */
+  first: number
+  /** How many turns the server is known to have. */
+  sent: number
+  /** When it was made here, or opened. */
+  at: number
+}
+
+/** One that has to go, until the server says it is gone. This is all that stopping takes, and nothing here opens the file. */
+export interface StoppingLink extends AnyLink {
+  state: 'stopping'
+  reader: string
+  owner: string
+}
+
+export type LinkRecord = OpenLink | StoppingLink | (AnyLink & { state: 'ended' })
+/** One that was made here. */
+export type MadeLink = OpenLink & { owner: string }
 
 /** A document as it is listed: whether its signed copy has a file, which only getDocument reads. */
 export interface ListedDocument extends Omit<DocumentRecord, 'signed'> {
@@ -208,6 +246,8 @@ interface Schema extends DBSchema {
   profile: { key: 'me'; value: Profile }
   certificate: { key: 'me'; value: CertificateRecord }
   requests: { key: string; value: ListedRequest; indexes: { documentId: string } }
+  /** Apart from their requests, so that taking a turn can't undo a change of a link, and the other way round. No backup has them. */
+  links: { key: string; value: LinkRecord; indexes: { requestId: string } }
   /** The PDFs of signed copies and of requests. Apart, so that a list or a change of their records doesn't load them. */
   files: { key: [of: 'signed' | 'request', id: string]; value: Kept }
   /** The records that may still hold a Blob. */
@@ -226,13 +266,13 @@ export class StoreError extends Error {
 }
 
 const NAME = 'openink'
-export const VERSION = 8
+export const VERSION = 9
 
 type Documents = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'documents', 'readwrite'>, 'index'>
 
 let opening: Promise<IDBPDatabase<Schema>> | undefined
 
-/** All that OpenInk keeps on this device. */
+/** All that OpenInk keeps on this device, but for the links. */
 export interface Everything {
   sources: SourceRecord[]
   documents: DocumentRecord[]
@@ -290,6 +330,7 @@ function database(): Promise<IDBPDatabase<Schema>> {
         const blobs = db.createObjectStore('blobs')
         for (const name of Object.keys(BLOB_IN) as OldStore[]) for (const key of await tx.objectStore(name).getAllKeys()) await blobs.put(true, [name, key])
       }
+      if (oldVersion < 9) db.createObjectStore('links', { keyPath: 'address' }).createIndex('requestId', 'requestId')
     },
     // A newer OpenInk in another tab is upgrading the data: let it.
     blocking(_current, wanted, event) {
@@ -651,14 +692,86 @@ export async function setSent(id: string, digest: string): Promise<void> {
   await tx.done
 }
 
-/** Deletes a document together with its sources, its history, its pictures, its signed copy and its request. */
+/** Every link, or those of one request, in no order. */
+export async function listLinks(requestId?: string): Promise<LinkRecord[]> {
+  const db = await database()
+  return requestId === undefined ? db.getAll('links') : db.getAllFromIndex('links', 'requestId', requestId)
+}
+
+type Links = Pick<IDBPObjectStore<Schema, StoreNames<Schema>[], 'links', 'readwrite'>, 'put' | 'delete'>
+
+/** Leaves of a link what stopping it takes, or nothing if it can't be stopped from here. */
+function letGo(links: Links, link: LinkRecord) {
+  const { address, requestId, endDay, owner } = link
+  return owner && 'reader' in link ? links.put({ address, requestId, endDay, reader: link.reader, owner, state: 'stopping' }) : links.delete(address)
+}
+
+/**
+ * Keeps a new link, before anything of it goes to the server: nothing may be there that this device can't stop. The
+ * earlier ones that were made here for its request are to be stopped. One that another tab made for it, or a try whose
+ * answer was lost, is given back instead.
+ */
+export async function startLink(made: MadeLink): Promise<MadeLink> {
+  const tx = (await database()).transaction(['requests', 'links'], 'readwrite')
+  const links = tx.objectStore('links')
+  const [request, known] = await Promise.all([tx.objectStore('requests').getKey(made.requestId), links.index('requestId').getAll(made.requestId)])
+  if (request === undefined) {
+    await tx.done
+    throw new StoreError('gone')
+  }
+  const own = known.filter((link): link is MadeLink => 'code' in link && !!link.owner)
+  const same = own.find(({ state, digest, endDay }) => endDay >= today() && (state === 'live' || (state === 'making' && digest === made.digest)))
+  const over = same ? [] : [...own, ...known.filter(({ state }) => state === 'ended')]
+  await commit(tx, [...over.map((link) => () => letGo(links, link)), ...(same ? [] : [() => links.put(made)])])
+  return same ?? made
+}
+
+const ONWARDS = ['making', 'live', 'broken']
+
+/**
+ * Notes what was heard of a link, and gives what is kept of it then. It only ever goes on: a late answer brings nothing
+ * back, neither a link that is to be stopped nor one that was forgotten.
+ */
+export async function noteLink(address: string, { state = 'making', sent = 0 }: { state?: OpenLink['state'] | 'ended'; sent?: number }): Promise<LinkRecord | undefined> {
+  const tx = (await database()).transaction('links', 'readwrite')
+  const known = await tx.store.get(address)
+  if (!known || !('code' in known)) return known
+  const { requestId, endDay } = known
+  const next: LinkRecord =
+    state === 'ended' ? { address, requestId, endDay, state } : { ...known, state: ONWARDS.indexOf(state) > ONWARDS.indexOf(known.state) ? state : known.state, sent: Math.max(sent, known.sent) }
+  await commit(tx, [() => tx.store.put(next)])
+  return next
+}
+
+/** Marks the links that were made here to be stopped, all or those of one request. They stay so until the server says they are gone. */
+export async function markStopping(requestId?: string): Promise<void> {
+  const tx = (await database()).transaction('links', 'readwrite')
+  const known = await (requestId === undefined ? tx.store.getAll() : tx.store.index('requestId').getAll(requestId))
+  await commit(tx, known.filter(({ owner }) => owner).map((link) => () => letGo(tx.store, link)))
+}
+
+/** Marks a link to be stopped, unless it was made after all, as then another tab may have sent it out. */
+export async function callOff(address: string): Promise<void> {
+  const tx = (await database()).transaction('links', 'readwrite')
+  const known = await tx.store.get(address)
+  await commit(tx, known?.state === 'making' ? [() => letGo(tx.store, known)] : [])
+}
+
+/** Forgets a link that isn't at the server any more. */
+export async function forgetLink(address: string): Promise<void> {
+  await (await database()).delete('links', address)
+}
+
+/** Deletes a document together with its sources, its history, its pictures, its signed copy and its request, whose links are to be stopped. */
 export async function deleteDocument(id: string): Promise<void> {
-  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures', 'requests', 'files'], 'readwrite')
-  const [sources, requests, files] = [tx.objectStore('sources'), tx.objectStore('requests'), tx.objectStore('files')]
+  const tx = (await database()).transaction(['sources', 'documents', 'history', 'pictures', 'requests', 'files', 'links'], 'readwrite')
+  const [sources, requests, files, links] = [tx.objectStore('sources'), tx.objectStore('requests'), tx.objectStore('files'), tx.objectStore('links')]
   const [keys, asked] = await Promise.all([sources.index('documentId').getAllKeys(id), requests.index('documentId').getAllKeys(id)])
+  const linked = (await Promise.all(asked.map((key) => links.index('requestId').getAll(key)))).flat()
   await Promise.all([
     ...keys.map((key) => sources.delete(key)),
     ...asked.flatMap((key) => [requests.delete(key), files.delete(['request', key])]),
+    ...linked.map((link) => letGo(links, link)),
     files.delete(['signed', id]),
     tx.objectStore('documents').delete(id),
     tx.objectStore('history').delete(id),
@@ -780,8 +893,8 @@ export async function readEverything(): Promise<Everything> {
 
 /**
  * Puts all of this in place of all there is, or changes nothing. Every other tab loads again by itself, and this one has
- * to. A request that is as far along here stays as it is here, as a turn can't be made again. What there is makes room
- * for it, so whether it fits is for the write to say.
+ * to. A request that is as far along here stays as it is here, as a turn can't be made again. Links stay as well, and
+ * those whose request is gone are to be stopped. What there is makes room for it, so whether it fits is for the write to say.
  */
 export async function replaceEverything({ profile, certificate, ...all }: Everything): Promise<void> {
   // shortcut: every file is in memory at once, as one transaction writes them all. Write them in steps first if a backup is ever too large for that.
@@ -795,8 +908,8 @@ export async function replaceEverything({ profile, certificate, ...all }: Everyt
       pdf: document.signed?.pdf && (await kept(document.signed.pdf)),
     })),
   )
-  const tx = (await database()).transaction([...STORES, 'files'] as const, 'readwrite')
-  const files = tx.objectStore('files')
+  const tx = (await database()).transaction([...STORES, 'files', 'links'] as const, 'readwrite')
+  const [files, links] = [tx.objectStore('files'), tx.objectStore('links')]
   const nextRevision = new Map((await tx.objectStore('documents').getAll()).map(({ id, revision }) => [id, revision + 1]))
   // Another tab may be about to save a change to a document that is replaced. At a revision past its own, it can't.
   const documents = made.map(({ document }) => {
@@ -813,9 +926,11 @@ export async function replaceEverything({ profile, certificate, ...all }: Everyt
   requests.push(...here.filter(({ id, documentId, turns }) => turns && all.documents.some((document) => document.id === documentId) && !requests.some((request) => request.id === id || request.documentId === documentId)))
   // The file of a request that stays as it is here stays too.
   const unused = (await files.getAllKeys()).filter(([of, id]) => of === 'signed' || !requests.some((request) => request.id === id))
+  const left = (await links.getAll()).filter(({ requestId }) => !requests.some(({ id }) => id === requestId))
   await commit(tx, [
     ...STORES.map((name) => () => tx.objectStore(name).clear()),
     ...unused.map((key) => () => files.delete(key)),
+    ...left.map((link) => () => letGo(links, link)),
     ...sources.map((record) => () => tx.objectStore('sources').put(record)),
     ...documents.map((record) => () => tx.objectStore('documents').put(record)),
     ...made.flatMap(({ document, pdf }) => (pdf ? [() => files.put(pdf, ['signed', document.id])] : [])),
@@ -832,10 +947,17 @@ export async function replaceEverything({ profile, certificate, ...all }: Everyt
 
 /**
  * Deletes everything OpenInk keeps on this device. The storage is closed from then on, until the page loads again, which
- * every other tab does by itself.
+ * every other tab does by itself. `known` are the links that may go on working. With another one that was made here, as
+ * in another tab just now, it deletes nothing: nobody could stop that one any more.
  */
-export async function deleteEverything(): Promise<void> {
+export async function deleteEverything(known: readonly string[] = []): Promise<void> {
   const current = await database()
+  const tx = current.transaction(current.objectStoreNames, 'readwrite')
+  if ((await tx.objectStore('links').getAll()).some(({ owner, address }) => owner && !known.includes(address))) {
+    await tx.done
+    throw new StoreError('changed')
+  }
+  await commit(tx, [...current.objectStoreNames].map((name) => () => tx.objectStore(name).clear())) // so no link can be started for a request any more
   retire()
   current.close()
   try {

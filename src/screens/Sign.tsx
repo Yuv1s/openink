@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ArrowLeft, Check } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { DeclineDialog } from '@/components/DeclineDialog'
+import { LinkSteps } from '@/components/LinkSteps'
 import { SendSteps } from '@/components/SendSteps'
 import { PickerFooter, SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { NoRoom, SignDialog } from '@/components/SignDialog'
@@ -14,6 +15,7 @@ import { askSays } from '@/lib/edit/items'
 import { DATE_FORMATS, formatDay, loadTextFont, today } from '@/lib/edit/text'
 import { initialsOf, INKS } from '@/lib/ink'
 import { download } from '@/lib/download'
+import { hasLinks } from '@/lib/link/courier'
 import { readable } from '@/lib/outside'
 import { PdfView, type OpenPdf } from '@/lib/render'
 import { isSame, PERSON_INKS } from '@/lib/request/ask'
@@ -40,7 +42,7 @@ interface Shown {
 
 interface SignProps {
   request: Asked
-  /** The file has one more turn in it now. */
+  /** The file has more turns in it now. */
   onSigned: () => void
 }
 
@@ -53,6 +55,7 @@ export function Sign({ request, onSigned }: SignProps) {
   const signedHere = here && !!last
   // Whether it is for this device to send on: not when the sender, who made it here, signs first.
   const goesOn = here && !!(last || (person && !isSame(person, sender)))
+  const Steps = kept ? LinkSteps : SendSteps // a link is only for a file that is kept here
   const otherwise = turns.flatMap(({ signer }, at) => namedOtherwise(people[at], signer) && `${readable(people[at].name)}'s ${namedOtherwise(people[at], signer)}` || [])
   const scroller = useRef<HTMLDivElement>(null)
   const next = useRef<HTMLButtonElement>(null)
@@ -465,13 +468,13 @@ export function Sign({ request, onSigned }: SignProps) {
       <Dialog open={dialog === 'send'} onOpenChange={close}>
         <DialogContent
           showCloseButton={false}
-          className="max-h-dvh overflow-y-auto short:gap-2 short:p-3"
+          className={cn('max-h-dvh overflow-y-auto short:gap-2 short:p-3', hasLinks && 'sm:max-w-md')}
           onCloseAutoFocus={(event) => {
             event.preventDefault()
             onClosed()
           }}
         >
-          <SendSteps
+          <Steps
             pdf={asPdf(bytes)}
             manifest={manifest}
             done={turns.length}
@@ -481,10 +484,14 @@ export function Sign({ request, onSigned }: SignProps) {
               setSent(true)
               handedOver(id).catch(() => {}) // only the note that it was sent is missing then
             }}
+            onTaken={() => {
+              close()
+              onSigned()
+            }}
             onClose={close}
           >
             {!kept && <NoRoom />}
-          </SendSteps>
+          </Steps>
         </DialogContent>
       </Dialog>
     </div>

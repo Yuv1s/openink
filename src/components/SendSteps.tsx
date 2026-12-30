@@ -1,48 +1,19 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Mail } from 'lucide-react'
+import { goesTo } from '@/components/goesTo'
 import { PickerFooter } from '@/components/SignatureDialog'
 import { Button } from '@/components/ui/button'
 import { DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { download } from '@/lib/download'
 import { readable } from '@/lib/outside'
-import { isSame } from '@/lib/request/ask'
 import type { Manifest } from '@/lib/request/layer'
-import { draftOf, isOneAddress, messageFor, returnFor, type Message } from '@/lib/request/message'
+import { draftOf, isOneAddress, type Message } from '@/lib/request/message'
 import { SERVICES, type Service } from '@/lib/send/mail'
 import { offered, openSending, type Ended } from '@/lib/send/window'
 
 const list = (names: string[]) => new Intl.ListFormat('en').format(names)
-const appUrl = () => new URL('.', window.location.href).href
 
-/** Who a request goes to once this many people have signed it, and what is said about that. */
-function goesTo({ title, sender, people }: Manifest, done: number, code: string, again: boolean, sends: boolean) {
-  const about = { title, sender: sender.name, code, app: appUrl() }
-  const last = people.at(done - 1)
-  if (done === people.length) {
-    const mine = !!last && isSame(last, sender)
-    return {
-      to: sender,
-      mine,
-      heading: mine ? 'Everyone has signed' : `Now send it back to ${readable(sender.name)}`,
-      says: mine ? 'Save the signed PDF, and give everyone a copy.' : `Everyone has signed. ${readable(sender.name)} is waiting for the signed PDF.`,
-      name: `${title} - signed.pdf`,
-      message: returnFor(about),
-    }
-  }
-  const [next, ...rest] = people.slice(done)
-  const mine = !done && isSame(next, sender) // by name alone where an email is missing, so sending stays possible
-  const after = rest.length ? `After ${mine ? 'you' : readable(next.name)}, it goes on to ${list(rest.map(({ name }) => readable(name)))}.` : ''
-  return {
-    to: next,
-    mine,
-    heading: mine ? 'You sign first' : again ? `Remind ${readable(next.name)}` : `Now send it to ${readable(next.name)}`,
-    says: `${mine ? 'Save the PDF, then open it from Home and sign it.' : sends ? '' : "OpenInk can't send it for you, so you send it yourself."} ${after}`.trim(),
-    name: `${title} - to sign.pdf`,
-    message: messageFor({ ...about, to: next.name, again }),
-  }
-}
-
-interface SendStepsProps {
+export interface SendStepsProps {
   pdf: Blob
   manifest: Manifest
   /** How many people have signed it. */
@@ -61,7 +32,7 @@ interface SendStepsProps {
 
 /** How a request gets to whoever is next, in a dialog. */
 export function SendSteps({ pdf, manifest, done, code, again = false, children, onHanded, onLeaving, onClose }: SendStepsProps) {
-  const { to, mine, heading, says, name, message } = goesTo(manifest, done, code, again, offered().length > 0)
+  const { to, mine, heading, says, name, message } = goesTo(manifest, done, code, again)
   const title = useRef<HTMLHeadingElement>(null)
   const [said, setSaid] = useState('')
   useEffect(() => title.current?.focus(), [])
@@ -118,12 +89,7 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
           </ol>
         </div>
       )}
-      <div className="grid gap-1 rounded-lg bg-foreground/3 p-3 ring-1 ring-foreground/8">
-        <p>
-          Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
-        </p>
-        <p className="text-pretty text-muted-foreground">Whoever opens this PDF sees the same code. Compare it by phone to be sure that nobody swapped the file.{done > 0 && " It only covers the PDF as it was first sent, not signatures added later."}</p>
-      </div>
+      <CheckCode code={code} done={done} what="this PDF" />
       <p role="status" className="text-pretty [overflow-wrap:anywhere] empty:absolute">
         {said}
       </p>
@@ -142,9 +108,23 @@ export function SendSteps({ pdf, manifest, done, code, again = false, children, 
   )
 }
 
+export function CheckCode({ code, done, what }: { code: string; done: number; what: 'this PDF' | 'the link' }) {
+  return (
+    <div className="grid gap-1 rounded-lg bg-foreground/3 p-3 ring-1 ring-foreground/8">
+      <p>
+        Check code <strong className="font-medium whitespace-nowrap tabular-nums select-all">{code}</strong>
+      </p>
+      <p className="text-pretty text-muted-foreground">
+        Whoever opens {what} sees the same code. Compare it by phone to be sure that nobody swapped the file.{done > 0 && ' It only covers the PDF as it was first sent, not signatures added later.'}
+      </p>
+    </div>
+  )
+}
+
 interface SendFromHereProps {
-  pdf: Blob
-  name: string
+  /** Not with a link, which is in the message. */
+  pdf?: Blob
+  name?: string
   message: Message
   to: { name: string; email: string }
   /** Another way to send it comes first. */
@@ -155,7 +135,7 @@ interface SendFromHereProps {
 }
 
 /** Sends it from the person's own Gmail or Outlook, in a window of its own (D90). */
-function SendFromHere({ pdf, name, message, to, second, onHanded, onLeaving }: SendFromHereProps) {
+export function SendFromHere({ pdf, name, message, to, second, onHanded, onLeaving }: SendFromHereProps) {
   const [said, setSaid] = useState('')
   const [waits, setWaits] = useState(false) // handed over, or sent
   const letGo = useRef<() => void>(undefined)
@@ -164,7 +144,7 @@ function SendFromHere({ pdf, name, message, to, second, onHanded, onLeaving }: S
   if (!isOneAddress(to.email)) return <p className="text-pretty [overflow-wrap:anywhere]">This request has no email address for {readable(to.name)}, so OpenInk can't send it for you.</p>
 
   const services = offered()
-  const fits = services.filter((service) => pdf.size <= SERVICES[service].most)
+  const fits = services.filter((service) => !pdf || pdf.size <= SERVICES[service].most)
   const tooBig = services.filter((service) => !fits.includes(service)).map((service) => SERVICES[service].name)
   const send = (service: Service) => {
     const from = SERVICES[service].name
@@ -203,7 +183,7 @@ function SendFromHere({ pdf, name, message, to, second, onHanded, onLeaving }: S
               </Button>
             ))}
           </div>
-          <p className="text-pretty text-muted-foreground [overflow-wrap:anywhere]">It goes to {to.email} from your own account, with the PDF attached. OpenInk can't read your email.</p>
+          <p className="text-pretty text-muted-foreground [overflow-wrap:anywhere]">It goes to {to.email} from your own account{pdf && ', with the PDF attached'}. OpenInk can't read your email.</p>
         </>
       )}
       {tooBig.length > 0 && <p className="text-pretty">This PDF is too big to send with {list(tooBig)} from here.</p>}
@@ -215,10 +195,10 @@ function SendFromHere({ pdf, name, message, to, second, onHanded, onLeaving }: S
 }
 
 /** Opens a draft in the person's own mail app. */
-export function WriteEmail({ message, to }: { message: Message; to: { email: string } }) {
+export function WriteEmail({ message, to, onWrite }: { message: Message; to: { email: string }; onWrite?: () => void }) {
   return (
     <Button asChild variant="outline">
-      <a href={draftOf(message, to)}>
+      <a href={draftOf(message, to)} onClick={onWrite}>
         <Mail className="size-5" strokeWidth={1.5} aria-hidden />
         Write the email
       </a>

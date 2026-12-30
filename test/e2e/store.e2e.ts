@@ -159,7 +159,7 @@ test('steps aside for a newer version in another tab', async ({ page, context })
 // What version 7 kept as Blobs (D88). Each has a size of its own, which onRead goes by.
 const OLD = { source: PDF, thumbnail: [1], signed: [2, 2], picture: [3, 3, 3], signature: [4, 4, 4, 4] }
 
-/** Leaves the storage as an older version did, with an empty document, or one from version 7 with a Blob everywhere it could have one. */
+/** Leaves the storage as an older version did, with an empty document, or one from version 7 with a Blob everywhere it could have one. Version 8 had those still to move, and a request. */
 const older = (page: Page, version: number, files?: typeof OLD) =>
   page.evaluate(
     ([version, files]) =>
@@ -194,6 +194,13 @@ const older = (page: Page, version: number, files?: typeof OLD) =>
           sources.add({ id: 'file', documentId: 'old', bytes: blob(files.source, 'application/pdf'), name: 'old.pdf', pageCount: 1 })
           pictures.add({ id: 'logo', documentId: 'old', png: blob(files.picture) })
           signatures.add({ id: 'ink', kind: 'signature', source: 'draw', ink: '#000', png: blob(files.signature), width: 100, height: 40, isDefault: true, createdAt: 1 })
+          if (version < 8) return
+          const requests = db.createObjectStore('requests', { keyPath: 'id' })
+          requests.createIndex('documentId', 'documentId')
+          requests.add({ id: 'asked', documentId: 'old', people: [{ name: 'Bob', email: 'bob@example.com' }], turns: 0, digest: 'd0', here: true, sentAt: 5 })
+          db.createObjectStore('files').add({ bytes: new Uint8Array([5]), type: 'application/pdf' }, ['request', 'asked'])
+          const blobs = db.createObjectStore('blobs')
+          for (const key of [['documents', 'old'], ['sources', 'file'], ['pictures', ['old', 'logo']], ['signatures', 'ink']]) blobs.add(true, key)
         }
         request.onsuccess = () => {
           request.result.close()
@@ -290,6 +297,22 @@ test('what version 7 kept as Blobs reads back at once, and is bytes once it was 
   expect(await readOld(page)).toEqual(before)
   await expect.poll(() => filed(page)).toEqual(MOVED)
   expect(await readOld(page)).toEqual(before)
+})
+
+test('version 8 is brought up to date with all that it had, and its request can get a link', async ({ page }) => {
+  await open(page)
+  await older(page, 8, OLD)
+  expect(await readOld(page)).toMatchObject({ each: OLD, all: OLD, listed: OLD.thumbnail })
+  await expect.poll(() => filed(page)).toEqual({ ...MOVED, files: ['request,asked', 'signed,old'] })
+  const [request, pdf, links] = await page.evaluate(async (link) => {
+    const { getRequest, listLinks, startLink } = window.store
+    const { pdf, ...request } = (await getRequest('asked'))!
+    await startLink(link)
+    return [request, await window.bytesOf(pdf), await listLinks('asked')] as const
+  }, LINK)
+  expect(request).toEqual({ id: 'asked', documentId: 'old', people: [{ name: 'Bob', email: 'bob@example.com' }], turns: 0, digest: 'd0', here: true, sentAt: 5 })
+  expect(pdf).toEqual([5])
+  expect(links).toEqual([LINK])
 })
 
 for (const [how, trouble] of [
@@ -1189,6 +1212,137 @@ test('a tab with no room is told that another was first', async ({ page }) => {
     return Promise.all(['a', 'older'].map((was) => window.reasonOf(() => takeRequest({ ...file('b'), documentId }, was))))
   }, PDF)
   expect(said).toEqual(['no-space', 'changed'])
+})
+
+/** A link that was made here for the request `asked`, as it is before the server has it. */
+const LINK = { address: 'a', requestId: 'asked', endDay: 99_999, owner: 'the owner', code: 'the code', reader: 'the reader', digest: 'd0', first: 0, sent: 0, at: 1, state: 'making' as const }
+/** All that is kept of one that is to be stopped. */
+const STOPPING = { requestId: 'asked', endDay: 99_999, owner: 'the owner', reader: 'the reader', state: 'stopping' }
+const { owner: _, ...OPENED } = { ...LINK, state: 'live' as const }
+
+/** Keeps a document with a request of this id, and gives the document's. */
+const request = (page: Page, id = 'asked') =>
+  page.evaluate((id) => window.store.addDocument('Lease.pdf', new Uint8Array([1]), 1, { id, people: [], turns: 0, pdf: new Blob(['0']), digest: 'd0', here: true }), id)
+/** Puts a link's record past the store, as opening one or an earlier month left it. */
+const put = (page: Page, ...records: object[]) =>
+  page.evaluate(
+    (records) =>
+      new Promise<void>((resolve, reject) => {
+        const opening = indexedDB.open('openink')
+        opening.onsuccess = () => {
+          const tx = opening.result.transaction('links', 'readwrite')
+          for (const record of records) tx.objectStore('links').put(record)
+          tx.onabort = () => reject(tx.error)
+          tx.oncomplete = () => {
+            opening.result.close()
+            resolve()
+          }
+        }
+      }),
+    records,
+  )
+/** Starts a link of this address, and gives the one that is to be used. */
+const start = (page: Page, address: string, digest = 'd0') => page.evaluate(async (link) => (await window.store.startLink(link)).address, { ...LINK, address, digest })
+const note = (page: Page, address: string, heard: Parameters<typeof window.store.noteLink>[1]) => page.evaluate(([address, heard]) => window.store.noteLink(address, heard), [address, heard] as const)
+/** Every link that is kept, by its address. */
+const links = (page: Page) => page.evaluate(async () => Object.fromEntries((await window.store.listLinks()).map(({ address, ...link }) => [address, link])))
+const states = async (page: Page) => Object.entries(await links(page)).map(([address, { state }]) => `${address} ${state}`)
+
+test('a request has one link to send, and none without the request', async ({ page, context }) => {
+  await open(page)
+  expect(await page.evaluate((link) => window.reasonOf(() => window.store.startLink(link)), LINK)).toBe('gone')
+  expect(await states(page)).toEqual([])
+  await request(page)
+  const other = await context.newPage()
+  await open(other)
+  const [first, second] = await Promise.all([start(page, 'a'), start(other, 'b')])
+  expect(second).toBe(first)
+  expect(await states(page)).toEqual([`${first} making`])
+  expect(await start(page, 'c')).toBe(first) // as after a lost answer
+  // Somebody signed meanwhile, so that one, which may be at the server, isn't what is to be sent.
+  expect(await start(page, 'd', 'd1')).toBe('d')
+  expect(await links(page)).toEqual({ [first]: STOPPING, d: { ...LINK, address: undefined, digest: 'd1' } })
+  await page.evaluate((address) => window.store.forgetLink(address), first)
+  await put(page, { ...OPENED, address: 'opened' })
+  await note(page, 'd', { state: 'live' })
+  expect(await start(page, 'e', 'd2')).toBe('d') // this one can be brought up to date
+  await note(page, 'd', { state: 'broken' })
+  expect(await start(page, 'e')).toBe('e')
+  expect(await states(page)).toEqual(['d stopping', 'e making', 'opened live'])
+  await note(page, 'e', { state: 'ended' })
+  expect(await start(page, 'f')).toBe('f')
+  expect(await states(page)).toEqual(['d stopping', 'f making', 'opened live'])
+  await put(page, { ...LINK, address: 'f', state: 'live', endDay: 1 }) // its last day is over
+  expect(await start(page, 'g')).toBe('g')
+  expect(await states(page)).toEqual(['d stopping', 'f stopping', 'g making', 'opened live'])
+})
+
+test('a late answer changes no newer link, and a link never goes back', async ({ page }) => {
+  await open(page)
+  await request(page)
+  await start(page, 'a')
+  await start(page, 'b', 'd1')
+  expect(await note(page, 'a', { state: 'live', sent: 2 })).toEqual({ ...STOPPING, address: 'a' })
+  expect(await links(page)).toMatchObject({ a: STOPPING, b: { state: 'making', sent: 0, code: 'the code' } })
+  await note(page, 'b', { state: 'live', sent: 2 })
+  expect(await note(page, 'b', { state: 'making', sent: 1 })).toMatchObject({ state: 'live', sent: 2 })
+  await Promise.all([note(page, 'b', { sent: 3 }), note(page, 'b', { state: 'broken' })])
+  expect(await note(page, 'b', { state: 'live' })).toMatchObject({ state: 'broken', sent: 3 })
+  // Nothing that opens the file or stops it is left of one that has ended.
+  const ended = { address: 'b', requestId: 'asked', endDay: 99_999, state: 'ended' }
+  expect(await note(page, 'b', { state: 'ended' })).toEqual(ended)
+  expect(await note(page, 'b', { state: 'live', sent: 4 })).toEqual(ended)
+  await page.evaluate(() => window.store.forgetLink('a'))
+  expect(await note(page, 'a', { state: 'live' })).toBeUndefined()
+  expect(await states(page)).toEqual(['b ended'])
+})
+
+test("a link goes with its document or a restored backup, and is kept until it's stopped", async ({ page }) => {
+  await open(page)
+  const before = await page.evaluateHandle(() => window.store.readEverything())
+  const first = await request(page)
+  await request(page, 'another')
+  const all = [LINK, { ...OPENED, address: 'opened' }, { ...LINK, address: 'b', requestId: 'another' }, { ...OPENED, address: 'opened too', requestId: 'another' }]
+  await put(page, ...all)
+  expect(await page.evaluate(async () => JSON.stringify(await window.store.readEverything()))).not.toMatch(/the (code|reader|owner)/)
+  await page.evaluate((id) => window.store.deleteDocument(id), first)
+  const kept = { b: { ...LINK, address: undefined, requestId: 'another' }, 'opened too': { ...OPENED, address: undefined, requestId: 'another' } }
+  expect(await links(page)).toEqual({ a: STOPPING, ...kept })
+  await page.evaluate(async () => window.store.replaceEverything(await window.store.readEverything())) // which has that request
+  expect(await links(page)).toEqual({ a: STOPPING, ...kept })
+  await page.evaluate((before) => window.store.replaceEverything(before), before) // from before there was any
+  expect(await links(page)).toEqual({ a: STOPPING, b: { ...STOPPING, requestId: 'another' } })
+})
+
+test('the links that were made here are stopped one request at a time, or all at once', async ({ page }) => {
+  await open(page)
+  await begin(page)
+  await put(page, LINK, { ...OPENED, address: 'opened' }, { ...LINK, address: 'b', requestId: 'another' })
+  await page.evaluate(() => window.store.markStopping('asked'))
+  expect(await states(page)).toEqual(['a stopping', 'b making', 'opened live'])
+  await page.evaluate(() => window.store.markStopping())
+  expect(await links(page)).toMatchObject({ a: STOPPING, b: { ...STOPPING, requestId: 'another' }, opened: { state: 'live' } })
+})
+
+test('only a link that is still being made can be called off', async ({ page }) => {
+  await open(page)
+  await begin(page)
+  await put(page, LINK, { ...LINK, address: 'b', state: 'live' })
+  for (const address of ['a', 'b', 'gone']) await page.evaluate((address) => window.store.callOff(address), address)
+  expect(await states(page)).toEqual(['a stopping', 'b live'])
+})
+
+test('everything is deleted only when each link that goes on is known', async ({ page }) => {
+  await open(page)
+  await request(page)
+  await put(page, LINK, { ...OPENED, address: 'opened' }, { ...LINK, address: 'b' })
+  expect(await page.evaluate(() => window.reasonOf(() => window.store.deleteEverything(['a'])))).toBe('changed')
+  expect(await states(page)).toEqual(['a making', 'b making', 'opened live'])
+  expect(await page.evaluate(async () => (await window.store.listDocuments()).length)).toBe(1)
+  await page.evaluate(() => window.store.deleteEverything(['a', 'b']))
+  await open(page)
+  expect(await states(page)).toEqual([])
+  expect(await page.evaluate(() => window.counts())).toMatchObject({ documents: 0 })
 })
 
 test('a copy has what the document shows, under ids of its own, and nothing of what was undone', async ({ page }) => {

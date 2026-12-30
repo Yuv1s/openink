@@ -44,32 +44,50 @@ interface Asks {
   code: string
   /** Where OpenInk is. */
   app: string
+  /** Opens it, so the PDF doesn't go along. */
+  link?: string
   /** They were asked before. */
   again?: boolean
 }
 
-export const messageFor = ({ title, sender, to, code, app, again }: Asks): Message => ({
+export const messageFor = ({ title, sender, to, code, app, link, again }: Asks): Message => ({
   subject: `${again ? 'Reminder, please sign' : 'Please sign'}: ${short(title)}`,
   body: `Hi ${short(to)},
 
 ${short(sender)} asks you to sign “${short(title)}”.
 
-1. Save the attached PDF.
+${
+  link
+    ? `1. Open this link:
+${link}
+2. Fill in the fields with your name.
+3. Press Finish.
+
+It's free and needs no account.`
+    : `1. Save the attached PDF.
 2. Go to ${app} and open the PDF there. It's free, needs no account, and your file isn't uploaded.
-3. Fill in the fields with your name, then follow the steps OpenInk shows to send it on.
+3. Fill in the fields with your name, then follow the steps OpenInk shows to send it on.`
+}
 
 Check code: ${code}
-OpenInk shows the same code when you open the PDF. To be sure it's the right file, compare it with ${short(sender)} by phone.`,
+OpenInk shows the same code when you open the ${link ? 'link' : 'PDF'}. To be sure it's the right file, compare it with ${short(sender)} by phone.`,
 })
 
 /** What goes with a request that everyone has signed, back to who sent it. */
-export const returnFor = ({ title, sender, code, app }: Omit<Asks, 'to'>): Message => ({
+export const returnFor = ({ title, sender, code, app, link }: Omit<Asks, 'to'>): Message => ({
   subject: `Signed: ${short(title)}`,
   body: `Hi ${short(sender)},
 
-Everyone has signed “${short(title)}”. The signed PDF is attached.
+Everyone has signed “${short(title)}”. ${
+    link
+      ? `This link opens the signed PDF:
+${link}
 
-Open it at ${app} to see who signed it and when.
+Open it to see who signed it and when, and to save a copy.`
+      : `The signed PDF is attached.
+
+Open it at ${app} to see who signed it and when.`
+  }
 
 Check code: ${code}`,
 })

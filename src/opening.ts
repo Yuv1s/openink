@@ -185,7 +185,7 @@ export async function newestOf({ documentId, pdf, turns }: RequestRecord) {
 }
 
 /** Follows a request that came back, also past a turn that there was no room for. */
-async function followHere(bytes: Uint8Array<ArrayBuffer>, judged: Judged) {
+export async function followHere(bytes: Uint8Array<ArrayBuffer>, judged: Judged) {
   const followed = await follow(bytes, judged, (id) => unkept.get(id)?.pdf)
   if (followed?.how === 'grew') await looseOf(followed.documentId, new Blob([bytes]))
   return followed
@@ -466,7 +466,7 @@ export interface Asked extends Pick<Judged, 'manifest' | 'turns'> {
   code: string
   /** The digest of the file that the next turn takes the place of here, if one is kept. */
   was?: string
-  /** It was made or last signed on this device, so it goes on from here. */
+  /** It was made or last signed on this device, or goes round by a link, so it goes on from here. */
   here: boolean
   /** When it was sent on from here. */
   sentAt?: number

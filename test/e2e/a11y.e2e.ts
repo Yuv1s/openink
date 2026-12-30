@@ -5,6 +5,7 @@ import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test, type ElementHandle, type Page } from '@playwright/test'
 import { makeRequest } from '../../src/lib/request/base'
 import type { Manifest } from '../../src/lib/request/layer'
+import { SERVER, take } from './window'
 
 // Every screen, and every dialog but those made just like another, looked at by axe, as WCAG 2.1 AA asks for (§3), with
 // targets of 44px on a phone. What only a person can judge isn't in here.
@@ -12,6 +13,8 @@ import type { Manifest } from '../../src/lib/request/layer'
 const axe = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8')
 const letter = readFileSync(fileURLToPath(new URL('../fixtures/contracts/04-offer-letter.pdf', import.meta.url)))
 const locked = readFileSync(fileURLToPath(new URL('../fixtures/encrypted/aes-128.pdf', import.meta.url)))
+
+test.beforeAll(() => take())
 
 async function check(page: Page, what: string) {
   // Colours are judged as they end up, and what moves in or out is see-through on its way.
@@ -281,8 +284,16 @@ for (const [device, use] of Object.entries({
         await expect(page.getByText('Saved', { exact: true })).toBeAttached()
         await button(page, 'Send').click()
         await page.getByLabel('Your name').fill('Zoe Ink')
-        await button(page, 'Make the PDF').click()
-        await expect(page.getByRole('heading', { name: 'Now send it to Ann Lee' })).toBeVisible()
+        await button(page, 'Make the link').click()
+        await expect(button(page, 'Copy the link')).toBeVisible()
+        await check(page, 'a link to send')
+        await shot(page, 'link')
+        await button(page, 'Stop the link').click()
+        await check(page, 'stopping a link')
+        await shot(page, 'stop')
+        await button(page, 'Cancel').click()
+        await button(page, 'Send the PDF instead').click()
+        await expect(button(page, 'Save the PDF')).toBeVisible()
         await check(page, 'ready to send')
         await shot(page, 'ready')
         await page.context().route('https://accounts.google.com/**', (route) => route.fulfill({ contentType: 'text/html', body: 'Sign in' }))
@@ -292,6 +303,13 @@ for (const [device, use] of Object.entries({
         await expect(page.getByText('Choose your account')).toBeVisible()
         await check(page, 'sending from Gmail')
         await shot(page, 'sending')
+        await page.context().route(`${SERVER}/**`, (route) => route.abort())
+        await page.goto('/#/settings')
+        await button(page, 'Delete everything').click()
+        await page.getByRole('alertdialog').getByRole('button', { name: 'Delete everything' }).click()
+        await expect(page.getByRole('alertdialog', { name: "Some links couldn't be stopped" })).toBeVisible()
+        await check(page, 'deleting everything, with a link that goes on')
+        await shot(page, 'left')
         for (const name of ['send', 'privacy']) {
           await page.goto(`/${name}.html`)
           await check(page, name)
@@ -332,13 +350,14 @@ for (const [device, use] of Object.entries({
         await expect(page.getByRole('dialog', { name: 'Now send it to Cid Ray' })).toBeVisible()
         await check(page, 'sending it on')
         await shot(page, 'on')
-        await button(page, 'Done').click()
+        await button(page, 'Close').click()
         await expect(page.getByText('has signed.')).toBeVisible()
         await check(page, 'signed here')
         await shot(page, 'signed')
 
         // Sent on, and followed from here.
         await button(page, 'Send it on').click()
+        await button(page, 'Send the PDF instead').click()
         const downloading = page.waitForEvent('download')
         await button(page, 'Save the PDF').click()
         const sent = readFileSync(await (await downloading).path())
@@ -346,7 +365,7 @@ for (const [device, use] of Object.entries({
         await button(page, 'Remind Cid Ray').click()
         await check(page, 'reminding')
         await shot(page, 'remind')
-        await button(page, 'Done').click()
+        await button(page, 'Close').click()
         await page.goto('/#/')
         await expect(page.getByText('Waiting for Cid Ray · 1 of 2 signed')).toBeVisible()
         await check(page, 'Home, with a request')

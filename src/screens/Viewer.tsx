@@ -1236,7 +1236,7 @@ export function Viewer({ id, wasRequest }: { id: string; /** It asks people to s
           profile={profile}
           onProfile={keepProfile}
           make={(what, signal) => makeRequest(shown.record, shown.pdf, shown.editor.revision, what, signal)}
-          onSent={({ pdf, manifest }) => keepSent({ pdf, manifest }, shown.record.pages.length, !isSame(manifest.people[0], manifest.sender))}
+          onSent={({ pdf, manifest }, isOut) => keepSent({ pdf, manifest }, shown.record.pages.length, isOut && !isSame(manifest.people[0], manifest.sender))}
           onShow={showItems}
           onTemplate={() => {
             setSendOpen(false)

@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, type BrowserContext, type Page, type Request, type Route } from '@playwright/test'
-import { test } from './window'
+import { SERVER, take, test } from './window'
 
 // Sending from Gmail or Outlook (BUILDPLAN §11, Phase 7), in the app as built. Google and Microsoft are stood in for
 // here: what each one is asked for and given is what counts.
@@ -50,7 +50,7 @@ test.beforeEach(({ context }) => standIn(context))
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 
 /** A request for Bob, made and ready to go. */
-async function ready(page: Page, { title = 'Lease', email = 'bob@example.com', size = 0 } = {}) {
+async function ready(page: Page, { title = 'Lease', email = 'bob@example.com', size = 0, by = 'Send the PDF instead' } = {}) {
   const doc = await PDFDocument.create()
   const { node } = doc.addPage([612, 792])
   const noise = Uint8Array.from({ length: size }, () => Math.random() * 256)
@@ -71,7 +71,7 @@ async function ready(page: Page, { title = 'Lease', email = 'bob@example.com', s
   const sending = page.getByRole('dialog', { name: 'Send for signing' })
   await sending.getByLabel('Document name').fill(title)
   await sending.getByLabel('Your name').fill('Zoe Ink')
-  await button(page, 'Make the PDF').click()
+  await button(page, by).click()
   await expect(page.getByRole('heading', { name: 'Now send it to Bob' })).toBeVisible()
 }
 async function press(page: Page, service: 'Gmail' | 'Outlook') {
@@ -164,6 +164,26 @@ for (const worker of ['allow', 'block'] as const)
       expect(tries).toEqual(['refused', 'refused', 'refused'])
       expect(outside).toEqual([])
     })
+  })
+
+for (const service of ['Gmail', 'Outlook'] as const)
+  test(`${service} gets the message with the link, and no file`, async ({ page, context }) => {
+    await take()
+    await context.route(`${SERVER}/**`, (route) => route.continue())
+    await ready(page, { by: 'Make the link' })
+    answer = accepts(service === 'Gmail' ? 200 : 202)
+    const popup = await press(page, service)
+    await allow(popup)
+    await heading(popup, 'Sent')
+    await expect(page.getByText('Sent to bob@example.com.')).toBeVisible()
+    const said = given[0].postDataJSON() as { raw: string; message: { body: { content: string } } }
+    const raw = service === 'Gmail' && Buffer.from(said.raw, 'base64url').toString()
+    const words = raw ? Buffer.from(raw.split('\r\n\r\n')[1], 'base64').toString() : said.message.body.content
+    expect(words).toMatch(/Hi Bob[^]*http:\/\/localhost:5198\/#\/sign\/[\w-]{26}\s/)
+    if (raw) expect(raw).not.toMatch(/multipart|application\/pdf/)
+    else expect(said.message).not.toHaveProperty('attachments')
+    await button(page, 'Done').click()
+    await onHome(page, 1)
   })
 
 test.describe('were its policy ever lost', () => {

@@ -1,14 +1,15 @@
 import { isOneAddress } from '../request/message'
 
-// One message with one PDF, given to Gmail or Outlook (BUILDPLAN §11, Phase 7). Only send.html may reach them (D90).
+// One message, with one PDF or a link, given to Gmail or Outlook (BUILDPLAN §11, Phase 7). Only send.html may reach them (D90).
 
 export interface Mail {
   to: string
   subject: string
   body: string
   /** The PDF's file name. */
-  name: string
-  pdf: Uint8Array<ArrayBuffer>
+  name?: string
+  /** Not with a link, which opens it. */
+  pdf?: Uint8Array<ArrayBuffer>
 }
 
 export const SERVICES = {
@@ -53,24 +54,22 @@ function words(text: string) {
 }
 
 /** The whole message as mail is written (RFC 5322). Who it's from is left to Gmail. */
-export function asMime({ to, subject, body, name, pdf }: Mail) {
+export function asMime({ to, subject, body, name = '', pdf }: Mail) {
   if (!isOneAddress(to)) throw new Error('Not one address')
+  const head = [`To: ${to}`, `Subject: ${words(subject)}`, 'MIME-Version: 1.0']
+  const text = ['Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', lines(base64(utf8(body.replace(/\r?\n/g, '\r\n'))))]
+  if (!pdf) return utf8([...head, ...text, ''].join('\r\n'))
   const boundary = `openink-${crypto.randomUUID()}`
   const encoded = Array.from(utf8(name), (byte) => `%${byte.toString(16).padStart(2, '0')}`)
   // In pieces, as a line has a limit (RFC 2231).
   const pieces = Array.from({ length: Math.ceil(encoded.length / 20) }, (_, at) => ` filename*${at}*=${at ? '' : "UTF-8''"}${encoded.slice(at * 20, at * 20 + 20).join('')}`)
   return utf8(
     [
-      `To: ${to}`,
-      `Subject: ${words(subject)}`,
-      'MIME-Version: 1.0',
+      ...head,
       `Content-Type: multipart/mixed; boundary="${boundary}"`,
       '',
       `--${boundary}`,
-      'Content-Type: text/plain; charset=UTF-8',
-      'Content-Transfer-Encoding: base64',
-      '',
-      lines(base64(utf8(body.replace(/\r?\n/g, '\r\n')))),
+      ...text,
       `--${boundary}`,
       'Content-Type: application/pdf',
       'Content-Transfer-Encoding: base64',
@@ -91,14 +90,14 @@ const asGraph = ({ to, subject, body, name, pdf }: Mail) =>
       subject,
       body: { contentType: 'Text', content: body },
       toRecipients: [{ emailAddress: { address: to } }],
-      attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name, contentType: 'application/pdf', contentBytes: base64(pdf) }],
+      ...(pdf && { attachments: [{ '@odata.type': '#microsoft.graph.fileAttachment', name, contentType: 'application/pdf', contentBytes: base64(pdf) }] }),
     },
   })
 
 /** Sends it once. Never tries again. */
 export async function sendIt(service: Service, token: string, mail: Mail, fetches: typeof fetch = fetch): Promise<Outcome> {
   if (!isOneAddress(mail.to)) throw new Error('Not one address')
-  if (mail.pdf.length > SERVICES[service].most) throw new Error('Too big')
+  if (mail.pdf && mail.pdf.length > SERVICES[service].most) throw new Error('Too big')
   const [url, body] =
     service === 'gmail'
       ? ['https://gmail.googleapis.com/gmail/v1/users/me/messages/send', asRaw(mail)]
