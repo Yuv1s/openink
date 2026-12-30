@@ -4,6 +4,9 @@ import { defineConfig, devices } from '@playwright/test'
 // Not pnpm exec: it puts vite in its own process group, which outlives Playwright's kill on Linux and hangs the run.
 const vite = 'node node_modules/vite/bin/vite.js'
 
+// The link server's own tool, from server/ (pnpm -C server install) or from anywhere else on this machine.
+const wrangler = process.env.WRANGLER ?? 'server/node_modules/wrangler/bin/wrangler.js'
+
 const server = {
   cwd: fileURLToPath(new URL('../..', import.meta.url)),
   timeout: 180_000, // the build runs first
@@ -33,7 +36,7 @@ export default defineConfig({
     { name: 'chromium', testMatch: ['sign.e2e.ts', 'store.e2e.ts'], use: { ...devices['Desktop Chrome'] } },
     {
       name: 'app',
-      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts'],
+      testMatch: ['app.e2e.ts', 'offline.e2e.ts', 'a11y.e2e.ts', 'request.e2e.ts', 'send.e2e.ts', 'link.e2e.ts'],
       use: { ...devices['Desktop Chrome'], ...app },
     },
     { name: 'pixel-7', testMatch: 'render.e2e.ts', use: { ...devices['Pixel 7'] } },
@@ -52,9 +55,17 @@ export default defineConfig({
     },
     {
       ...server,
-      env: { VITE_GMAIL_CLIENT: 'test-google', VITE_OUTLOOK_CLIENT: 'test-microsoft' }, // send.e2e.ts stands in for both
-      command: `${vite} build --outDir test/out/app && ${vite} preview --outDir test/out/app --port 5198 --strictPort`,
+      env: { VITE_GMAIL_CLIENT: 'test-google', VITE_OUTLOOK_CLIENT: 'test-microsoft', VITE_LINK_SERVER: 'http://localhost:8798' }, // send.e2e.ts stands in for the first two
+      // Its own port and folder, so it can run beside a preview of the app that somebody is trying out.
+      command: `${vite} build --outDir test/out/app && ${vite} preview --outDir test/out/app --port 5198 --strictPort --bypass-lock`,
       url: 'http://localhost:5198/',
+    },
+    {
+      // The link server itself, on Cloudflare's runtime on this machine.
+      ...server,
+      env: { CI: '1', WRANGLER_SEND_METRICS: 'false' },
+      command: `node "${wrangler}" dev --local --config server/test/wrangler.jsonc --var ORIGIN:http://localhost:5198 --port 8798 --inspector-port 0 --persist-to test/out/links`,
+      port: 8798,
     },
   ],
 })

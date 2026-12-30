@@ -64,11 +64,18 @@ jobs:
       - name: Build-output scan
         run: node tools/exposure-check.mjs
 
+      - name: Build-output scan, with a link server
+        run: pnpm exec vite build --outDir test/out/links && node tools/exposure-check.mjs test/out/links
+        env:
+          VITE_LINK_SERVER: https://links.example.workers.dev
+
       - name: Package the scanned build for Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist
+
+      - run: pnpm -C server install --frozen-lockfile # the browser checks run the link server too
 
       - name: Browser check
         timeout-minutes: 18 # a hang fails here, not at the job limit
@@ -129,6 +136,7 @@ jobs:
           cache: pnpm
 
       - run: pnpm install --frozen-lockfile
+      - run: pnpm -C server install --frozen-lockfile # the browser checks run the link server too
 
       - name: Signing with others, in Firefox and WebKit
         env:

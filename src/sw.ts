@@ -1,6 +1,6 @@
 // Keeps a copy of the whole build so OpenInk opens offline, and answers for nothing else: a GET for one of its own
 // files, or a visit to the app. Every other request is refused here, whatever made it (D30, D48), but for what
-// send.html sends to Google and Microsoft (D90).
+// send.html sends to Google and Microsoft (D90) and what courier.html asks the link server (D97).
 
 import { LONGEST } from './lib/send/mail'
 
@@ -10,6 +10,7 @@ declare const self: ServiceWorkerGlobalScope & {
 }
 
 const CACHE = 'openink'
+const LINKS = import.meta.env.VITE_LINK_SERVER
 const SENDS_TO = ['https://gmail.googleapis.com', 'https://graph.microsoft.com', 'https://login.microsoftonline.com']
 
 interface File {
@@ -50,15 +51,18 @@ async function activate() {
   await self.clients.claim() // so the first visit works offline too, without a reload
 }
 
-async function isSending(id: string) {
+async function isFrom(page: string, id: string) {
   const from = await self.clients.get(id)
-  return !!from && from.url.split(/[?#]/)[0] === new URL('send.html', self.registration.scope).href
+  return !!from && from.url.split(/[?#]/)[0] === new URL(page, self.registration.scope).href
 }
 
 async function answer(request: Request, from: string): Promise<Response> {
   const url = new URL(request.url)
-  if (SENDS_TO.includes(url.origin) && request.mode === 'cors' && (await isSending(from))) {
+  if (SENDS_TO.includes(url.origin) && request.mode === 'cors' && (await isFrom('send.html', from))) {
     // Its own limit too: not every browser tells the worker that the page has given up.
+    return fetch(request, { referrerPolicy: 'no-referrer', signal: AbortSignal.any([request.signal, AbortSignal.timeout(LONGEST)]) })
+  }
+  if (LINKS && url.origin === LINKS && request.mode === 'cors' && (await isFrom('courier.html', from))) {
     return fetch(request, { referrerPolicy: 'no-referrer', signal: AbortSignal.any([request.signal, AbortSignal.timeout(LONGEST)]) })
   }
   url.hash = ''

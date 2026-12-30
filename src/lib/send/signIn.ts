@@ -1,3 +1,4 @@
+import { url64 } from '../url64'
 import type { Service } from './mail'
 
 // Leave to send one message, asked for on Google's or Microsoft's own page (D91). Both can only send, never read.
@@ -21,7 +22,6 @@ const GMAIL = 'https://www.googleapis.com/auth/gmail.send'
 const OUTLOOK = 'https://graph.microsoft.com/Mail.Send'
 const MICROSOFT = 'https://login.microsoftonline.com/common/oauth2/v2.0'
 
-const url64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '')
 const random = () => url64(crypto.getRandomValues(new Uint8Array(32)))
 
 export const ask = (service: Service, id: string): Asked => ({ service, id, state: random(), verifier: random() })

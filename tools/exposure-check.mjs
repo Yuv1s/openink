@@ -51,7 +51,16 @@ const POLICY = {
 }
 // Only the sending page may reach anything else, and it opens no PDFs (D90).
 const SENDING = { ...POLICY, 'connect-src': ['https://gmail.googleapis.com', 'https://graph.microsoft.com', 'https://login.microsoftonline.com'] }
-const policyOf = (path) => (relative(BUILD, path) === 'send.html' ? SENDING : POLICY)
+// The courier reaches the link server and nothing else, and runs one script (D97). Its address is pinned here once there is one.
+const COURIER = {
+  'default-src': ["'none'"],
+  'script-src': ["'self'"],
+  'connect-src': [/^https:\/\/[a-z\d-]+\.[a-z\d-]+\.workers\.dev$/],
+  'object-src': ["'none'"],
+  'base-uri': ["'none'"],
+  'form-action': ["'none'"],
+}
+const policyOf = (path) => ({ 'send.html': SENDING, 'courier.html': COURIER })[relative(BUILD, path)] ?? POLICY
 
 const decode = (s) =>
   s.replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
@@ -81,7 +90,9 @@ function policyProblems(html, policy) {
   for (const [name, allowed] of Object.entries(policy)) {
     const values = directives.get(name) ?? []
     if (values.length === 0) problems.push(`a policy with no ${name}`)
-    for (const value of values) if (!allowed.includes(value)) problems.push(`a policy allowing ${value} in ${name}`)
+    const isAllowed = (value) => allowed.some((one) => (one instanceof RegExp ? one.test(value) : one === value))
+    if (values.some((value) => !isAllowed(value))) problems.push(`a policy allowing ${values.join(' ')} in ${name}`)
+    if (allowed.length === 1 && values.length > 1) problems.push(`a policy with more than one value in ${name}`)
   }
 
   // The policy carries no hashes, so no inline script may exist at all.
