@@ -56,6 +56,10 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm test
       - run: pnpm build
+        env:
+          # Public by nature: they ship in the page. Without one, its Send button isn't shown (BUILDPLAN, Phase 7).
+          VITE_GMAIL_CLIENT: ${{ vars.VITE_GMAIL_CLIENT }}
+          VITE_OUTLOOK_CLIENT: ${{ vars.VITE_OUTLOOK_CLIENT }}
 
       - name: Build-output scan
         run: node tools/exposure-check.mjs

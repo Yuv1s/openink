@@ -16,6 +16,8 @@ const SECRETS = [
   ['a private key', /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ['an API key', /\bsk-[A-Za-z0-9_-]{32,}/],
   ['a Slack token', /xox[baprs]-[A-Za-z0-9-]{20,}/],
+  ['a Google client secret', /GOCSPX-[A-Za-z0-9_-]{20,}/],
+  ['a Microsoft client secret', /[\w~.-]{3}\dQ~[\w~.-]{31,34}/],
 ]
 
 const PRIVATE = [
