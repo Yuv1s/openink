@@ -1,0 +1,5 @@
+# A project of its own, so that the app never installs what only the server's tools need (D102).
+allowBuilds:
+  esbuild: false
+  sharp: false
+  workerd: false

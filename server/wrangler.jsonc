@@ -1,0 +1,21 @@
+{
+  // OpenInk's link server (BUILDPLAN, Phase 8). It is put up by hand: pnpm run deploy.
+  "name": "openink-links",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-09-22",
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": false }, // no logs, on purpose
+  "vars": {
+    "ORIGIN": "https://yuv1s.github.io",
+    "BLOCKED": "" // addresses of reported links, with spaces between
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ENVELOPES", "class_name": "Envelope" },
+      { "name": "GATE", "class_name": "Gate" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Envelope", "Gate"] }]
+}

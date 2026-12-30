@@ -1,0 +1,14 @@
+{
+  "name": "openink-links",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test --test-timeout=60000 test/links.node.ts",
+    "check": "wrangler deploy --dry-run",
+    "deploy": "pnpm test && wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

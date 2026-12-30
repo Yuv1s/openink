@@ -28,3 +28,6 @@ test/out
 test-results
 playwright-report
 coverage
+
+# Cloudflare's local runtime
+.wrangler
