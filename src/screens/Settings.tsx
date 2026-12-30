@@ -565,7 +565,7 @@ function About() {
           <strong className="font-medium">Your files stay on this device unless you send them.</strong> OpenInk opens, edits and signs them in your browser
           {hasLinks ? ". A link for signing puts a locked copy on a server that can't open it." : ', and has no server to send them to.'}{' '}
           <a className={link} href={`${SOURCE}/blob/main/docs/local-proof.md`} target="_blank" rel="noreferrer">
-            See how that was checked
+            {hasLinks ? 'See how signing without a link was checked' : 'See how that was checked'}
           </a>
           , or read the{' '}
           <a className={link} href="privacy.html">
