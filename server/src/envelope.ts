@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { clock, DAY, LIMITS, today } from './limits.ts'
+import { blockOf, clock, DAY, LIMITS, today } from './limits.ts'
 import type { Env } from './worker.ts'
 
 interface Kept {
@@ -24,6 +24,8 @@ export type Taken = 'added' | 'same' | 'conflict' | 'gone' | 'large' | 'full' | 
 
 /** What all uploads in this process hold, as objects can share its memory. */
 let held = 0
+/** And how much of it each network's block does, so that one can't keep out all others. */
+const holding = new Map<string, number>()
 
 /** What the server holds for one link. Its name is the address, so whoever reaches it has the reader token. */
 export class Envelope extends DurableObject<Env> {
@@ -58,7 +60,9 @@ export class Envelope extends DurableObject<Env> {
   }
 
   async add(upload: Upload, body: ReadableStream<Uint8Array>): Promise<Taken> {
-    const early = this.#refuses(upload) ?? (this.#uploading || held + upload.length > LIMITS.uploads ? 'busy' : undefined)
+    const block = blockOf(upload.network)
+    const theirs = (holding.get(block) ?? 0) + upload.length
+    const early = this.#refuses(upload) ?? (this.#uploading || held + upload.length > LIMITS.uploads || theirs > LIMITS.uploads / 2 ? 'busy' : undefined)
     if (early) {
       // Read to its end and dropped: cut off, the sender might never hear why.
       await readAll(body, upload.length)
@@ -66,6 +70,7 @@ export class Envelope extends DurableObject<Env> {
     }
     this.#uploading = true
     held += upload.length
+    holding.set(block, theirs)
     try {
       const bytes = new Uint8Array(upload.length)
       if (!(await readAll(body, upload.length, bytes))) return 'broken'
@@ -81,6 +86,9 @@ export class Envelope extends DurableObject<Env> {
     } finally {
       this.#uploading = false
       held -= upload.length
+      const left = holding.get(block)! - upload.length
+      if (left) holding.set(block, left)
+      else holding.delete(block)
     }
   }
 
@@ -151,11 +159,12 @@ const endOf = (endDay: number) => (endDay + 1) * DAY + 5 * 60_000 + Math.floor(M
 /** Whether exactly `length` bytes came, and in time. */
 async function readAll(body: ReadableStream<Uint8Array>, length: number, into?: Uint8Array) {
   const reader = body.getReader()
-  const end = Date.now() + LIMITS.upload
+  const end = Date.now() + LIMITS.start
   let at = 0
   try {
     for (;;) {
-      const next = await within(Math.min(LIMITS.idle, end - Date.now()), reader.read())
+      // Only what has arrived buys more time, not what was announced.
+      const next = await within(Math.min(LIMITS.idle, end + (at / LIMITS.pace) * 1000 - Date.now()), reader.read())
       if (next.done) return at === length
       if (at + next.value.length > length) return false
       into?.set(next.value, at)

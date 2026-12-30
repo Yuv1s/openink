@@ -145,9 +145,9 @@ export async function opened(code: string) {
   return new Uint8Array(Buffer.concat(parts.map((part) => part!)))
 }
 /** A link to this file, as the device of whoever sends it makes one. */
-export async function linkTo(file: Uint8Array<ArrayBuffer>) {
+export async function linkTo(file: Uint8Array<ArrayBuffer>, owner = newOwner()) {
   const code = newCode()
-  const headers = { ...(await headersOf(code)), 'X-Owner': await sha256(newOwner()) }
+  const headers = { ...(await headersOf(code)), 'X-Owner': await sha256(owner) }
   const made = await fetch(`${SERVER}/v1/envelope`, { method: 'POST', headers, body: await seal(await keyOf(code), 0, file) })
   expect(made.ok).toBe(true)
   return code

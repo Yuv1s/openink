@@ -105,7 +105,7 @@ export interface OpenLink extends AnyLink {
   sent: number
   /** Of one that was opened, how many turns the person agreed to have in it. */
   due?: number
-  /** When it was made here, or opened. */
+  /** When it was made here, or last opened. */
   at: number
 }
 
@@ -116,7 +116,7 @@ export interface StoppingLink extends AnyLink {
   owner: string
 }
 
-export type LinkRecord = OpenLink | StoppingLink | (AnyLink & { state: 'ended' })
+export type LinkRecord = OpenLink | StoppingLink | (AnyLink & { state: 'ended'; at: number })
 /** One that was made here. */
 export type MadeLink = OpenLink & { owner: string }
 
@@ -738,6 +738,13 @@ export async function keepLink(link: OpenLink): Promise<void> {
   await commit(tx, request !== undefined && known === undefined ? [() => links.put(link)] : [])
 }
 
+/** Notes that a link was opened again, so that it is the last one that was. */
+export async function reopenLink(address: string): Promise<void> {
+  const tx = (await database()).transaction('links', 'readwrite')
+  const known = await tx.store.get(address)
+  await commit(tx, known && 'at' in known ? [() => tx.store.put({ ...known, at: Date.now() })] : [])
+}
+
 const ONWARDS = ['making', 'live', 'broken']
 
 /**
@@ -748,10 +755,10 @@ export async function noteLink(address: string, { state = 'making', sent = 0, du
   const tx = (await database()).transaction('links', 'readwrite')
   const known = await tx.store.get(address)
   if (!known || !('code' in known)) return known
-  const { requestId, endDay } = known
+  const { requestId, endDay, at } = known
   const next: LinkRecord =
     state === 'ended'
-      ? { address, requestId, endDay, state }
+      ? { address, requestId, endDay, state, at }
       : {
           ...known,
           state: ONWARDS.indexOf(state) > ONWARDS.indexOf(known.state) ? state : known.state,

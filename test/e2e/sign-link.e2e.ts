@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, type Browser, type BrowserContext, type Locator, type Page, type Route } from '@playwright/test'
-import { newCode, today } from '../../src/lib/link/code'
+import { newCode, newOwner, today } from '../../src/lib/link/code'
 import { makeRequest } from '../../src/lib/request/base'
 import { add, addresses, away, button, card, cards, comesToFront, copied, give, headersOf, hold, home, link, links, linkTo, looks, openCard, opened, prepare, remove, sent, signsBy, sizesOf, states, stop, ticked, TOO_MUCH, turnsIn, unclear, watched } from './linking'
 import { asked, asksToStay, fillable, intro, scribble, TICKS, use } from './signing'
@@ -69,6 +69,7 @@ async function signs(page: Page, name = 'Bob') {
 }
 const sentBack = (page: Page) => page.getByRole('dialog', { name: 'Sent back through the link', exact: true })
 const notYet = (page: Page) => page.getByRole('dialog', { name: 'Not sent back yet', exact: true })
+const unsure = (page: Page) => page.getByRole('dialog', { name: 'Not confirmed yet', exact: true })
 const never = (page: Page) => page.getByRole('dialog', { name: 'Not sent back', exact: true })
 async function saved(page: Page, name: string) {
   const downloading = page.waitForEvent('download')
@@ -337,7 +338,7 @@ test("what can't be judged says nothing bad of a link, as it opens and as it tak
   await follow(page, code)
   await expect(intro(page, 'Bob')).toBeVisible()
   await signs(page)
-  await expect(notYet(page)).toContainText("Your signature is kept on this device, but not sent back yet. OpenInk couldn't check everything in the link. OpenInk tries again each time it opens.")
+  await expect(unsure(page)).toContainText("Your signature is kept on this device, but OpenInk can't tell if it was sent back. OpenInk couldn't check everything in the link. OpenInk tries again each time it opens.")
   await expect(button(page, 'Try again')).toBeVisible()
   expect(await links(page)).toMatchObject([{ state: 'live', sent: 0 }])
 
@@ -355,12 +356,12 @@ test('the server is away as somebody finishes, and has the signature once they t
   await expect(intro(page, 'Bob')).toBeVisible()
   const back = await away(page.context())
   await signs(page)
-  await expect(notYet(page)).toContainText("Your signature is kept on this device, but not sent back yet. OpenInk couldn't reach the server that carries the links. OpenInk tries again each time it opens.")
+  await expect(unsure(page)).toContainText("Your signature is kept on this device, but OpenInk can't tell if it was sent back. OpenInk couldn't reach the server that carries the links. OpenInk tries again each time it opens.")
   await expect(button(page, 'Send the PDF instead')).toBeVisible()
   const before = looks()
   await button(page, 'Try again').click()
   await expect.poll(looks).toBeGreaterThan(before)
-  await expect(notYet(page)).toBeVisible()
+  await expect(unsure(page)).toBeVisible()
   await back()
   await button(page, 'Try again').click()
   await expect(link(page, 'Now send it to Cid Ray')).toContainText('Your signature went back through the link.')
@@ -373,7 +374,7 @@ test('a signature that is waiting goes by itself as OpenInk opens, on any screen
   await expect(intro(page, 'Bob')).toBeVisible()
   const back = await away(page.context())
   await signs(page)
-  await expect(notYet(page)).toBeVisible()
+  await expect(unsure(page)).toBeVisible()
   await page.goto('/#/settings')
   await back()
   await page.reload()
@@ -390,7 +391,7 @@ test('a signature that is waiting goes as the window comes to the front, once a 
   await expect(intro(page, 'Bob')).toBeVisible()
   const back = await away(page.context())
   await signs(page)
-  await expect(notYet(page)).toBeVisible()
+  await expect(unsure(page)).toBeVisible()
   await back()
   const before = looks()
   await comesToFront(page)
@@ -448,6 +449,30 @@ test("a signature isn't added to an earlier signer's link before that is agreed 
   await button(page, 'Add it to the link').click()
   await expect.poll(async () => (await sizesOf(code))!.length).toBe(2)
 })
+
+for (const isStopped of [false, true])
+  test(`of two links for a PDF a signature goes back through the one opened last${isStopped ? ', and through none when that one was stopped' : ''}`, async ({ browser }) => {
+    const file = await lease()
+    const owner = newOwner()
+    const [code, other] = [await linkTo(file, owner), await linkTo(file)]
+    const page = await visit(browser, code)
+    await expect(intro(page, 'Bob')).toBeVisible()
+    await follow(page, other)
+    await expect(page).toHaveURL(/#\/doc\//)
+    if (isStopped) await fetch(`${SERVER}/v1/envelope`, { method: 'DELETE', headers: { ...(await headersOf(code)), 'X-Owner': owner } })
+    await follow(page, code)
+    await expect(page).toHaveURL(/#\/doc\//)
+    await fills(page)
+    if (isStopped) {
+      await button(finishing(page), 'Finish').click()
+      await expect(button(page, 'Save the PDF')).toBeVisible()
+    } else {
+      await button(finishing(page), 'Finish and send back').click()
+      await expect(sentBack(page)).toBeVisible()
+      expect(await sizesOf(code)).toHaveLength(2)
+    }
+    expect(await sizesOf(other)).toHaveLength(1)
+  })
 
 test('a signature goes back through the link it was signed for, also when another tab opens a newer one', async ({ browser }) => {
   const file = await lease()
@@ -529,7 +554,6 @@ test('the server is away as the sender looks, which is no error, and what was si
 
 for (const [what, before, says] of [
   ["that doesn't fit", () => take({ turn: 1000 }), "it doesn't fit"],
-  ['the server has no room for', () => take({ bytes: 0 }), 'the server that carries the links is full'],
   ['whose link was stopped meanwhile', undefined, 'the link has ended or stopped working'],
 ] as const)
   test(`a signature ${what} is kept, and sent as a PDF`, async ({ page, browser }) => {
@@ -552,17 +576,21 @@ for (const [what, before, says] of [
     await expect(page.getByText('Everyone has signed.')).toBeVisible()
   })
 
-test("a signature over today's limit can be sent back later", async ({ browser }) => {
-  const code = await linkTo(await lease())
-  const page = await visit(browser, code)
-  await fills(page)
-  await take({ day: 0 })
-  await button(finishing(page), 'Finish and send back').click()
-  await expect(notYet(page)).toContainText("Your signature is kept on this device, but not sent back yet. Your network has reached today's limit for links. OpenInk tries again each time it opens.")
-  await take()
-  await button(page, 'Try again').click()
-  await expect(sentBack(page)).toBeVisible()
-})
+for (const [what, most, says] of [
+  ["over today's limit", { day: 0 }, "Your network has reached today's limit for links."],
+  ['that the server has no room for', { bytes: 0 }, 'The server that carries the links is full right now.'],
+] as const)
+  test(`a signature ${what} can be sent back later`, async ({ browser }) => {
+    const code = await linkTo(await lease())
+    const page = await visit(browser, code)
+    await fills(page)
+    await take(most)
+    await button(finishing(page), 'Finish and send back').click()
+    await expect(notYet(page)).toContainText(`Your signature is kept on this device, but not sent back yet. ${says} OpenInk tries again each time it opens.`)
+    await take()
+    await button(page, 'Try again').click()
+    await expect(sentBack(page)).toBeVisible()
+  })
 
 for (const [what, then] of [
   ['the answer is lost', (route: Route) => route.abort()],
@@ -580,7 +608,7 @@ for (const [what, then] of [
     })
     await signs(page)
     if (what === 'the answer is lost') {
-      await expect(notYet(page)).toBeVisible()
+      await expect(unsure(page)).toBeVisible()
       await button(page, 'Try again').click()
     }
     await expect(sentBack(page)).toBeVisible()
@@ -644,8 +672,8 @@ for (const way of ['Save the PDF', 'Try again'])
     await page.evaluate(() => Object.assign(window, { full: true }))
     const back = await away(page.context())
     await button(finishing(page), 'Finish and send back').click()
-    await expect(notYet(page)).toContainText("Your signature is only in this window, and not sent back yet. OpenInk couldn't reach the server that carries the links.")
-    await expect(notYet(page)).toContainText("There wasn't room to save your signed PDF in OpenInk, so save it now and keep the file safe.")
+    await expect(unsure(page)).toContainText("Your signature is only in this window, and OpenInk can't tell if it was sent back. OpenInk couldn't reach the server that carries the links.")
+    await expect(unsure(page)).toContainText("There wasn't room to save your signed PDF in OpenInk, so save it now and keep the file safe.")
     expect(await asksToStay(page)).toBe(true)
     if (way === 'Save the PDF') expect(await turnsIn(await saved(page, way))).toBe(1)
     else {

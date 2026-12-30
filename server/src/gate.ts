@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { clock, DAY, LIMITS, today } from './limits.ts'
+import { blockOf, clock, DAY, LIMITS, today } from './limits.ts'
 import type { Env } from './worker.ts'
 
 /** The day the networks are counted for, and the key that hides them. */
@@ -17,29 +17,34 @@ export class Gate extends DurableObject<Env> {
   async take(kind: 'link' | 'turn', bytes: number, endDay: number, network: string): Promise<'ok' | 'full' | 'limit'> {
     const { kv } = this.ctx.storage
     let counting = this.#counting()
-    let hash: string
+    const block = blockOf(network)
+    const shares = [{ name: network, most: LIMITS.perNetwork }, ...(block === network ? [] : [{ name: block, most: LIMITS.perBlock }])]
+    let hashes: string[]
     for (;;) {
       const { day, key } = counting
-      hash = await keyed(key, network)
+      hashes = await Promise.all(shares.map(({ name }) => keyed(key, name)))
       counting = this.#counting()
-      if (counting.day === day) break // or midnight came in between, and the hash is yesterday's
+      if (counting.day === day) break // or midnight came in between, and the hashes are yesterday's
     }
-    const known = kv.get<{ links: number; bytes: number }>(`network/${hash}`)
-    if (!known && counting.networks >= LIMITS.networks) return 'limit'
-    const links = (known?.links ?? 0) + (kind === 'link' ? 1 : 0)
-    const sent = (known?.bytes ?? 0) + bytes
-    if (links > LIMITS.perNetwork.links || sent > LIMITS.perNetwork.bytes) return 'limit'
+    const size = bytes + LIMITS.overhead
+    const counted = shares.map(({ most }, at) => {
+      const key = `network/${hashes[at]}`
+      const known = kv.get<{ links: number; bytes: number }>(key)
+      return { key, most, isNew: !known, links: (known?.links ?? 0) + (kind === 'link' ? 1 : 0), bytes: (known?.bytes ?? 0) + size }
+    })
+    if (counted.some(({ most, links, bytes }) => links > most.links || bytes > most.bytes)) return 'limit'
+    const networks = counting.networks + counted.filter(({ isNew }) => isNew).length
+    if (networks > LIMITS.networks) return 'full' // which isn't this network's doing
 
     const sums = Object.entries(kv.get<Record<string, number>>('sums') ?? {}).filter(([day]) => Number(day) + LIMITS.grace >= today())
-    const size = bytes + LIMITS.overhead
     if (sums.reduce((sum, [, stored]) => sum + stored, size) > LIMITS.total[kind]) return 'full'
 
     const next = Object.fromEntries(sums)
     next[endDay] = (next[endDay] ?? 0) + size
     this.ctx.storage.transactionSync(() => {
       kv.put('sums', next)
-      kv.put(`network/${hash}`, { links, bytes: sent })
-      if (!known) kv.put('counting', { ...counting, networks: counting.networks + 1 })
+      for (const { key, links, bytes } of counted) kv.put(key, { links, bytes })
+      kv.put('counting', { ...counting, networks })
     })
     return 'ok'
   }

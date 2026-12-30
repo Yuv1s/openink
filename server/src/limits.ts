@@ -16,9 +16,13 @@ export const LIMITS = {
   piece: MB,
   /** Objects can share one process of 128 MB. */
   uploads: 60 * MB,
+  /** How long an upload may take: this many ms, and a second more for each `pace` bytes that have arrived. */
+  start: 20_000,
+  pace: 50 * KB,
   idle: 30_000,
-  upload: 10 * 60_000,
+  /** What counts for a day, with the overhead. A block is the IPv6 /48 that one customer can have. */
   perNetwork: { links: 20, bytes: 100 * MB },
+  perBlock: { links: 100, bytes: 500 * MB },
   networks: 20_000,
   /** The free plan has 5 GB. Links stop first, so that signed copies can still come back. */
   total: { link: 4 * GB, turn: 4.5 * GB },
@@ -28,5 +32,8 @@ export const LIMITS = {
 
 /** Tests move it. */
 export const clock = { now: () => Date.now() }
+
+/** The first 48 bits of an IPv6 network. An IPv4 one is its own. */
+export const blockOf = (network: string) => (network.includes(':') ? network.split(':', 3).join(':') : network)
 
 export const today = () => Math.floor(clock.now() / DAY)

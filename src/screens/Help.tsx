@@ -3,6 +3,7 @@ import { ArrowLeft, ChevronDown } from 'lucide-react'
 import { LETTER, MOD } from '@/commands'
 import { Button } from '@/components/ui/button'
 import { NAMES, type OwnType } from '@/lib/edit/items'
+import { hasLinks } from '@/lib/link/courier'
 import { offered } from '@/lib/send/window'
 
 const LINK = 'rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
@@ -52,7 +53,7 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
       },
       {
         question: 'How do I see who has signed?',
-        answer: <p>Home says whose turn it is. When a signed PDF comes back to you, open it in OpenInk and Home updates. OpenInk only knows about files you open. To ask again, open it and choose Remind. <a className={LINK} href="#/verify">Verify</a> lists who signed and when, and gives you the PDF as each person signed it.</p>,
+        answer: <p>Home says whose turn it is. When a signed PDF comes back to you, open it in OpenInk and Home updates. {hasLinks && "With a link, OpenInk looks for new signatures while it's open. "}For a PDF you sent, it only knows about files you open. To ask again, open it and choose Remind. <a className={LINK} href="#/verify">Verify</a> lists who signed and when, and gives you the PDF as each person signed it.</p>,
       },
       {
         question: 'Can I use the same document again with other people?',
@@ -102,7 +103,15 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
     id: 'files',
     title: 'Your files',
     questions: [
-      { question: 'Where are my documents kept?', answer: <p>In this browser, on this device. OpenInk has no server to send them to. Anyone who can use this browser profile can open them.</p> },
+      ...(hasLinks
+        ? [
+            {
+              question: 'Who can open a signing link?',
+              answer: <p>Anyone who has it, and they can sign as the person whose turn it is. OpenInk doesn't check who they are, so send the link only to that person, and call them if it matters. A link works for 30 days after the day you made it, or until you stop it.</p>,
+            },
+          ]
+        : []),
+      { question: 'Where are my documents kept?', answer: <p>In this browser, on this device. {hasLinks ? "Only when you make a link or sign from one does a locked copy go to OpenInk's server, which can't open it." : 'OpenInk has no server to send them to.'} Anyone who can use this browser profile can open them.</p> },
       {
         question: 'Can I lose them?',
         answer: <p>Yes. Clearing this site's data deletes them, and some browsers clear it when a device runs low on space. <a className={LINK} href="#/settings/data">Back up</a> what matters. You choose a passphrase for the backup, and nobody can open it without that. You can also restore it on another device, where it replaces everything OpenInk keeps there.</p>,

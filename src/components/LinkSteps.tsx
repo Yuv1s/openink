@@ -24,25 +24,26 @@ import { listLinks, markStopping, noteLink, StoreError, type OpenLink } from '@/
 import { bringUp, inUse, lastDayOf, lookAt, makeLink, stopLinks, urlOf, whenInFront, type Brought, type Refused } from '@/links'
 import { explain, isLooseInLink, noSpace } from '@/opening'
 
-const NOT_MADE: Record<Refused | 'stopped', string> = {
+const NOT_MADE: Record<Refused | 'stopped' | 'date', string> = {
   large: 'This PDF is over 25 MB, which is too big for a link.',
   full: 'The server that carries the links is full right now.',
   limit: "Your network has reached today's limit for links. You can make one again tomorrow.",
   away: "OpenInk couldn't reach the server that carries the links.",
   stopped: 'The link was stopped in another tab.',
+  date: "The link couldn't be made. Check that the date on this device is right.",
 }
 
 const NOT_ADDED: Record<Refused, string> = {
   large: "The last signature doesn't fit in the link.",
-  full: "The server that carries the links is full, so the last signature isn't in the link.",
+  full: "The server that carries the links is full, so the last signature isn't in the link yet.",
   limit: "Your network has reached today's limit for links, so the last signature isn't in the link yet.",
-  away: "OpenInk couldn't reach the server that carries the links, so the last signature isn't in the link yet.",
+  away: "OpenInk couldn't reach the server that carries the links, so it can't tell if the last signature is in the link.",
 }
 const PARTED = 'Somebody signed another copy of this PDF through the link. Ask the people who signed which copy counts.'
 
 // The same for a signature that goes back to the sender by itself: why it isn't there yet, and why it can't get there.
-const NOT_YET = { limit: "Your network has reached today's limit for links.", away: NOT_MADE.away }
-const NEVER = { large: "it doesn't fit", full: 'the server that carries the links is full', over: 'the link has ended or stopped working' }
+const NOT_YET = { limit: "Your network has reached today's limit for links.", full: NOT_MADE.full, away: NOT_MADE.away }
+const NEVER = { large: "it doesn't fit", over: 'the link has ended or stopped working' }
 
 const BUSY = { make: 'Making the link…', look: 'One moment…', add: 'One moment…', stop: 'Stopping the link…' }
 
@@ -50,7 +51,7 @@ const BUSY = { make: 'Making the link…', look: 'One moment…', add: 'One mome
 type State = { goes?: boolean } & (
   | { is: 'busy'; says: string }
   /** There is no link to send, and what there is to say about that. One that isn't good enough can still be stopped. */
-  | { is: 'none'; says: string; link?: OpenLink; button?: ['Make the link' | 'Make a new link' | 'Try again', 'make' | 'look'] | ['Add it to the link', 'add'] | ['Stop anyway', 'stop'] }
+  | { is: 'none'; says: string; isUnsure?: boolean; link?: OpenLink; button?: ['Make the link' | 'Make a new link' | 'Try again', 'make' | 'look'] | ['Add it to the link', 'add'] | ['Stop anyway', 'stop'] }
   | { is: 'link'; link: OpenLink }
   /** Everyone has signed, and it is in the link. */
   | { is: 'back' }
@@ -100,7 +101,7 @@ export function LinkSteps({ keep, loose, back, onBack, onTaken, ...rest }: LinkS
       how = await bring({ ...link, due: done }).catch((error: unknown) => {
         if (noSpace(error)) return 'same' // for what others signed after this, so the server has this
         const isStore = error instanceof StoreError && error.reason !== 'changed' // that one only means that another tab was faster
-        trouble = isStore ? explain(error) : `OpenInk couldn't check everything in the link${goes ? '' : ", so the last signature isn't in it yet"}.`
+        trouble = isStore ? explain(error) : `OpenInk couldn't check everything in the link${goes ? '' : ", so it can't tell if the last signature is in it"}.`
         return 'away'
       })
       if (how === 'taken') onTaken?.()
@@ -116,14 +117,15 @@ export function LinkSteps({ keep, loose, back, onBack, onTaken, ...rest }: LinkS
     const why = !live ? 'over' : how === 'same' || how === 'taken' ? 'away' : how
     if (goes) {
       const mine = !loose ? 'Your signature is kept on this device, but' : 'Your signature is only in this window, and'
-      if (why === 'away' || why === 'limit') return { is: 'none', says: `${mine} not sent back yet. ${trouble ?? NOT_YET[why]}${loose ? '' : ' OpenInk tries again each time it opens.'}`, button: ['Try again', 'look'], goes }
+      const not = why === 'away' ? "OpenInk can't tell if it was sent back" : 'not sent back yet' // an answer can get lost
+      if (why === 'away' || why === 'limit' || why === 'full') return { is: 'none', isUnsure: why === 'away', says: `${mine} ${not}. ${trouble ?? NOT_YET[why]}${loose ? '' : ' OpenInk tries again each time it opens.'}`, button: ['Try again', 'look'], goes }
       const because = typeof why === 'object' ? `somebody else signed first.${bothNamed(why)} Ask ${sender} which one counts` : NEVER[why]
       return { is: 'none', says: `${mine} can't go back through the link, because ${because}.`, goes }
     }
     if (live) {
       if (typeof why === 'object') return { is: 'none', says: `${PARTED}${bothNamed(why)}`, link: live }
-      const isLater = why === 'away' || why === 'over'
-      return { is: 'none', says: trouble ?? NOT_ADDED[isLater ? 'away' : why], link: live, button: isLater ? ['Try again', 'look'] : undefined }
+      const isLost = why === 'away' || why === 'over'
+      return { is: 'none', says: trouble ?? NOT_ADDED[isLost ? 'away' : why], link: live, button: isLost || why === 'full' ? ['Try again', 'look'] : undefined }
     }
     if (loose || done === manifest.people.length) return { is: 'pdf' }
     if (link === 'ended') return { is: 'none', says: 'The link has ended.', button: ['Make a new link', 'make'] }
@@ -138,7 +140,7 @@ export function LinkSteps({ keep, loose, back, onBack, onTaken, ...rest }: LinkS
     await keep?.()
     const why = await makeLink(manifest.id, new Uint8Array(await pdf.arrayBuffer()), done, signal)
     if (signal.aborted) return undefined
-    return why ? { is: 'none', says: NOT_MADE[why], button: why === 'away' || why === 'stopped' ? ['Try again', 'make'] : undefined } : look()
+    return why ? { is: 'none', says: NOT_MADE[why], button: why === 'away' || why === 'stopped' || why === 'date' ? ['Try again', 'make'] : undefined } : look()
   }
   const stop = async (link: OpenLink, anyway = false): Promise<State> => {
     // Somebody may have signed since the last look, and nobody can get that once the link is stopped.
@@ -223,7 +225,7 @@ export function LinkSteps({ keep, loose, back, onBack, onTaken, ...rest }: LinkS
       ? [on.heading, `Your signature went back through the link. ${on.says}`]
       : state.is === 'back'
         ? ['Sent back through the link', `Everyone has signed. If the link came from ${sender}, they get it the next time they open OpenInk.`]
-        : [state.is === 'busy' ? 'Sending it back…' : button ? 'Not sent back yet' : 'Not sent back', '']
+        : [state.is === 'busy' ? 'Sending it back…' : button ? (state.is === 'none' && state.isUnsure ? 'Not confirmed yet' : 'Not sent back yet') : 'Not sent back', '']
 
   return (
     <>

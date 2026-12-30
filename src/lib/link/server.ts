@@ -11,7 +11,8 @@ const AGAIN = [2, 5, 10, 15, 25] // seconds, when the server is busy
 
 /** What each thing takes and gives. `away` is anything that isn't the server's own answer, and changes nothing. */
 export interface Actions {
-  make: [{ code: string; owner: string; pdf: Uint8Array<ArrayBuffer> }, 'made' | 'conflict' | 'large' | 'full' | 'limit' | 'away']
+  /** `gone`: the server takes no link with that last day, so the clock here is wrong. */
+  make: [{ code: string; owner: string; pdf: Uint8Array<ArrayBuffer> }, 'made' | 'conflict' | 'large' | 'full' | 'limit' | 'gone' | 'away']
   look: [{ code: string }, { sizes: number[] } | 'gone' | 'away']
   /** `size` is what looking said. `broken`: it isn't what somebody with the link sealed. */
   read: [{ code: string; part: number; size: number }, Uint8Array<ArrayBuffer> | 'broken' | 'gone' | 'away']
@@ -26,7 +27,7 @@ export const actions: Doing = {
     if (pdf.length + SEAL > LINK_LIMITS.file) return 'large'
     const mark = await upload('POST', 'envelope', code, 0, pdf, { 'X-Owner': await sha256(owner) })
     if (mark === 'added' || mark === 'same') return 'made'
-    return mark === 'conflict' || mark === 'large' || mark === 'full' || mark === 'limit' ? mark : 'away'
+    return mark === 'conflict' || mark === 'large' || mark === 'full' || mark === 'limit' || mark === 'gone' ? mark : 'away'
   },
 
   async look({ code }) {

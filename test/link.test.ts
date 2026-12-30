@@ -99,6 +99,12 @@ it('takes only the server’s own word for anything', async () => {
   expect(await actions.look({ code })).toEqual({ sizes: [100, 200] })
 })
 
+it('tells a link that the server refuses from one it never heard of', async () => {
+  const { actions } = await withServer(says(404, 'gone'), new Response('Not found', { status: 404 }), new Error('offline'))
+  const make = () => actions.make({ code: newCode(), owner: newOwner(), pdf: new Uint8Array(1) })
+  expect([await make(), await make(), await make()]).toEqual(['gone', 'away', 'away'])
+})
+
 it('shows the server a token and a hash, never the code, the key or the owner', async () => {
   const [code, owner] = [newCode(), newOwner()]
   const pdf = new TextEncoder().encode('%PDF-1.7 the whole text of a contract')

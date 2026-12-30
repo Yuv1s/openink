@@ -1,6 +1,7 @@
 import { Download, FileUp, Signature } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { hasLinks } from '@/lib/link/courier'
 
 const STEPS = [
   { icon: FileUp, mouse: 'Drop a PDF', finger: 'Open a PDF', about: 'Contracts, leases, forms: any PDF up to 100 MB.' },
@@ -28,7 +29,7 @@ export function Welcome({ open, onClose, onClosed }: WelcomeProps) {
       >
         <DialogHeader className="sm:text-center">
           <DialogTitle className="text-xl font-semibold text-balance">Sign a PDF in three steps</DialogTitle>
-          <DialogDescription className="text-pretty">No account and no upload. Your files stay on this device unless you send them.</DialogDescription>
+          <DialogDescription className="text-pretty">{hasLinks ? 'No account needed.' : 'No account and no upload.'} Your files stay on this device unless you send them.</DialogDescription>
         </DialogHeader>
         <ol className="grid gap-5 sm:grid-cols-3 sm:gap-4">
           {STEPS.map(({ icon: Icon, mouse, finger, about }) => (

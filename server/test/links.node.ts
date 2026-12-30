@@ -174,6 +174,18 @@ test('uploads share a budget of memory, and what is refused gets in later', asyn
   assert.match(await second.answer, /^HTTP\/1\.1 201/)
 })
 
+test('one block of networks never holds more than half of that memory', async () => {
+  const from = (network: string) => Object.assign(new Link(), { network })
+  const held = slowly(from('2001:db8:5:1::1'), 20 * MB)
+  await held.started
+  const other = from('2001:db8:5:2::1')
+  assert.deepEqual(await said(await other.make(bytes(11 * MB))), [503, 'busy'])
+  assert.equal((await from('2001:db8:6:1::1').make(bytes(11 * MB))).status, 201)
+  held.rest()
+  assert.match(await held.answer, /^HTTP\/1\.1 201/)
+  assert.equal((await other.make(bytes(11 * MB))).status, 201)
+})
+
 test('stopping before, during and after making leaves nothing', async () => {
   const before = new Link()
   assert.deepEqual(await said(await before.stop()), [200, 'stopped'])
@@ -256,10 +268,11 @@ test('a stopped link has its alarm too, and a file being read ends with its link
 })
 
 test('the limits are the ones of the design', () => {
-  const { file, turn, envelope, parts, days, uploads, perNetwork, networks: most, total, grace } = limits
-  assert.deepEqual([file, turn, envelope, uploads, perNetwork.bytes].map((size) => size / MB), [25, 16, 40, 60, 100])
+  const { file, turn, envelope, parts, days, uploads, start, pace, perNetwork, perBlock, networks: most, total, grace } = limits
+  assert.deepEqual([file, turn, envelope, uploads, perNetwork.bytes, perBlock.bytes].map((size) => size / MB), [25, 16, 40, 60, 100, 500])
   assert.deepEqual([total.link, total.turn].map((size) => size / MB / 1024), [4, 4.5])
-  assert.deepEqual({ parts, days, links: perNetwork.links, most, grace }, { parts: 11, days: 30, links: 20, most: 20_000, grace: 3 })
+  assert.deepEqual({ parts, days, links: perNetwork.links, inBlock: perBlock.links, most, grace }, { parts: 11, days: 30, links: 20, inBlock: 100, most: 20_000, grace: 3 })
+  assert.ok(start + (file / pace) * 1000 < 10 * 60_000) // OpenInk waits that long for an answer
 })
 
 test('a link can last 30 days, and one more for a clock that is ahead', async () => {
@@ -291,7 +304,7 @@ test('the largest file and turn there can be', async () => {
 })
 
 test('each network has a share for a day', async () => {
-  await set({ limits: { perNetwork: { links: 2, bytes: 1000 } } })
+  await set({ limits: { overhead: 0, perNetwork: { links: 2, bytes: 1000 } } })
   const from = (network: string) => Object.assign(new Link(), { network })
   const first = from('2001:db8:1:2::1')
   assert.equal((await first.make(bytes(500))).status, 201)
@@ -302,8 +315,22 @@ test('each network has a share for a day', async () => {
   assert.equal((await from('203.0.113.7').make(bytes(1))).status, 201)
   assert.equal((await from('203.0.113.7').stop()).status, 200) // a mark counts as a link
   assert.deepEqual(await said(await from('203.0.113.7').make(bytes(1))), [429, 'limit'])
-  await set({ ahead: DAY, limits: { perNetwork: { links: 2, bytes: 1000 } } })
+  await set({ ahead: DAY, limits: { overhead: 0, perNetwork: { links: 2, bytes: 1000 } } })
   assert.equal((await from('203.0.113.7').make(bytes(1))).status, 201)
+})
+
+test('the networks of one block have a share together, and nothing small is free', async () => {
+  const from = (at: number) => Object.assign(new Link(), { network: `2001:db8:7:${at}::1` })
+  await set({ limits: { perBlock: { links: 2, bytes: 1e9 } } })
+  assert.equal((await from(1).make(bytes(1))).status, 201)
+  assert.equal((await from(2).stop()).status, 200)
+  assert.deepEqual(await said(await from(3).make(bytes(1))), [429, 'limit'])
+  assert.deepEqual(await said(await from(3).stop()), [429, 'limit'])
+  await set({ limits: { overhead: 1000, perBlock: { links: 100, bytes: 5000 } } })
+  const link = Object.assign(new Link(), { network: '2001:db8:8:1::1' })
+  assert.equal((await link.make(bytes(1))).status, 201)
+  for (const part of [1, 2, 3]) assert.equal((await Object.assign(link, { network: `2001:db8:8:${part}::1` }).add(part, bytes(1))).status, 201)
+  assert.deepEqual(await said(await link.add(4, bytes(1000))), [429, 'limit'])
 })
 
 test('networks are counted up to a number, and forgotten at midnight', async () => {
@@ -311,7 +338,7 @@ test('networks are counted up to a number, and forgotten at midnight', async () 
   await set({ ahead: start, limits: { networks: 1 } })
   const link = new Link()
   assert.equal((await link.make(bytes(1))).status, 201)
-  assert.deepEqual(await said(await new Link().make(bytes(1))), [429, 'limit'])
+  assert.deepEqual(await said(await new Link().make(bytes(1))), [507, 'full'])
   assert.equal((await link.add(1, bytes(1))).status, 201)
   const counted = await gate()
   assert.equal(counted.keys.filter((key) => key.startsWith('network/')).length, 1)
@@ -326,7 +353,7 @@ test('networks are counted up to a number, and forgotten at midnight', async () 
 
 test('midnight while it counts gives a network no second share', async () => {
   const start = 12 * DAY
-  await set({ ahead: start, limits: { perNetwork: { links: 2, bytes: 1000 } } })
+  await set({ ahead: start, limits: { overhead: 0, perNetwork: { links: 2, bytes: 1000 } } })
   const link = new Link()
   const both = await fetch(`${HOST}/test/gate/midnight?day=${link.endDay}&network=${link.network}`)
   assert.deepEqual(await both.json(), ['ok', 'ok'])
@@ -413,6 +440,17 @@ test('a body that is short, long, stalled or of no known length leaves nothing',
   await link.stop()
   link.token = code()
 
+  // One that keeps sending, but too slowly, is ended too.
+  await set({ limits: { start: 400 } })
+  const slow = slowly(link, MB, 10) // announcing a lot buys no time
+  const drip = setInterval(() => slow.socket.write('x'), 100)
+  await sleep(700)
+  assert.deepEqual(await said(await link.make(bytes(10))), [201, 'added'])
+  clearInterval(drip)
+  slow.socket.destroy()
+  await link.stop()
+  link.token = code()
+
   const open = await fetch(`${HOST}/v1/envelope`, {
     method: 'POST',
     body: new Blob([bytes(10)]).stream(),
@@ -471,7 +509,7 @@ test('nothing stored shows a token, an owner or a network, and asking stores not
 })
 
 /** An upload that stops half way, until it is told to go on. */
-function slowly(link: Link, size: number) {
+function slowly(link: Link, size: number, first = size / 2) {
   const body = bytes(size)
   const socket = connect(PORT, '127.0.0.1')
   let text = ''
@@ -485,6 +523,6 @@ function slowly(link: Link, size: number) {
   })
   const head = ['POST /v1/envelope HTTP/1.1', `Host: 127.0.0.1:${PORT}`, `Authorization: Bearer ${link.endDay}.${link.token}`, `X-Owner: ${sha256(link.owner)}`, `X-Test-Network: ${link.network}`, `Content-Length: ${size}`, '', '']
   socket.write(head.join('\r\n'))
-  socket.write(body.subarray(0, size / 2))
-  return { socket, answer, started: sleep(300), rest: () => void socket.end(body.subarray(size / 2)) }
+  socket.write(body.subarray(0, first))
+  return { socket, answer, started: sleep(300), rest: () => void socket.end(body.subarray(first)) }
 }

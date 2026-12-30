@@ -69,7 +69,7 @@ ${link}
 
 It's free and needs no account.`
     : `1. Save the attached PDF.
-2. Go to ${app} and open the PDF there. It's free, needs no account, and your file isn't uploaded.
+2. Go to ${app} and open the PDF there. It's free and needs no account.
 3. Fill in the fields with your name, then follow the steps OpenInk shows to send it on.`
 }
 

@@ -245,6 +245,27 @@ test("a link whose document was deleted while the server couldn't be reached is 
   await second.context.close()
 })
 
+test('a clock that is far ahead ends no link, and keeps none from being stopped', async ({ page }) => {
+  const { code } = await sent(page)
+  await signsBy(code)
+  await page.clock.setFixedTime(Date.now() + 40 * 24 * 60 * 60 * 1000)
+  await page.goto('/#/')
+  await page.reload()
+  await expect(card(page)).toContainText('1 of 1 signed')
+  expect(await states(page)).toEqual(['live'])
+  await remove(page)
+  await expect.poll(() => links(page)).toEqual([])
+  expect(await sizesOf(code)).toBeUndefined()
+
+  // The server takes no link that would last that long.
+  await asking(page)
+  await button(page, 'Make the link').click()
+  await expect(page.getByText("The link couldn't be made. Check that the date on this device is right.")).toBeVisible()
+  await page.clock.setFixedTime(new Date())
+  await button(page, 'Try again').click()
+  await copied(page, 'Now send it to Bob')
+})
+
 const PASSPHRASE = 'correct horse battery'
 const settings = async (page: Page) => {
   await page.goto('/#/settings')
@@ -399,7 +420,7 @@ test('what came back as a file goes into the link before that is sent on', async
   await give(page, 'back.pdf', signed)
   const back = await away(context)
   await button(page, 'Send it on').click()
-  await expect(page.getByText("OpenInk couldn't reach the server that carries the links, so the last signature isn't in the link yet.")).toBeVisible()
+  await expect(page.getByText("OpenInk couldn't reach the server that carries the links, so it can't tell if the last signature is in the link.")).toBeVisible()
   await expect(button(page, 'Copy the link')).toHaveCount(0)
   await back()
   await button(page, 'Try again').click()
@@ -489,7 +510,7 @@ test("a link with something in it that can't be judged is stopped only when that
   await page.goto('/#/')
   await give(page, 'back.pdf', signed)
   await button(page, 'Send it on').click()
-  await expect(page.getByText("OpenInk couldn't check everything in the link, so the last signature isn't in it yet.")).toBeVisible()
+  await expect(page.getByText("OpenInk couldn't check everything in the link, so it can't tell if the last signature is in it.")).toBeVisible()
   await stop(page)
   await button(page, 'Stop anyway').click()
   await expect(page.getByText('The link is stopped.')).toBeVisible()

@@ -1221,7 +1221,7 @@ const STOPPING = { requestId: 'asked', endDay: 99_999, owner: 'the owner', reade
 const { owner: _, ...OPENED } = { ...LINK, state: 'live' as const }
 
 /** All that is kept of one that has ended. */
-const ENDED = { requestId: 'asked', endDay: 99_999, state: 'ended' }
+const ENDED = { requestId: 'asked', endDay: 99_999, state: 'ended', at: 1 }
 
 /** Keeps a document with a request of this id, and gives the document's. */
 const request = (page: Page, id = 'asked') =>
@@ -1314,6 +1314,13 @@ test('a link that is opened is kept with its request, and changes nothing of one
   const before = await links(page)
   for (const address of Object.keys(before)) await keep(address, { sent: 5, at: 9 })
   expect(await links(page)).toEqual(before)
+  // Opening one again only notes when that was, and brings none back.
+  for (const address of [...Object.keys(before), 'forgotten']) await page.evaluate((address) => window.store.reopenLink(address), address)
+  const later = { at: expect.any(Number) }
+  const { opened, made, stopped, over } = before
+  const after = await links(page)
+  expect(after).toEqual({ opened: { ...opened, ...later }, made: { ...made, ...later }, stopped, over: { ...over, ...later } })
+  expect(after.opened).not.toEqual(opened)
 })
 
 test("a link goes with its document or a restored backup, and is kept until it's stopped", async ({ page }) => {
