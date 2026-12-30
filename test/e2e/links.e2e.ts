@@ -114,7 +114,7 @@ async function stop(page: Page) {
 async function remove(page: Page) {
   await card(page).getByRole('button', { name: /^Delete/ }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click()
-  await expect(card(page)).toHaveCount(0)
+  await expect(page.locator('li').filter({ hasText: / signed/ })).toHaveCount(0) // not by role, as the open dialog hides the cards from that before they are gone
 }
 
 /** The links on this device, read past the app. */
