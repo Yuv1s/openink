@@ -3,3 +3,6 @@ allowBuilds:
   esbuild: false
   sharp: false
   workerd: false
+overrides:
+  # A tool, never in the Worker: wrangler's miniflare pins ws 8.23.1, which has high advisories.
+  miniflare>ws: ^8.23.4

@@ -144,10 +144,23 @@ test('asks for a password until it is right, and again after a reload', async ({
   // Nor is a picture of what it protects: one opened later has its picture by now, and this one doesn't.
   await choose(page, 'Open to all.pdf', await pdf(1))
   await expect(pageOne(page)).toBeVisible()
-  await expect(async () => {
-    await page.goto('/')
-    await expect(card(page, 'Open to all').locator('img')).toBeVisible({ timeout: 1000 })
-  }).toPass()
+  const pictures = () =>
+    page.evaluate(
+      () =>
+        new Promise<number>((resolve) => {
+          const opening = indexedDB.open('openink')
+          opening.onsuccess = () => {
+            const all = opening.result.transaction('documents').objectStore('documents').getAll()
+            all.onsuccess = () => {
+              opening.result.close()
+              resolve(all.result.filter(({ thumbnail }) => thumbnail).length)
+            }
+          }
+        }),
+    )
+  await expect.poll(pictures).toBe(1) // leaving sooner loses it, until the document is opened again
+  await page.goto('/')
+  await expect(card(page, 'Open to all').locator('img')).toBeVisible()
   await expect(card(page, 'Locked').locator('img')).toHaveCount(0)
 })
 
