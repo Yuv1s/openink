@@ -3773,6 +3773,26 @@ test('the promise on Home leads to About', async ({ page }) => {
   await expect(section(page, 'About')).toContainText(/Version \d+\.\d+\.\d+/)
 })
 
+test('Home says what OpenInk is and leads to the privacy page', async ({ page }) => {
+  await page.goto('/')
+  await expect(page.getByText('OpenInk is a free, open source app to edit and sign PDFs, and to ask others to sign them.')).toBeVisible()
+  await page.getByRole('link', { name: 'Privacy', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Privacy', exact: true })).toBeVisible()
+})
+
+test.describe('without JavaScript', () => {
+  test.use({ javaScriptEnabled: false })
+
+  test('the page still says what OpenInk is and leads to the privacy page', async ({ page }) => {
+    await page.goto('/')
+    const about = page.getByRole('paragraph').first() // getByText skips what is in a noscript
+    await expect(about).toBeVisible()
+    await expect(about).toHaveText(/^OpenInk is a free, open source app to edit and sign PDFs, and to ask others to sign them\./)
+    await page.getByRole('link', { name: 'Privacy', exact: true }).click()
+    await expect(page.getByRole('heading', { name: 'Privacy', exact: true })).toBeVisible()
+  })
+})
+
 // Filling in the PDF's own form.
 
 const form = (page: Page) => page.getByRole('group', { name: 'Form', exact: true })

@@ -263,10 +263,16 @@ export function Home() {
         )}
       </main>
 
-      <footer className="pb-6 text-center text-sm text-muted-foreground">
-        <a href="#/settings/about" className="rounded-xs underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50">
-          Your files stay on this device unless you send them.
-        </a>
+      <footer className="pb-6 text-center text-sm text-pretty text-muted-foreground">
+        <p>OpenInk is a free, open source app to edit and sign PDFs, and to ask others to sign them.</p>
+        <div className="flex flex-wrap justify-center gap-x-4">
+          <a href="#/settings/about" className={footerLink}>
+            Your files stay on this device unless you send them.
+          </a>
+          <a href="privacy.html" className={footerLink}>
+            Privacy
+          </a>
+        </div>
       </footer>
 
       <Welcome open={welcoming} onClose={welcomed} onClosed={() => fileInput.current?.focus()} />
@@ -274,6 +280,9 @@ export function Home() {
     </div>
   )
 }
+
+const footerLink =
+  'rounded-xs underline underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
 
 const listAll = async () => {
   const [documents, requests, all] = await Promise.all([listDocuments(), listRequests(), listLinks()])
