@@ -47,8 +47,8 @@ const TOPICS: { id: string; title: string; questions: { question: string; answer
         answer: <ol className="list-decimal space-y-2 pl-5">
           <li>Open the PDF and choose Ask others to sign. Add each person in the order they should sign.</li>
           <li>Place the fields each of them has to fill in, then choose Send.</li>
-          <li>{offered().length > 0 ? 'Send it from your own Gmail or Outlook, or save or share the PDF and send it yourself.' : "Save or share the PDF. OpenInk can't send it for you, so use your own email or messages and attach the file yourself."}</li>
-          <li>They open it in OpenInk, sign, and send it on. Nobody needs an account.</li>
+          <li>{hasLinks ? 'Choose Make the link, then send the link to the first person. If you sign first, you make the link once you have signed.' : offered().length > 0 ? 'Send it from your own Gmail or Outlook, or save or share the PDF and send it yourself.' : "Save or share the PDF. OpenInk can't send it for you, so use your own email or messages and attach the file yourself."}</li>
+          <li>{hasLinks ? 'They open the link and sign the PDF right there, and the signed copy goes back through the link. If someone signs after them, they send that person the same link.' : 'They open it in OpenInk, sign, and send it on.'} Nobody needs an account.</li>
         </ol>,
       },
       {
