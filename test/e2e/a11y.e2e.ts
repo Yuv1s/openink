@@ -161,7 +161,7 @@ test('a document is opened, signed and downloaded with only the keyboard', async
   await expect(signature).toBeFocused()
   const before = (await signature.boundingBox())!
   await page.keyboard.press('Shift+ArrowDown')
-  await expect.poll(async () => (await signature.boundingBox())!.y).toBeGreaterThan(before.y)
+  await expect.poll(async () => (await signature.boundingBox())?.y ?? 0).toBeGreaterThan(before.y)
   await page.keyboard.press('d')
   await expect(page.getByRole('button', { name: /^Date, page 1: / })).toBeFocused()
 

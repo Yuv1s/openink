@@ -107,6 +107,8 @@ for (const worker of ['allow', 'block'] as const)
       const popup = await press(page, 'Gmail')
       expect(asked[0].searchParams.get('scope')).toBe('https://www.googleapis.com/auth/gmail.send')
       expect(asked[0].searchParams.get('redirect_uri')).toBe(BACK)
+      expect(asked[0].searchParams.get('state')).toMatch(/^[\w-]{43}$/)
+      asked[0].searchParams.delete('state') // random letters, which now and then spell a name
       expect(asked[0].href).not.toMatch(/bob|zoe|miet/i)
       await expect(page.getByText('Choose your account in the window that opened.')).toBeVisible()
       await allow(popup)

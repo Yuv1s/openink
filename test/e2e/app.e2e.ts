@@ -426,9 +426,15 @@ async function drawSignature(page: Page) {
   await expect(region(page)).toBeFocused()
 }
 
+/** It has none for a moment while its page is drawn anew. */
+const boxOf = async (target: Locator) => {
+  let box: Awaited<ReturnType<Locator['boundingBox']>> = null
+  await expect(async () => expect((box = await target.boundingBox())).not.toBeNull()).toPass()
+  return box!
+}
 /** The middle of something, in the window, to the nearest half pixel. An item is placed by the middle of its ink. */
 async function middle(target: Locator) {
-  const { x, y, width, height } = (await target.boundingBox())!
+  const { x, y, width, height } = await boxOf(target)
   return [x + width / 2, y + height / 2].map((value) => Math.round(value * 2) / 2)
 }
 const near = ([x, y]: number[]) => [expect.closeTo(x, 0), expect.closeTo(y, 0)]
@@ -571,7 +577,7 @@ test('drags a signature to the next page, and lets it go off no page', async ({ 
   await page.mouse.down()
   await page.mouse.move(5, second.y + 100, { steps: 5 }) // beside the page
   await page.mouse.up()
-  await expect.poll(async () => (await ink(placed(page, 2)).boundingBox())!.x).toBeCloseTo(second.x, 0)
+  await expect.poll(async () => (await boxOf(ink(placed(page, 2)))).x).toBeCloseTo(second.x, 0)
 })
 
 test('a drag shows where it will land: stopped at the edge of the page, and at the size it has on a smaller one', async ({ page }) => {
@@ -1097,7 +1103,6 @@ test('saved signatures: choosing another, the default, deleting, and no more tha
 const properties = (page: Page) => page.getByRole('complementary', { name: 'Properties' })
 const named = (page: Page, label: string) => page.getByRole('button', { name: label, exact: true })
 const chooseTool = (page: Page, name: string) => page.getByRole('region', { name: 'Tools' }).getByRole('button', { name, exact: true }).click()
-const boxOf = async (target: Locator) => (await target.boundingBox())!
 const nearBox = ({ x, y, width, height }: { x: number; y: number; width: number; height: number }) => ({
   x: expect.closeTo(x, 0),
   y: expect.closeTo(y, 0),
