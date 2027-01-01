@@ -51,11 +51,11 @@ const POLICY = {
 }
 // Only the sending page may reach anything else, and it opens no PDFs (D90).
 const SENDING = { ...POLICY, 'connect-src': ['https://gmail.googleapis.com', 'https://graph.microsoft.com', 'https://login.microsoftonline.com'] }
-// The courier reaches the link server and nothing else, and runs one script (D97). Its address is pinned here once there is one.
+// The courier reaches the link server and nothing else, and runs one script (D97).
 const COURIER = {
   'default-src': ["'none'"],
   'script-src': ["'self'"],
-  'connect-src': [/^https:\/\/[a-z\d-]+\.[a-z\d-]+\.workers\.dev$/],
+  'connect-src': ['https://openink-links.openink-app.workers.dev'],
   'object-src': ["'none'"],
   'base-uri': ["'none'"],
   'form-action': ["'none'"],
@@ -90,8 +90,7 @@ function policyProblems(html, policy) {
   for (const [name, allowed] of Object.entries(policy)) {
     const values = directives.get(name) ?? []
     if (values.length === 0) problems.push(`a policy with no ${name}`)
-    const isAllowed = (value) => allowed.some((one) => (one instanceof RegExp ? one.test(value) : one === value))
-    if (values.some((value) => !isAllowed(value))) problems.push(`a policy allowing ${values.join(' ')} in ${name}`)
+    if (values.some((value) => !allowed.includes(value))) problems.push(`a policy allowing ${values.join(' ')} in ${name}`)
     if (allowed.length === 1 && values.length > 1) problems.push(`a policy with more than one value in ${name}`)
   }
 

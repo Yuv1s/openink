@@ -45,6 +45,12 @@ pnpm dev
 
 `pnpm build` puts the whole site in `dist/`. It's plain files, so any static web server can host it.
 
+Your copy has no signing links until you run a link server of your own. It's in `server/`, and runs on Cloudflare's free plan:
+
+1. In `server/wrangler.jsonc`, set `ORIGIN` to where your site is, such as `https://you.github.io`, with no path and no slash at the end.
+2. In `server/`, run `pnpm install`, `pnpm exec wrangler login` and `pnpm run deploy`. The last one prints the server's address.
+3. Put that address in `tools/exposure-check.mjs`, in place of ours, and build with it in `VITE_LINK_SERVER`. If GitHub builds your copy, change the address and the repository's name in `.github/workflows/ci.yml` too.
+
 To change something, start with [CONTRIBUTING.md](CONTRIBUTING.md). If you find a security problem, [report it privately](https://github.com/Yuv1s/openink/security/advisories/new), not in an issue.
 
 ## Licence

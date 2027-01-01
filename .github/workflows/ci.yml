@@ -60,14 +60,11 @@ jobs:
           # Public by nature: they ship in the page. Without one, its Send button isn't shown (BUILDPLAN, Phase 7).
           VITE_GMAIL_CLIENT: ${{ vars.VITE_GMAIL_CLIENT }}
           VITE_OUTLOOK_CLIENT: ${{ vars.VITE_OUTLOOK_CLIENT }}
+          # Only here: the link server answers no other site, so a fork has no links until it runs its own (D103).
+          VITE_LINK_SERVER: ${{ github.repository == 'Yuv1s/openink' && 'https://openink-links.openink-app.workers.dev' || '' }}
 
       - name: Build-output scan
         run: node tools/exposure-check.mjs
-
-      - name: Build-output scan, with a link server
-        run: pnpm exec vite build --outDir test/out/links && node tools/exposure-check.mjs test/out/links
-        env:
-          VITE_LINK_SERVER: https://links.example.workers.dev
 
       - name: Package the scanned build for Pages
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
