@@ -241,6 +241,11 @@ test("the app's page loaded again while it sends keeps the request on Home", asy
   answer = () => new Promise(() => {})
   await allow(await press(page, 'Gmail'))
   await expect(page.getByText('Sending from Gmail.')).toBeVisible()
+  const other = await page.context().newPage() // sees what is saved, which ends just after the app says it is sending
+  await expect(async () => {
+    await other.goto('about:blank')
+    await onHome(other, 1)
+  }).toPass()
   await page.reload()
   await onHome(page, 1)
 })
