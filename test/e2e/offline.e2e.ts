@@ -16,6 +16,7 @@ const TYPES: Record<string, string> = {
   '.js': 'text/javascript',
   '.css': 'text/css',
   '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml',
 }
 const built = readdirSync(BUILD, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
@@ -199,6 +200,16 @@ test('the first visit works offline without a reload', async ({ page }) => {
   await offline()
   await page.locator('input[type=file]').setInputFiles(await pdf('First visit'))
   await expect(pageOne(page)).toBeVisible()
+})
+
+test('the icons are kept for when there is no network', async ({ page }) => {
+  await visit(page)
+  await offline()
+  const answers = await page.evaluate(async () => {
+    const { icons } = await (await fetch('manifest.webmanifest')).json()
+    return Promise.all(['/apple-touch-icon.png', ...icons.map(({ src }: { src: string }) => src)].map(async (src) => (await fetch(src)).status))
+  })
+  expect(answers).toEqual([200, 200, 200, 200, 200])
 })
 
 test('the worker answers for its own files and nothing else', async ({ page }) => {

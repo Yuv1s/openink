@@ -4,6 +4,7 @@ import { ArrowLeft, Check } from 'lucide-react'
 import { createStore, useStore, type StoreApi } from 'zustand'
 import { DeclineDialog } from '@/components/DeclineDialog'
 import { LinkSteps } from '@/components/LinkSteps'
+import { Nib } from '@/components/Nib'
 import { PickerFooter, SignatureDialog, type Picking } from '@/components/SignatureDialog'
 import { NoRoom, SignDialog } from '@/components/SignDialog'
 import { Button } from '@/components/ui/button'
@@ -58,7 +59,6 @@ export function Sign({ request, onSigned }: SignProps) {
   const otherwise = turns.flatMap(({ signer }, at) => namedOtherwise(people[at], signer) && `${readable(people[at].name)}'s ${namedOtherwise(people[at], signer)}` || [])
   const scroller = useRef<HTMLDivElement>(null)
   const next = useRef<HTMLButtonElement>(null)
-  const at = useRef<string>(undefined) // the field in hand
   const chosen = useRef(new Map<'signature' | 'initials', NewSignature>()) // for the next field of its kind too
   const choice = useRef(0) // counts what was tapped, so a slow answer doesn't land on a later one
   const [shownPages] = useState(() => createStore<{ pages: ShownPage[] }>(() => ({ pages: [] })))
@@ -66,6 +66,7 @@ export function Sign({ request, onSigned }: SignProps) {
   const [error, setError] = useState<string>()
   const [incomplete, setIncomplete] = useState(false)
   const [page, setPage] = useState(1)
+  const [at, setAt] = useState<string>() // the field in hand
   const [filled, setFilled] = useState<ReadonlyMap<string, Filled>>(new Map())
   const [step, setStep] = useState<'look' | 'fill' | 'signed'>('look')
   const [dialog, setDialog] = useState<'intro' | 'pick' | 'write' | 'finish' | 'decline' | 'send' | undefined>(person && !goesOn ? 'intro' : undefined)
@@ -157,6 +158,9 @@ export function Sign({ request, onSigned }: SignProps) {
     return fields.filter(({ personId }) => personId === person?.id).sort((a, b) => a.page - b.page || y(a) - y(b))
   }, [fields, person, shown])
   const left = own.filter(({ id, required }) => required && !filled.has(id))
+  const from = own.findIndex(({ id }) => id === at)
+  // The one in hand for as long as it is empty, then the first after it, then whatever was passed over.
+  const upNext = left.find((one) => own.indexOf(one) >= from) ?? left.at(0)
   const paperOf = (field: RequestField): Paper => ({
     field,
     userUnit: shown!.places.get(field.id)!.userUnit,
@@ -178,7 +182,7 @@ export function Sign({ request, onSigned }: SignProps) {
       return all
     })
   }
-  const focusField = (id = at.current) => {
+  const focusField = (id = at) => {
     const button = id && view?.overlay.querySelector<HTMLElement>(`[data-field="${CSS.escape(id)}"]`)
     if (!button) return void scroller.current?.focus({ preventScroll: true })
     button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
@@ -212,6 +216,7 @@ export function Sign({ request, onSigned }: SignProps) {
       const { name } = person!
       put(field, { text: field.type === 'initials' ? initialsOf(name) || name : name, picture })
     } catch {
+      chosen.current.delete(signature.kind) // or "Next field" would try it again
       if (turn === choice.current) setHint("That picture couldn't be used. Choose or draw another.")
     }
   }
@@ -220,7 +225,7 @@ export function Sign({ request, onSigned }: SignProps) {
   const answer = async (field: RequestField) => {
     const { id, type } = field
     const turn = ++choice.current
-    at.current = id
+    setAt(id)
     if (type === 'name' || type === 'text') {
       setWriting(field)
       return setDialog('write')
@@ -240,20 +245,18 @@ export function Sign({ request, onSigned }: SignProps) {
   }
 
   const goOn = () => {
-    if (!left.length) return setDialog('finish')
-    const from = own.findIndex(({ id }) => id === at.current)
-    const field = left.find((one) => own.indexOf(one) > from) ?? left[0]
-    at.current = field.id
-    show(field)
-    requestAnimationFrame(() => focusField(field.id)) // once its page is there
-    if (field.type === 'checkbox') return setHint('Tick the box if you agree.') // that is for the person to do
-    void answer(field)
+    if (!upNext) return setDialog('finish')
+    setAt(upNext.id)
+    show(upNext)
+    requestAnimationFrame(() => focusField(upNext.id)) // once its page is there
+    if (upNext.type === 'checkbox') return setHint('Tick the box if you agree.') // that is for the person to do
+    void answer(upNext)
   }
 
   const who = person && readable(person.name)
   const close = () => setDialog(undefined)
   const onClosed = () => {
-    if (step === 'fill' && at.current && !filled.has(at.current)) focusField()
+    if (step === 'fill' && at && !filled.has(at)) focusField()
     else (next.current ?? scroller.current)?.focus({ preventScroll: true })
   }
   const canDecline = person && step !== 'signed' && !here
@@ -311,6 +314,7 @@ export function Sign({ request, onSigned }: SignProps) {
               fields={fields}
               names={new Map(people.map(({ id, name }, index) => [id, { name: readable(name), ink: PERSON_INKS[index % PERSON_INKS.length], done: index < turns.length }]))}
               live={step === 'fill'}
+              upNext={upNext?.id}
               onAnswer={(field) => void answer(field)}
             />,
             shown.view.overlay,
@@ -391,6 +395,10 @@ export function Sign({ request, onSigned }: SignProps) {
               onClosed()
             }}
           >
+            <p className="flex items-center gap-2 text-base font-semibold">
+              <Nib className="size-6 text-primary" />
+              OpenInk
+            </p>
             <DialogHeader>
               <DialogTitle className="[overflow-wrap:anywhere]">
                 This is {who}'s turn. Continue as {who}?
@@ -425,7 +433,7 @@ export function Sign({ request, onSigned }: SignProps) {
         onCancel={close}
         onSkip={close}
         onUse={(signature) => {
-          const field = own.find(({ id }) => id === at.current)
+          const field = own.find(({ id }) => id === at)
           chosen.current.set(signature.kind, signature)
           close()
           if (field) void sign(field, signature)
@@ -516,11 +524,13 @@ interface FieldsProps {
   filled: ReadonlyMap<string, Filled>
   /** The person's own can be filled in. */
   live: boolean
+  /** The one to fill in next. */
+  upNext?: string
   onAnswer: (field: RequestField) => void
 }
 
 /** The person's own fields, to fill in, and whose the others are that still wait. */
-function Fields({ shown: { places }, shownPages, fields, own, names, filled, live, onAnswer }: FieldsProps) {
+function Fields({ shown: { places }, shownPages, fields, own, names, filled, live, upNext, onAnswer }: FieldsProps) {
   const pages = useStore(shownPages, (state) => state.pages)
   const boxes = (list: readonly RequestField[]) =>
     list.flatMap((field) => {
@@ -545,6 +555,7 @@ function Fields({ shown: { places }, shownPages, fields, own, names, filled, liv
         boxes(own).map(({ field, box }) => {
           const what = filled.get(field.id)
           const says = askSays({ field: field.type, required: field.required })
+          const isNext = field.id === upNext
           return (
             <button
               key={field.id}
@@ -552,13 +563,14 @@ function Fields({ shown: { places }, shownPages, fields, own, names, filled, liv
               data-field={field.id}
               role={field.type === 'checkbox' ? 'checkbox' : undefined}
               aria-checked={field.type === 'checkbox' ? !!what : undefined}
+              aria-current={isNext ? 'step' : undefined}
               aria-label={`${says}, page ${field.page + 1}${what && 'text' in what ? `: ${readable(what.text)}` : ''}`}
               onClick={() => onAnswer(field)}
               style={{ ...box, fontSize: Math.min(12, box.height * 0.6) }}
               // On a touch screen a finger's width around it counts too, but never over the next one.
               className={cn(
                 'pointer-events-auto absolute flex items-center outline-2 -outline-offset-1 outline-paper-accent transition-colors duration-150 ease-out before:absolute before:top-1/2 before:left-1/2 before:-z-10 before:size-full before:min-h-9 before:min-w-9 before:-translate-1/2 focus-visible:outline-3 focus-visible:outline-offset-1 pointer-fine:before:hidden',
-                what ? 'bg-white outline-1' : field.required ? 'bg-paper-accent/15 hover:bg-paper-accent/25' : 'bg-paper-accent/5 outline-dashed hover:bg-paper-accent/15',
+                what ? 'bg-white outline-1' : isNext ? 'bg-step outline-4 focus-visible:outline-6' : field.required ? 'bg-paper-accent/15 hover:bg-paper-accent/25' : 'bg-paper-accent/5 outline-dashed hover:bg-paper-accent/15',
               )}
             >
               {what ? (
@@ -568,7 +580,7 @@ function Fields({ shown: { places }, shownPages, fields, own, names, filled, liv
                   <Picture canvas={what.picture} box={box} turned={places.get(field.id)!.turned} />
                 )
               ) : (
-                field.type !== 'checkbox' && <span className="truncate px-[0.4em] leading-none font-medium text-paper-accent">{says}</span>
+                field.type !== 'checkbox' && <span className={cn('truncate px-[0.4em] leading-none font-medium', isNext ? 'text-black' : 'text-paper-accent')}>{says}</span>
               )}
             </button>
           )

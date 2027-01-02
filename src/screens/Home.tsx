@@ -3,6 +3,7 @@ import { CircleHelp, Download, FileText, FileUp, Settings, ShieldCheck, Trash2 }
 import { useCommands } from '@/commands'
 import { BlobImage } from '@/components/BlobImage'
 import { DropZone } from '@/components/DropZone'
+import { Nib } from '@/components/Nib'
 import { usePasswordPrompt } from '@/components/PasswordDialog'
 import {
   AlertDialog,
@@ -194,7 +195,10 @@ export function Home() {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-5xl flex-col px-4 sm:px-8">
       <header className="flex h-16 shrink-0 items-center justify-between">
-        <h1 className="text-lg font-semibold">OpenInk</h1>
+        <h1 className="flex items-center gap-2 text-lg font-semibold">
+          <Nib className="size-7 text-primary" />
+          OpenInk
+        </h1>
         <nav aria-label="OpenInk" className="-mr-2 flex">
           <a href="#/verify" className={buttonVariants({ variant: 'ghost' })}>
             <ShieldCheck className="size-5" strokeWidth={1.5} aria-hidden />

@@ -49,7 +49,7 @@ OpenInk does what DocuSign does, but nothing is taken from DocuSign: no code, na
 Run `high-end-visual-design` before writing any UI, and apply `baseline-ui` before calling it done.
 
 - **The document is the hero.** The canvas takes most of the screen. Pages float on a soft off-white background (`#F7F7F5`-ish) with a subtle shadow. Interface chrome stays thin and quiet.
-- **One accent colour** for the primary action and the selection state (a deep ink blue is suggested). Everything else uses neutral greys. Each signature type gets a gentle tint only while it's being edited.
+- **One accent colour** for the primary action and the selection state (ink blue, `#20398A`). Apricot, `#FFBE85`, marks one thing only: the field a signer fills in next (D105). Everything else uses neutral greys. Each signature type gets a gentle tint only while it's being edited.
 - **Typography:** one clean sans for the UI (Inter or Geist, self-hosted, never from a CDN). Three handwriting fonts for typed signatures, all open-licensed and self-hosted.
 - **Spacing:** generous, on a 4px grid. 8px radius on panels and 6px on controls. No heavy borders; use hairlines and space instead.
 - **Motion:** short and physical, 150–220ms ease-out. Fields "settle" when dropped. Respect `prefers-reduced-motion`.

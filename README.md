@@ -1,3 +1,5 @@
+<img src="public/icon.svg" width="64" alt="">
+
 # OpenInk
 
 Sign PDFs in your browser. Drop one in, add your signature, and download it. Your files stay on your device unless you send them.

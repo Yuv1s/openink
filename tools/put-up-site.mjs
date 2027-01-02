@@ -44,11 +44,13 @@ execFileSync(process.execPath, [wrangler, 'deploy', '--config', 'wrangler.jsonc'
 
 if (isReal) {
   // A page that Cloudflare changes on its way fails the offline copy's hash, and then nothing works offline (src/sw.ts).
+  // It changes some only for a browser: its analytics were in every page of the first release, and a plain request didn't show it.
+  const AS_A_BROWSER = { Accept: 'text/html,*/*;q=0.8', 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36' }
   const isUp = async (page) => {
-    const answer = await fetch(`${HOME}/${page}`, { cache: 'no-store', redirect: 'manual' }).catch(() => undefined)
-    return !!answer?.ok && Buffer.from(await answer.arrayBuffer()).equals(readFileSync(`${SITE}/${page}`))
+    const answer = await fetch(`${HOME}/${page}`, { cache: 'no-store', redirect: 'manual', headers: AS_A_BROWSER }).catch(() => undefined)
+    return !!answer?.ok && Buffer.from(await answer.arrayBuffer()).equals(readFileSync(`${SITE}/${page || 'index.html'}`))
   }
-  for (const page of ['index.html', 'send.html', 'courier.html', 'privacy.html', 'sw.js']) {
+  for (const page of ['', 'index.html', 'send.html', 'courier.html', 'privacy.html', 'sw.js']) {
     for (let tries = 0; !(await isUp(page)); tries++) {
       if (tries === 30) stop(`${HOME}/${page} isn't the file that was put up. Look at what Cloudflare changes on this domain.`)
       await new Promise((done) => setTimeout(done, 10_000)) // the first time, its certificate takes minutes

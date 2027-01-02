@@ -450,6 +450,40 @@ test('what is typed has to fit, a box is ticked by the person, and only with the
   expect(turns[0].filled).toEqual({ f1: 'Unit 4 – 署名', f2: true, f3: 'Bob' })
 })
 
+test('the next step is the one marked field, and it is where the button goes', async ({ page }) => {
+  await receive(page, await makeRequest(await lease(), asked([{}, { type: 'checkbox', rect: [72, 440, 90, 458] }, {}, { type: 'text', required: false }], ['Bob'])))
+  const marked = page.locator('[data-field][aria-current="step"]')
+  const isNext = async (id: string) => {
+    await expect(marked).toHaveCount(1)
+    await expect(marked).toHaveAttribute('data-field', id)
+    await expect(marked).toHaveCSS('background-color', 'rgb(255, 190, 133)')
+  }
+  await expect(intro(page, 'Bob')).toBeVisible()
+  await expect(marked).toHaveCount(0)
+  await button(page, 'Continue').click()
+  await isNext('f1')
+  await button(page, 'Next field').click()
+  await button(page, 'Cancel').click()
+  await isNext('f1') // it is still empty
+  await button(page, 'Next field').click()
+  await scribble(page)
+  await use(page).click()
+  await isNext('f2')
+  await button(page, 'Next field').click()
+  await expect(marked).toBeFocused()
+  await isNext('f2') // for the person to tick
+  await marked.click()
+  await isNext('f3')
+  await mine(page, /^Text/).click()
+  await button(page, 'Cancel').click()
+  await isNext('f3') // not one that may be left empty
+  await button(page, 'Next field').click() // with the signature made for the first one
+  await expect(page.getByText('Every field you need is filled in.')).toBeVisible()
+  await expect(marked).toHaveCount(0)
+  await page.getByRole('checkbox', { name: 'Checkbox, page 1' }).click()
+  await isNext('f2')
+})
+
 test('a person declines by email, and the file stays as it is', async ({ page }) => {
   await receive(page, await makeRequest(await lease(), asked([{}], ['Bob'])))
   await button(page, 'Just look').click()

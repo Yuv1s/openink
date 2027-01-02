@@ -338,6 +338,7 @@ for (const [device, use] of Object.entries({
         await button(page, 'Close').click()
         await button(page, /^Continue as/).click()
         await check(page, 'fields to fill in')
+        await shot(page, 'next')
         await button(page, 'Next field').click()
         await page.getByRole('tab', { name: 'Type' }).click()
         await button(page, /^Use /).click()

@@ -34,6 +34,7 @@ test('each page is at its exact address with its headers, and nothing else is th
     assert.deepEqual([path, answer.status, await answer.text()], [path, 200, page])
     assert.match(answer.headers.get('Content-Type')!, /^text\/html/)
     assert.equal(answer.headers.get('Content-Security-Policy'), "frame-ancestors 'self'")
+    assert.equal(answer.headers.get('Cache-Control'), 'public, max-age=0, must-revalidate, no-transform') // or Cloudflare adds its analytics
     assert.equal(answer.headers.get('Referrer-Policy'), 'no-referrer')
     assert.equal(answer.headers.get('Strict-Transport-Security'), 'max-age=31536000')
     assert.equal(answer.headers.get('X-Content-Type-Options'), 'nosniff')
