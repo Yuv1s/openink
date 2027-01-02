@@ -31,10 +31,10 @@ Chromium also pointed a socket at `2001:4860:4860::8888`, a public Google addres
 
 - It is one path through the app, in one browser: Chromium 160, without extensions. A browser extension can read any page you open, including this one.
 - It covers the version that was tested, [`62d2803`](https://github.com/Yuv1s/openink/commit/62d2803). The app's code is public, so you can check the one you use.
-- Signing from a link came later, and it isn't covered. When you make a link or sign from one, a locked copy of the PDF goes to a server. The [privacy page](https://yuv1s.github.io/openink/privacy.html) says what that server can see.
+- Signing from a link came later, and it isn't covered. When you make a link or sign from one, a locked copy of the PDF goes to a server. The [privacy page](https://openinkapp.com/privacy.html) says what that server can see.
 - rea doesn't see what a page's workers ask for, and it left out two requests because of the kind of address they had. Whatever reached the network is in Chromium's log.
 - It looks for the name, email address and file name as they were typed. For the rest of the document, the check is that only plain reads of the app's own files were sent, with nothing added to them.
-- Loading the app does reach a server. GitHub Pages hosts it, and sees your IP address when you visit, as any website does. It doesn't see your documents.
+- Loading the app does reach a server. Cloudflare hosts it, and GitHub Pages hosts its old address, as it did when this was tested. Each sees your IP address when you visit, as any website does. Neither sees your documents.
 
 OpenInk also works with the network off, once you've opened it: you can open, sign and save a document. That shows it needs no server for any of it.
 

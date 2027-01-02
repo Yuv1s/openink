@@ -19,6 +19,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { Welcome } from '@/components/Welcome'
 import { ago } from '@/lib/ago'
 import { download } from '@/lib/download'
+import { HOME, hasMoved } from '@/lib/home'
 import { readable } from '@/lib/outside'
 import { saveLeft } from '@/lib/edit/editor'
 import { deleteDocument, getDocument, getRequestOf, getSources, isPersisted, isSigned, listDocuments, listLinks, listRequests, StoreError, type ListedDocument, type ListedRequest } from '@/lib/store'
@@ -176,7 +177,7 @@ export function Home() {
       {atRisk && (
         <p className="text-sm text-pretty text-muted-foreground">
           This browser may clear these if your device runs low on space.{' '}
-          <a href="#/settings/data" className="rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+          <a href="#/settings/data" className={inlineLink}>
             Back them up
           </a>{' '}
           to keep them.
@@ -211,6 +212,19 @@ export function Home() {
       </header>
 
       <main className="flex flex-1 flex-col gap-12 pt-2 pb-12 sm:pt-6">
+        {hasMoved() && (
+          <p className="-mb-6 rounded-lg bg-primary/5 px-4 py-3 text-sm text-pretty dark:bg-primary/10">
+            OpenInk has moved to{' '}
+            <a href={HOME} className={inlineLink}>
+              openinkapp.com
+            </a>
+            . Your work here doesn't move by itself.{' '}
+            <a href="#/settings/data" className={inlineLink}>
+              Back it up
+            </a>
+            , then open Settings at the new address and choose Restore a backup. For links you've already sent for signing, keep checking here.
+          </p>
+        )}
         <DropZone
           drop="Drop a PDF here"
           tap="Open a PDF"
@@ -281,8 +295,8 @@ export function Home() {
   )
 }
 
-const footerLink =
-  'rounded-xs underline underline-offset-4 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
+const inlineLink = 'rounded-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50'
+const footerLink = `${inlineLink} pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center`
 
 const listAll = async () => {
   const [documents, requests, all] = await Promise.all([listDocuments(), listRequests(), listLinks()])

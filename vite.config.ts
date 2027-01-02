@@ -129,7 +129,8 @@ export default defineConfig(({ mode }) => ({
           injectManifest.additionalManifestEntries = [] // the web manifest, which the pattern finds as well
           injectManifest.manifestTransforms = [
             (entries) => ({
-              manifest: entries.map(({ url, size }) => {
+              // Cloudflare reads _headers and _redirects and serves neither, and one missing file stops the install.
+              manifest: entries.filter(({ url }) => !url.startsWith('_')).map(({ url, size }) => {
                 const contents = readFileSync(join(injectManifest.globDirectory, url))
                 return { url, size, revision: `sha256-${createHash('sha256').update(contents).digest('base64')}` }
               }),

@@ -71,6 +71,7 @@ jobs:
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         with:
           path: dist
+          retention-days: 30 # tools/put-up-site.mjs takes it from here
 
   # In two halves side by side, as together they came close to the time limit.
   browser:

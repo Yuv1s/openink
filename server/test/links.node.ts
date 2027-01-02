@@ -10,7 +10,7 @@ import { after, before, beforeEach, test } from 'node:test'
 
 const PORT = 8797
 const HOST = `http://127.0.0.1:${PORT}`
-const ORIGIN = 'https://yuv1s.github.io'
+const ORIGIN = 'https://openinkapp.com'
 const DAY = 24 * 60 * 60 * 1000
 const MB = 1024 * 1024
 const today = Math.floor(Date.now() / DAY)
@@ -465,7 +465,7 @@ test('a body that is short, long, stalled or of no known length leaves nothing',
 test('other sites are refused, and every answer has its headers', async () => {
   const link = new Link()
   await link.make(bytes(10))
-  for (const origin of ['https://evil.example', 'null', 'https://yuv1s.github.io.evil.example', 'http://yuv1s.github.io']) {
+  for (const origin of ['https://evil.example', 'null', 'https://openinkapp.com.evil.example', 'http://openinkapp.com', 'https://openinkapp.com https://yuv1s.github.io']) {
     const answer = await link.ask('GET', 'envelope', { headers: { Origin: origin } })
     assert.equal(answer.status, 403)
     assert.equal(answer.headers.get('Access-Control-Allow-Origin'), null)
@@ -479,6 +479,8 @@ test('other sites are refused, and every answer has its headers', async () => {
     assert.equal(headers.get('X-Content-Type-Options'), 'nosniff')
     assert.match(headers.get('Content-Security-Policy')!, /^default-src 'none'.*sandbox$/)
   }
+  const old = 'https://yuv1s.github.io' // where OpenInk was before (D104)
+  assert.equal((await link.ask('GET', 'envelope', { headers: { Origin: old } })).headers.get('Access-Control-Allow-Origin'), old)
   assert.equal(await answers[3].text(), '') // an address that isn't ours says nothing about a link
 })
 

@@ -1,0 +1,14 @@
+{
+  // OpenInk's own site (D104): the files of the build and no code. The link server is another Worker, in server/.
+  "name": "openink",
+  "compatibility_date": "2026-09-22",
+  "routes": [{ "pattern": "openinkapp.com", "custom_domain": true }],
+  "workers_dev": false,
+  "preview_urls": false,
+  "send_metrics": false,
+  "observability": { "enabled": false }, // no logs, on purpose
+  "assets": {
+    "directory": "./test/out/site", // filled by tools/put-up-site.mjs, so a build made here never goes up
+    "html_handling": "none" // otherwise send.html moves to /send, and Google and Microsoft answer only at the exact address
+  }
+}

@@ -8,7 +8,7 @@
   "send_metrics": false,
   "observability": { "enabled": false }, // no logs, on purpose
   "vars": {
-    "ORIGIN": "https://yuv1s.github.io",
+    "ORIGIN": "https://openinkapp.com https://yuv1s.github.io",
     "BLOCKED": "" // addresses of reported links, with spaces between
   },
   "durable_objects": {

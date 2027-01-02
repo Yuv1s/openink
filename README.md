@@ -2,7 +2,7 @@
 
 Sign PDFs in your browser. Drop one in, add your signature, and download it. Your files stay on your device unless you send them.
 
-**Use it:** https://yuv1s.github.io/openink/
+**Use it:** https://openinkapp.com
 
 OpenInk is free and open source. It has no account and no analytics, and signing a PDF yourself sends nothing anywhere; [here is how that was checked](docs/local-proof.md). After your first visit it works offline, and most browsers can install it as an app.
 

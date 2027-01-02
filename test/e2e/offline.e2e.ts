@@ -20,6 +20,7 @@ const TYPES: Record<string, string> = {
 const built = readdirSync(BUILD, { recursive: true, withFileTypes: true })
   .filter((entry) => entry.isFile())
   .map((entry) => relative(BUILD, join(entry.parentPath, entry.name)).replaceAll('\\', '/'))
+  .filter((path) => path !== '_headers' && path !== '_redirects') // Cloudflare reads them and serves neither
 const kept = built.filter((path) => path !== 'sw.js')
 const sha256 = (bytes: Buffer, as: 'base64' | 'hex') => createHash('sha256').update(bytes).digest(as)
 

@@ -294,6 +294,30 @@ test('says after an import that the browser may clear it, once, and only when it
   await expect(notice).toHaveCount(0)
 })
 
+test('at its old address, Home says where OpenInk went and how to take a backup across', async ({ page, browser }) => {
+  await page.goto('/')
+  await expect(page.getByRole('heading', { name: 'OpenInk' })).toBeVisible()
+  await expect(page.getByText('OpenInk has moved')).toHaveCount(0)
+
+  const context = await browser.newContext({ serviceWorkers: 'block' })
+  const old = await context.newPage()
+  await old.route('https://yuv1s.github.io/openink/**', async (route) => {
+    const { pathname } = new URL(route.request().url())
+    await route.fulfill({ response: await route.fetch({ url: `http://localhost:5198${pathname.slice('/openink'.length)}` }) })
+  })
+  await old.goto('https://yuv1s.github.io/openink/')
+  await old.getByRole('button', { name: 'Get started' }).click()
+  const notice = old.getByText('OpenInk has moved')
+  await expect(notice.getByRole('link', { name: 'openinkapp.com' })).toHaveAttribute('href', 'https://openinkapp.com/')
+  for (const [name, width] of [['phone', 375], ['desktop', 1280]] as const) {
+    await old.setViewportSize({ width, height: 800 })
+    await old.screenshot({ path: path.join(outDir, `moved-${name}.png`) })
+  }
+  await notice.getByRole('link', { name: 'Back it up' }).click()
+  await expect(old.getByRole('button', { name: 'Back up everything' })).toBeVisible()
+  await context.close()
+})
+
 test('a file dropped on an open document does not take the person out of OpenInk', async ({ page }) => {
   await page.goto('/')
   await choose(page, 'Open.pdf', await pdf(1))

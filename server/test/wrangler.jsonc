@@ -4,7 +4,7 @@
   "compatibility_date": "2026-09-22",
   "send_metrics": false,
   "observability": { "enabled": false },
-  "vars": { "ORIGIN": "https://yuv1s.github.io", "BLOCKED": "" },
+  "vars": { "ORIGIN": "https://openinkapp.com https://yuv1s.github.io", "BLOCKED": "" },
   "durable_objects": {
     "bindings": [
       { "name": "ENVELOPES", "class_name": "Envelope" },

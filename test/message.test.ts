@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { bothNamed, codeOf, declineFor, draftOf, isOneAddress, messageFor, namedOtherwise, returnFor } from '../src/lib/request/message'
 
 const asks = { title: 'Lease', sender: 'Ann Lee', to: 'Bob', code: 'ABCD-EFGH-JKMN', app: 'https://example.com/app/' }
-const link = `https://yuv1s.github.io/openink/#/sign/${'aB3-_'.repeat(5)}A`
+const link = `https://openinkapp.com/#/sign/${'aB3-_'.repeat(5)}A`
 
 it('says whom a certificate names only where that is not who was asked', () => {
   const bob = { name: 'Bob', email: 'bob@example.com' }

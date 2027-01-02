@@ -8,7 +8,7 @@ export { Envelope, Gate }
 export interface Env {
   ENVELOPES: Namespace<Envelope>
   GATE: Namespace<Gate>
-  /** The one origin whose pages may read the answers. */
+  /** The origins whose pages may read the answers, with spaces between. */
   ORIGIN: string
   /** Addresses of reported links, with spaces between. */
   BLOCKED: string
@@ -35,7 +35,7 @@ const STATUS: Record<Taken | 'stopped', number> = {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const origin = request.headers.get('Origin')
-    const isOurs = origin === env.ORIGIN
+    const isOurs = origin !== null && env.ORIGIN.split(' ').includes(origin)
     let response: Response
     try {
       response = origin !== null && !isOurs ? new Response(null, { status: 403 }) : request.method === 'OPTIONS' ? new Response(null, { status: 204 }) : await route(request, env)
@@ -50,7 +50,7 @@ export default {
     headers.set('Vary', 'Origin')
     headers.set('X-Content-Type-Options', 'nosniff')
     if (isOurs) {
-      headers.set('Access-Control-Allow-Origin', env.ORIGIN)
+      headers.set('Access-Control-Allow-Origin', origin)
       if (request.method === 'OPTIONS') {
         headers.set('Access-Control-Allow-Headers', 'authorization, content-type, x-owner')
         headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE')

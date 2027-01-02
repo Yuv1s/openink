@@ -1,7 +1,8 @@
+import { HOME } from '../home'
 import { LONGEST, type Mail, type Outcome, type Service } from './mail'
 
 // The app's side of sending: it opens send.html and hands it one message, and hears how that went (D90, D92). Any page at
-// yuv1s.github.io, another project's too, could listen in or answer first, so only OpenInk may be published there (D90).
+// the same address could listen in or answer first, so only OpenInk may be published there (D90, D104).
 
 export const CHANNEL = 'openink-send'
 /** stopped: the person said no at the sign-in page. failed: something went wrong before anything was sent. */
@@ -15,12 +16,11 @@ export interface FromApp {
   mail?: Mail
 }
 
-/** Public, and good only at `home`: Google and Microsoft send nobody's answer anywhere else. */
+/** Public, and good only at `HOME`: Google and Microsoft send nobody's answer anywhere else. */
 export const CLIENTS = {
   gmail: import.meta.env.VITE_GMAIL_CLIENT ?? '',
   outlook: import.meta.env.VITE_OUTLOOK_CLIENT ?? '',
 }
-const HOME = 'https://yuv1s.github.io/openink/'
 const base = () => new URL('.', window.location.href)
 /** Which can be sent from here. A copy of OpenInk somewhere else has neither. */
 export const offered = () => (['gmail', 'outlook'] as const).filter((service) => CLIENTS[service] && (base().href === HOME || base().hostname === 'localhost'))
