@@ -216,7 +216,7 @@ export function Sign({ request, onSigned }: SignProps) {
       const { name } = person!
       put(field, { text: field.type === 'initials' ? initialsOf(name) || name : name, picture })
     } catch {
-      chosen.current.delete(signature.kind) // or "Next field" would try it again
+      if (chosen.current.get(signature.kind) === signature) chosen.current.delete(signature.kind) // or "Next field" would try it again
       if (turn === choice.current) setHint("That picture couldn't be used. Choose or draw another.")
     }
   }
